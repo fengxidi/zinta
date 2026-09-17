@@ -1,0 +1,167 @@
+package hubapi
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"strings"
+	"unicode/utf8"
+
+	"agentregistry/internal/chatrunner"
+	"agentregistry/internal/protocol"
+)
+
+// maxPromptBytes caps one prompt (design §9.1).
+const maxPromptBytes = 1 << 20
+
+type messageRequest struct {
+	Prompt    string `json:"prompt"`
+	SessionID string `json:"sessionId,omitempty"`
+}
+
+// validatePrompt enforces the §9.1 rules.
+func validatePrompt(p string) error {
+	if strings.TrimSpace(p) == "" {
+		return fmt.Errorf("%w: prompt is required", protocol.ErrBadRequest)
+	}
+	if len(p) > maxPromptBytes {
+		return fmt.Errorf("%w: prompt exceeds 1 MB", protocol.ErrBadRequest)
+	}
+	if !utf8.ValidString(p) {
+		return fmt.Errorf("%w: prompt is not valid UTF-8", protocol.ErrBadRequest)
+	}
+	if strings.ContainsRune(p, 0) {
+		return fmt.Errorf("%w: prompt contains NUL bytes", protocol.ErrBadRequest)
+	}
+	return nil
+}
+
+// requireReachable makes sure a ws-connector agent has a live runner.
+func (s *Server) requireReachable(agent protocol.Agent) error {
+	if agent.Status == protocol.StatusDisabled {
+		return fmt.Errorf("%w: agent is disabled", protocol.ErrOffline)
+	}
+	if agent.Conn.Mode == protocol.ConnModeWS && !s.hub.Online(agent.ID) {
+		return fmt.Errorf("%w: agent %q has no runner connection", protocol.ErrOffline, agent.Name)
+	}
+	return nil
+}
+
+// handleAgentMessages implements POST /api/v1/agents/{id}/messages.
+func (s *Server) handleAgentMessages(w http.ResponseWriter, r *http.Request) {
+	u := userOf(r)
+	agent, err := s.st.AgentByID(r.Context(), r.PathValue("id"))
+	if err != nil {
+		s.writeErr(w, r, err)
+		return
+	}
+	if !visible(agent, u.ID) {
+		s.writeErr(w, r, protocol.ErrNotFound)
+		return
+	}
+	var req messageRequest
+	if err := readJSON(w, r, &req); err != nil {
+		s.writeErr(w, r, err)
+		return
+	}
+	if err := validatePrompt(req.Prompt); err != nil {
+		s.writeErr(w, r, err)
+		return
+	}
+	if err := s.requireReachable(agent); err != nil {
+		s.writeErr(w, r, err)
+		return
+	}
+	if s.rateLimitTurn(w, r, u.ID) {
+		return
+	}
+	stream, err := s.chat.Start(r.Context(), chatrunner.Request{
+		User: u, Agent: agent, Prompt: req.Prompt, SessionID: req.SessionID, IP: clientIP(r),
+	})
+	if err != nil {
+		s.writeErr(w, r, err)
+		return
+	}
+	s.writeTurnStream(w, stream)
+}
+
+// handleSessionMessages implements POST /api/v1/sessions/{id}/messages.
+func (s *Server) handleSessionMessages(w http.ResponseWriter, r *http.Request) {
+	u := userOf(r)
+	session, err := s.st.SessionByID(r.Context(), r.PathValue("id"))
+	if err != nil || session.UserID != u.ID {
+		s.writeErr(w, r, protocol.ErrNotFound)
+		return
+	}
+	if session.Status != protocol.SessionActive {
+		s.writeErr(w, r, fmt.Errorf("%w: session %q", protocol.ErrSessionClosed, session.ID))
+		return
+	}
+	agent, err := s.st.AgentByID(r.Context(), session.AgentID)
+	if err != nil {
+		s.writeErr(w, r, err)
+		return
+	}
+	var req messageRequest
+	if err := readJSON(w, r, &req); err != nil {
+		s.writeErr(w, r, err)
+		return
+	}
+	if err := validatePrompt(req.Prompt); err != nil {
+		s.writeErr(w, r, err)
+		return
+	}
+	if err := s.requireReachable(agent); err != nil {
+		s.writeErr(w, r, err)
+		return
+	}
+	if s.rateLimitTurn(w, r, u.ID) {
+		return
+	}
+	stream, err := s.chat.Start(r.Context(), chatrunner.Request{
+		User: u, Agent: agent, Prompt: req.Prompt, SessionID: session.ID, IP: clientIP(r),
+	})
+	if err != nil {
+		s.writeErr(w, r, err)
+		return
+	}
+	s.writeTurnStream(w, stream)
+}
+
+// writeTurnStream relays events as NDJSON and terminates with exactly one
+// end frame (design §7.1.3).
+func (s *Server) writeTurnStream(w http.ResponseWriter, stream *chatrunner.Stream) {
+	s.turnsTotal.Add(1)
+	s.turnsActive.Add(1)
+	defer s.turnsActive.Add(-1)
+
+	h := w.Header()
+	h.Set("Content-Type", "application/x-ndjson")
+	h.Set("X-Accel-Buffering", "no")
+	w.WriteHeader(http.StatusOK)
+	flusher, _ := w.(http.Flusher)
+	enc := json.NewEncoder(w)
+	flush := func() {
+		if flusher != nil {
+			flusher.Flush()
+		}
+	}
+	flush()
+
+	var writeErr error
+	for ev := range stream.Events {
+		if writeErr = enc.Encode(ev); writeErr != nil {
+			break
+		}
+		flush()
+	}
+	state := stream.Wait()
+	switch state.Status {
+	case protocol.EndError, protocol.EndTimeout:
+		s.turnsFailed.Add(1)
+	}
+	if writeErr == nil {
+		_ = enc.Encode(protocol.NewEndFrame(stream.TurnID, stream.SessionID, state.Status, state.Error))
+		flush()
+	}
+}

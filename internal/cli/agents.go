@@ -1,0 +1,285 @@
+package cli
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/spf13/cobra"
+
+	"agentregistry/internal/client"
+	"agentregistry/internal/protocol"
+	"agentregistry/internal/runner"
+)
+
+// runnerSockPath returns the default local control socket path.
+func runnerSockPath() string {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(home, ".agent-runner", "control.sock")
+}
+
+// parseConfigValue decodes JSON literals (numbers, booleans, arrays, objects)
+// so `--config args='["--flag"]'` works; anything else stays a string.
+func parseConfigValue(v string) any {
+	trimmed := strings.TrimSpace(v)
+	if trimmed == "" {
+		return v
+	}
+	switch c := trimmed[0]; {
+	case c == '[' || c == '{' || c == '"':
+		var out any
+		if json.Unmarshal([]byte(trimmed), &out) == nil {
+			return out
+		}
+	case c == 't' || c == 'f' || c == 'n' || c == '-' || (c >= '0' && c <= '9'):
+		var out any
+		if json.Unmarshal([]byte(trimmed), &out) == nil {
+			return out
+		}
+	}
+	return v
+}
+
+// register: create an agent record and ask the local runner to claim it.
+func (a *app) registerCmd() *cobra.Command {
+	var (
+		typ, visibility, desc, mode, endpoint string
+		configs                               []string
+	)
+	cmd := &cobra.Command{
+		Use:   "register <name>",
+		Short: "Register an agent with the registry center",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			name := args[0]
+			if visibility == "" {
+				visibility = protocol.VisibilityPrivate
+			}
+			if mode == "" {
+				mode = protocol.ConnModeWS
+			}
+			native := map[string]any{}
+			for _, kv := range configs {
+				k, v, ok := strings.Cut(kv, "=")
+				if !ok {
+					return fmt.Errorf("--config must be key=value, got %q", kv)
+				}
+				native[k] = parseConfigValue(v)
+			}
+
+			c, err := a.resolve()
+			if err != nil {
+				return err
+			}
+
+			// ① Local pre-flight through the runner control socket (§7.3).
+			sock := runnerSockPath()
+			sockAvailable := false
+			if sock != "" {
+				if _, err := os.Stat(sock); err == nil {
+					sockAvailable = true
+				}
+			}
+			if mode == protocol.ConnModeWS {
+				if sockAvailable {
+					info, err := runner.ControlCheck(cmd.Context(), sock, typ, native)
+					if err != nil {
+						return fmt.Errorf("local check failed: %w", err)
+					}
+					detail := info.Detail
+					if detail == "" {
+						detail = "ok"
+					}
+					fmt.Fprintf(os.Stderr, "[local check ok: %s]\n", detail)
+				} else {
+					fmt.Fprintln(os.Stderr, "[runner not running; local detect skipped]")
+				}
+			}
+
+			// ② Create the record.
+			agent, err := c.CreateAgent(cmd.Context(), client.CreateAgentRequest{
+				Name:        name,
+				Type:        typ,
+				Description: desc,
+				Visibility:  visibility,
+				Conn: protocol.Conn{
+					Mode:     mode,
+					Native:   native,
+					Endpoint: endpoint,
+				},
+			})
+			if err != nil {
+				return err
+			}
+
+			// ③ Trigger an immediate claim on the local runner.
+			if sockAvailable {
+				if err := runner.ControlReconcile(cmd.Context(), sock); err != nil {
+					fmt.Fprintf(os.Stderr, "[warn] reconcile failed: %v\n", err)
+				}
+			}
+			fmt.Printf("registered %s (id %s)\n", agent.OwnerName+"/"+agent.Name, agent.ID)
+			return nil
+		},
+	}
+	f := cmd.Flags()
+	f.StringVar(&typ, "type", "", "agent type: claudecode | opencode | mock | http (required)")
+	f.StringVar(&visibility, "visibility", "", "private (default) or public")
+	f.StringVar(&desc, "desc", "", "human description")
+	f.StringVar(&mode, "mode", "", "ws-connector (default) or http-direct")
+	f.StringVar(&endpoint, "endpoint", "", "endpoint URL (http-direct only)")
+	f.StringArrayVar(&configs, "config", nil, "driver config as key=value (repeatable), e.g. --config binary=claude")
+	_ = cmd.MarkFlagRequired("type")
+	return cmd
+}
+
+// unregister: delete one of your agents.
+func (a *app) unregisterCmd() *cobra.Command {
+	var force bool
+	cmd := &cobra.Command{
+		Use:   "unregister <name>",
+		Short: "Remove one of your agents",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			c, err := a.resolve()
+			if err != nil {
+				return err
+			}
+			ref := args[0]
+			if !strings.Contains(ref, "/") {
+				ref = "me/" + ref
+			}
+			agent, err := resolveAgentRef(cmd.Context(), c, ref)
+			if err != nil {
+				return err
+			}
+			if err := c.DeleteAgent(cmd.Context(), agent.ID, force); err != nil {
+				return err
+			}
+			fmt.Println("unregistered " + agent.Name)
+			return nil
+		},
+	}
+	cmd.Flags().BoolVar(&force, "force", false, "close active sessions and delete")
+	return cmd
+}
+
+// agents: owner view including connection details.
+func (a *app) agentsCmd() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "agents",
+		Short: "List your agents with full details",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			c, err := a.resolve()
+			if err != nil {
+				return err
+			}
+			page, err := c.ListAgents(cmd.Context(), client.AgentQuery{Owner: "me", Limit: 200})
+			if err != nil {
+				return err
+			}
+			if a.jsonOut {
+				return a.printJSON(page)
+			}
+			rows := make([][]string, 0, len(page.Items))
+			for _, ag := range page.Items {
+				check := "-"
+				if ag.LastCheck != nil {
+					if ag.LastCheck.OK {
+						check = "ok"
+					} else {
+						check = "fail"
+					}
+				}
+				rows = append(rows, []string{
+					ag.Name, ag.Type, ag.Status, ag.Visibility, check, ag.ID,
+				})
+			}
+			a.table([]string{"NAME", "TYPE", "STATUS", "VISIBILITY", "LAST-CHECK", "ID"}, rows)
+			return nil
+		},
+	}
+	return cmd
+}
+
+// api-key: manage personal credentials.
+func (a *app) apiKeyCmd() *cobra.Command {
+	cmd := &cobra.Command{Use: "api-key", Short: "Manage your API keys"}
+
+	create := &cobra.Command{
+		Use:   "create <name>",
+		Short: "Create a new API key (the token is shown once)",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			c, err := a.resolve()
+			if err != nil {
+				return err
+			}
+			out, err := c.CreateKey(cmd.Context(), args[0])
+			if err != nil {
+				return err
+			}
+			if a.jsonOut {
+				return a.printJSON(out)
+			}
+			fmt.Printf("key %s created\ntoken: %s\n", out.Key.ID, out.Token)
+			fmt.Println("(store the token now; it will not be shown again)")
+			return nil
+		},
+	}
+
+	list := &cobra.Command{
+		Use:   "list",
+		Short: "List your API keys",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			c, err := a.resolve()
+			if err != nil {
+				return err
+			}
+			keys, err := c.ListKeys(cmd.Context())
+			if err != nil {
+				return err
+			}
+			if a.jsonOut {
+				return a.printJSON(keys)
+			}
+			rows := make([][]string, 0, len(keys))
+			for _, k := range keys {
+				last := "-"
+				if k.LastUsedAt != nil {
+					last = k.LastUsedAt.Format("2006-01-02 15:04")
+				}
+				rows = append(rows, []string{k.ID, k.Name, k.Scope, k.CreatedAt.Format("2006-01-02"), last})
+			}
+			a.table([]string{"ID", "NAME", "SCOPE", "CREATED", "LAST USED"}, rows)
+			return nil
+		},
+	}
+
+	del := &cobra.Command{
+		Use:   "delete <key-id>",
+		Short: "Delete an API key",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			c, err := a.resolve()
+			if err != nil {
+				return err
+			}
+			if err := c.DeleteKey(cmd.Context(), args[0]); err != nil {
+				return err
+			}
+			fmt.Println("deleted " + args[0])
+			return nil
+		},
+	}
+
+	cmd.AddCommand(create, list, del)
+	return cmd
+}

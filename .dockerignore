@@ -1,0 +1,9 @@
+# 构建上下文排除(减小传给 docker daemon 的体积)
+.git
+.history
+.qoder
+bin
+docs
+*.md
+Makefile
+web

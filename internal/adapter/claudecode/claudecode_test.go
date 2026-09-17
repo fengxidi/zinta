@@ -1,0 +1,113 @@
+package claudecode
+
+import (
+	"testing"
+
+	"agentregistry/internal/adapter"
+	"agentregistry/internal/protocol"
+)
+
+// TestParseLine covers the stream-json shapes observed from the real CLI
+// (design §6.4): assistant text/tool_use blocks, result frames and the
+// frames that must be ignored.
+func TestParseLine(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name  string
+		line  string
+		kinds []protocol.EventKind
+		check func(t *testing.T, evs []protocol.Event)
+	}{
+		{
+			name:  "assistant text",
+			line:  `{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Hello there"}]}}`,
+			kinds: []protocol.EventKind{protocol.EventText},
+			check: func(t *testing.T, evs []protocol.Event) {
+				if evs[0].Text != "Hello there" {
+					t.Fatalf("text = %q", evs[0].Text)
+				}
+			},
+		},
+		{
+			name:  "assistant tool use",
+			line:  `{"type":"assistant","message":{"content":[{"type":"tool_use","id":"tu_1","name":"Bash"}]}}`,
+			kinds: []protocol.EventKind{protocol.EventToolCall},
+			check: func(t *testing.T, evs []protocol.Event) {
+				if evs[0].ToolName != "Bash" {
+					t.Fatalf("toolName = %q", evs[0].ToolName)
+				}
+			},
+		},
+		{
+			name:  "mixed text and tool_use in one frame",
+			line:  `{"type":"assistant","message":{"content":[{"type":"text","text":"let me check"},{"type":"tool_use","name":"Read"}]}}`,
+			kinds: []protocol.EventKind{protocol.EventText, protocol.EventToolCall},
+		},
+		{
+			name:  "success result carries session id",
+			line:  `{"type":"result","subtype":"success","is_error":false,"result":"full answer","session_id":"b90b-uuid"}`,
+			kinds: []protocol.EventKind{protocol.EventResult},
+			check: func(t *testing.T, evs []protocol.Event) {
+				if evs[0].Text != "full answer" || evs[0].SessionID != "b90b-uuid" {
+					t.Fatalf("result = %+v", evs[0])
+				}
+			},
+		},
+		{
+			name:  "error result",
+			line:  `{"type":"result","subtype":"error_max_turns","is_error":true,"result":"max turns reached","session_id":"s1"}`,
+			kinds: []protocol.EventKind{protocol.EventError},
+		},
+		{
+			name:  "system frame ignored",
+			line:  `{"type":"system","subtype":"init","session_id":"s1"}`,
+			kinds: nil,
+		},
+		{
+			name:  "user frame ignored",
+			line:  `{"type":"user","message":{"content":[{"type":"tool_result"}]}}`,
+			kinds: nil,
+		},
+		{
+			name:  "garbage ignored",
+			line:  `not json at all`,
+			kinds: nil,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			evs := parseLine([]byte(tc.line))
+			if len(evs) != len(tc.kinds) {
+				t.Fatalf("got %d events, want %d: %+v", len(evs), len(tc.kinds), evs)
+			}
+			for i, kind := range tc.kinds {
+				if evs[i].Type != kind {
+					t.Fatalf("event %d type = %s, want %s", i, evs[i].Type, kind)
+				}
+			}
+			if tc.check != nil {
+				tc.check(t, evs)
+			}
+		})
+	}
+}
+
+// TestValidateRejectsShellMeta guards the §9.1 injection rules.
+func TestValidateRejectsShellMeta(t *testing.T) {
+	t.Parallel()
+	d := &driver{}
+	if err := d.Validate(mapConfig(map[string]any{"binary": "claude; rm -rf /"})); err == nil {
+		t.Fatal("expected shell metacharacters to be rejected")
+	}
+	if err := d.Validate(mapConfig(map[string]any{"binary": "claude", "args": []any{"a", "b"}})); err != nil {
+		t.Fatalf("plain args rejected: %v", err)
+	}
+	if err := d.Validate(mapConfig(map[string]any{"args": make([]any, 33)})); err == nil {
+		t.Fatal("expected >32 args to be rejected")
+	}
+}
+
+func mapConfig(raw map[string]any) adapter.Config {
+	return adapter.Config{Raw: raw}
+}

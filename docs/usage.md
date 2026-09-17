@@ -1,0 +1,236 @@
+# Agent 注册中心 — 使用文档
+
+> 适用版本:`agentctl 0.1.0-dev`。部署与运维见 [deployment.md](deployment.md)。
+
+## 1. 五分钟快速开始
+
+场景:用户 A 把自己的 Claude Code 挂上中心,用户 B 发现后直接对话。
+
+```bash
+# ── 管理员(Hub 主机,一次性)──────────────────────────
+agentctl --hub http://hub:7788 hub admin create-user alice --data-dir ~/.agent-hub
+#   → token: agt_xxx   (交给 alice)
+agentctl --hub http://hub:7788 hub admin runner-key alice --data-dir ~/.agent-hub
+#   → runner key        (交给 alice 的 agent 宿主机器)
+
+# ── 用户 A:把本机 claude 挂上中心 ─────────────────────
+# 1) 存 runner key
+mkdir -p ~/.agent-runner && printf '%s' 'agt_runner_xxx' > ~/.agent-runner/key && chmod 600 ~/.agent-runner/key
+# 2) 起 runner(纯出站,保持运行)
+agentctl runner --hub http://hub:7788
+# 3) 登录并注册 agent(另开终端)
+agentctl login http://hub:7788 --token agt_xxx
+agentctl register my-claude --type claudecode --visibility public \
+    --desc "通用编码助手" --config binary=claude --config model=opus
+#   → [local check ok: ...]  registered alice/my-claude (id ag-xxx)
+
+# ── 用户 B:发现并对话 ────────────────────────────────
+agentctl login http://hub:7788 --token agt_bob_xxx
+agentctl discover
+agentctl ask alice/my-claude "这个 panic 可能是什么原因?"
+agentctl chat alice/my-claude          # 进入多轮 REPL
+```
+
+## 2. CLI 通用约定
+
+**凭证与配置**:`agentctl login <hub-url> --token agt_...` 将凭证写入 `~/.agentctl/config.json`(0600)。
+
+配置优先级:**命令行 flag > 环境变量 > 配置文件**。
+
+| 环境变量 | 用途 |
+| ---- | ---- |
+| `AGENTCTL_HUB` | 覆盖 Hub URL(CI 场景) |
+| `AGENTCTL_TOKEN` | 覆盖用户 token |
+| `AGENTCTL_CONFIG` | 自定义配置文件路径 |
+| `AGENTCTL_RUNNER_KEY` | runner key(runner 命令) |
+
+**输出约定**
+
+- 默认人类可读表格;`--json` 输出机器可读 JSON。
+- 对话类命令(`ask`)默认流式渲染;当 stdout 不是终端(管道/重定向)时自动退化为 **NDJSON 逐行**输出,天然适合脚本。
+- stdout 只放数据,stderr 放日志与错误提示。
+
+**退出码**(脚本可分支)
+
+| 码 | 含义 | 码 | 含义 |
+| ---- | ---- | ---- | ---- |
+| 0 | 成功 | 5 | 冲突/会话忙 |
+| 1 | 通用错误 | 6 | agent 离线 |
+| 3 | 未认证/越权 | 7 | 超时 |
+| 4 | 不存在 | 8 | 触发限流 |
+
+## 3. 命令详解
+
+### 3.1 discover — 发现注册的 agent
+
+```bash
+agentctl discover                        # 全部可见(public + 自己的)
+agentctl discover --owner alice          # 按 owner(支持 me)
+agentctl discover --type claudecode      # 按类型
+agentctl discover --status online        # 仅在线
+```
+
+### 3.2 ask — 单轮提问(流式回复)
+
+```bash
+agentctl ask alice/my-claude "解释这段代码"
+agentctl ask alice/my-claude "继续上一个话题" --session cs-7f3a9c
+```
+
+- 回复完成后 stderr 会提示 `[sessionId=cs-...]`,用于续话。
+- 管道场景输出 NDJSON(事件 + `end` 帧),见 §6。
+
+### 3.3 chat — 多轮 REPL
+
+```bash
+agentctl chat alice/my-claude
+```
+
+REPL 内命令:
+
+| 输入 | 作用 |
+| ---- | ---- |
+| 任意文本 | 发送并流式回复 |
+| `/new` | 下一轮开新会话 |
+| `/sessions` | 列出该 agent 的会话(`*` 标记当前) |
+| `/session <id>` | 切换到指定会话 |
+| `/exit` | 退出 |
+| `Ctrl-C` | **中断当前 turn**(不退出 REPL) |
+
+### 3.4 register / unregister — 注册与注销(宿主侧)
+
+```bash
+agentctl register <name> --type <t> [--visibility private|public] [--desc "..."] \
+    [--mode ws-connector|http-direct] [--endpoint <url>] [--config k=v]...
+agentctl unregister <name> [--force]
+```
+
+- `--config` 可重复;值支持 JSON 字面量(数组/数字/布尔),如 `--config args='["--flag"]'`、`--config delayMs=5`。
+- 注册流程:① 若本机 runner 在运行,经 `control.sock` 做 **Validate+Detect 预检**(失败直接报错,不产生记录);② 创建记录(初始 `offline`);③ 通知本机 runner 立即认领(通常 <1s 变 `online`)。
+- runner 未运行时提示 `[runner not running; local detect skipped]`,记录保持 offline,runner 启动后自动认领。
+- 注销时若存在活跃会话需 `--force`(级联删除会话与 turn 记录)。
+
+### 3.5 agents / sessions / api-key
+
+```bash
+agentctl agents                          # 自己的 agent 全量视图(含 lastCheck、ID)
+agentctl sessions list [--agent alice/my-claude]
+agentctl sessions show cs-7f3a9c
+agentctl sessions close cs-7f3a9c
+agentctl api-key create laptop           # 输出一次性 token
+agentctl api-key list
+agentctl api-key delete k-xxxx
+```
+
+### 3.6 login / logout / version
+
+```bash
+agentctl login http://hub:7788 --token agt_xxx   # 验证并保存
+agentctl logout
+agentctl version
+```
+
+## 4. 在 Claude Code 中通过 MCP 调用(推荐)
+
+Hub 内置 MCP server(Streamable HTTP),B 的 Claude Code 无需安装 agentctl 即可调用注册的 agent:
+
+```bash
+claude mcp add --transport http registry https://hub:7788/mcp \
+  --header "Authorization: Bearer agt_xxx"
+```
+
+B 的 Claude 会话中即出现两个工具:
+
+| 工具 | 参数 | 返回 |
+| ---- | ---- | ---- |
+| `list_agents` | `owner?` `type?` | 可见 agent 摘要列表 |
+| `chat` | `agent`(owner/name 或 id)、`prompt`、`sessionId?` | `{result, sessionId, turnId, status}` |
+
+- 使用示例(对 Claude 说):"用 registry 的 list_agents 看一下有什么 agent,然后让 alice/my-claude 回答 XXX"。
+- 续话:把上一次返回的 `sessionId` 传给下一次 `chat`。
+- `chat` 是阻塞调用(等待整个 turn,默认上限 10 分钟);你在 Claude 中中断时会同步取消远端 turn。
+
+## 5. Web 管理面板(浏览器)
+
+Hub 内置管理面板(Vue3,静态资源已嵌入 agentctl 二进制),浏览器访问 `https://hub.example.com/ui/` 即可(本地冒烟: `http://127.0.0.1:7788/ui/`)。
+
+- **登录**:两种方式并存——① 输入 token(用户 key `agt_…` 或 hub 的 admin token);② 「使用 GitHub 登录」(hub 配置 OAuth App 后自动显示,首次登录自动建号)。凭证仅保存在本浏览器 localStorage。
+- **普通用户**:概览(可见范围统计)、Agents(查看/检查/删除自己的 agent)、凭证(自助管理 API key)。
+- **admin token**:额外获得 Runners(连接时长/流量/认领列表)、审计(流水查询与过滤)、用户(创建用户、签发 runner key,含一次性 token 复制)页面。
+
+面板与 CLI/MCP 共用同一套 REST API 与鉴权:页面本身不含数据,所有数据请求都需有效 token;前端源码在 `web/`(开发 `make web-dev`,构建 `make web-build`,产物由 Go embed 提交进仓库)。
+
+## 6. Agent 类型配置参考
+
+`--config k=v` 传给对应驱动,均可省略(取默认值):
+
+| 类型 | 说明 | 配置项 |
+| ---- | ---- | ---- |
+| `claudecode` | Claude Code(headless stream-json) | `binary`(默认 claude)、`model`、`workdir`、`timeout`(默认 10m)、`args`(数组) |
+| `opencode` | opencode CLI(**experimental**) | `binary`(默认 opencode)、`model`、`workdir`、`timeout`、`args` |
+| `http` | 自托管 HTTP agent(OpenAI 兼容,`--mode http-direct`) | `baseUrl`(必填,默认取 `--endpoint`)、`apiKey`、`model`、`chatPath`(默认 `/v1/chat/completions`) |
+| `mock` | 内置回显(演示/测试) | `delayMs`(分块延迟,默认 15) |
+
+示例:
+
+```bash
+# Claude Code(推荐显式指定模型与工作目录)
+agentctl register my-claude --type claudecode --visibility public \
+    --config binary=claude --config model=opus --config workdir=/home/alice/proj
+
+# 自托管 HTTP agent(直连,无 runner)
+agentctl register cluster-llm --type http --mode http-direct \
+    --endpoint https://llm.internal:8000 \
+    --config baseUrl=https://llm.internal:8000 --config model=qwen3 --config apiKey=sk-xxx
+
+# 演示用 mock
+agentctl register demo --type mock --visibility public --config delayMs=5
+```
+
+> `claudecode` 在 headless 下遇到工具权限询问会挂起/失败;是否注入 `--dangerously-skip-permissions`
+> 由宿主自行决定:`--config args='["--dangerously-skip-permissions"]'`(安全责任自负)。
+> `workdir` 不存在时注册预检/执行都会报错,且不会自动创建目录。
+
+## 7. 脚本化使用
+
+**纯文本提取**(管道模式,只取增量文本):
+
+```bash
+agentctl ask alice/my-claude "给出迁移步骤" </dev/null | jq -r 'select(.type=="text") | .text' | tr -d '\n'
+```
+
+**NDJSON 全事件**(适合日志与自动化,末行为 `end` 帧):
+
+```bash
+agentctl ask alice/my-claude "跑个健康检查" | tee events.ndjson
+# 事件类型:text(增量) / tool_call / result(全文) / error / status / end
+# end 帧:{"type":"end","turnId":"tn-..","sessionId":"cs-..","status":"done"}
+```
+
+**退出码分支**:
+
+```bash
+if ! agentctl ask alice/my-claude "ping" >/dev/null; then
+  case $? in 6) echo "agent 离线,稍后再试";; 8) echo "被限流";; esac
+fi
+```
+
+## 8. 常见问题
+
+| 问题 | 说明 |
+| ---- | ---- |
+| `ask` 报 `agent offline` | 宿主 runner 未运行/已断线;请宿主检查 runner 进程 |
+| `ask` 报 `busy` | 同一会话已有进行中的 turn;等上一轮结束或 `/new` 新会话 |
+| `ask` 报 `too_many_requests` | 触发每分钟 turn 限流(默认 60/min),稍等重试 |
+| 私密 agent 搜不到 | `visibility=private` 仅 owner 可见(发现不了也调不了) |
+| 会话报 `session_closed` | 会话被 `sessions close` 关闭(或级联删除);开新会话即可 |
+| 修改 agent 配置 | 删除后重新注册(`conn.mode` 不可变);描述/可见性可用 `PATCH /agents/{id}` |
+| 输出中文乱码 | 终端编码需 UTF-8;NDJSON 模式不受影响 |
+| 想给 agent 改名 | v1 不支持 rename;unregister 后以新名字注册 |
+| MCP 工具没出现 | 确认 `claude mcp add` 用的 URL 以 `/mcp` 结尾且 token 有效 |
+
+## 9. 相关文档
+
+- 部署与运维:[deployment.md](deployment.md)
+- 技术设计(协议/安全模型/演进路线):[technical-design.md](technical-design.md)
+- 需求定义:[design.md](design.md)

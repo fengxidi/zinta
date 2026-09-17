@@ -1,0 +1,206 @@
+// Package hubmcp exposes the registry as an MCP server (design §8): two
+// generic tools, list_agents and chat, reachable over Streamable HTTP with
+// the same Bearer auth as REST.
+package hubmcp
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"strings"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"agentregistry/internal/auth"
+	"agentregistry/internal/chatrunner"
+	"agentregistry/internal/protocol"
+	"agentregistry/internal/store"
+)
+
+// New builds the MCP server with its tools registered. allowTurn enforces the
+// shared per-user rate limit for chat turns (may be nil).
+func New(st store.Store, chat *chatrunner.Service, log *slog.Logger, allowTurn func(userID string) bool) *mcp.Server {
+	if log == nil {
+		log = slog.Default()
+	}
+	h := &handlers{st: st, chat: chat, log: log, allowTurn: allowTurn}
+	s := mcp.NewServer(&mcp.Implementation{Name: "agent-registry", Version: protocol.Version}, nil)
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "list_agents",
+		Description: "List agents registered in the registry center that are visible to the caller.",
+	}, h.listAgents)
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "chat",
+		Description: "Send one message to a registered agent and wait for its full reply. Pass the sessionId returned by a previous call to continue the conversation.",
+	}, h.chatTool)
+	return s
+}
+
+type handlers struct {
+	st        store.Store
+	chat      *chatrunner.Service
+	log       *slog.Logger
+	allowTurn func(userID string) bool
+}
+
+// ---- list_agents ----
+
+type listAgentsIn struct {
+	Owner string `json:"owner,omitempty" jsonschema:"optional: filter by owner name"`
+	Type  string `json:"type,omitempty" jsonschema:"optional: filter by agent type, e.g. claudecode"`
+}
+
+type agentBrief struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"` // owner/name
+	Type        string `json:"type"`
+	Status      string `json:"status"`
+	Description string `json:"description,omitempty"`
+}
+
+type listAgentsOut struct {
+	Agents    []agentBrief `json:"agents"`
+	Truncated bool         `json:"truncated,omitempty"`
+}
+
+const listCap = 20 // output size control (design §8)
+
+func (h *handlers) listAgents(ctx context.Context, _ *mcp.CallToolRequest, in listAgentsIn) (*mcp.CallToolResult, listAgentsOut, error) {
+	u, ok := auth.UserFrom(ctx)
+	if !ok {
+		return nil, listAgentsOut{}, fmt.Errorf("unauthenticated")
+	}
+	f := store.AgentFilter{ViewerID: u.ID, Type: in.Type, Limit: listCap + 1}
+	if in.Owner != "" {
+		if in.Owner == "me" {
+			f.OwnerID = u.ID
+		} else {
+			ou, err := h.st.UserByName(ctx, in.Owner)
+			if err != nil {
+				return nil, listAgentsOut{Agents: []agentBrief{}}, nil
+			}
+			f.OwnerID = ou.ID
+		}
+	}
+	page, err := h.st.ListAgents(ctx, f)
+	if err != nil {
+		return nil, listAgentsOut{}, err
+	}
+	out := listAgentsOut{Agents: []agentBrief{}}
+	for _, a := range page.Items {
+		name := a.Name
+		if ou, err := h.st.UserByID(ctx, a.OwnerID); err == nil {
+			name = ou.Name + "/" + a.Name
+		}
+		out.Agents = append(out.Agents, agentBrief{
+			ID: a.ID, Name: name, Type: a.Type, Status: a.Status, Description: a.Description,
+		})
+		if len(out.Agents) == listCap {
+			out.Truncated = true
+			break
+		}
+	}
+	return nil, out, nil
+}
+
+// ---- chat ----
+
+type chatIn struct {
+	Agent     string `json:"agent" jsonschema:"required: agent reference as owner/name or agent id"`
+	Prompt    string `json:"prompt" jsonschema:"required: the message to send"`
+	SessionID string `json:"sessionId,omitempty" jsonschema:"optional: sessionId from a previous chat call, to continue that conversation"`
+}
+
+type chatOut struct {
+	Result    string `json:"result"`
+	SessionID string `json:"sessionId"`
+	TurnID    string `json:"turnId"`
+	Status    string `json:"status"`
+}
+
+func (h *handlers) chatTool(ctx context.Context, _ *mcp.CallToolRequest, in chatIn) (*mcp.CallToolResult, chatOut, error) {
+	u, ok := auth.UserFrom(ctx)
+	if !ok {
+		return nil, chatOut{}, fmt.Errorf("unauthenticated")
+	}
+	if strings.TrimSpace(in.Prompt) == "" {
+		return nil, chatOut{}, fmt.Errorf("prompt is required")
+	}
+	if h.allowTurn != nil && !h.allowTurn(u.ID) {
+		return nil, chatOut{}, fmt.Errorf("rate limit exceeded: too many turns, retry in a moment")
+	}
+	agent, err := h.resolveAgent(ctx, u, in.Agent)
+	if err != nil {
+		return nil, chatOut{}, err
+	}
+	if agent.Visibility != protocol.VisibilityPublic && agent.OwnerID != u.ID {
+		return nil, chatOut{}, fmt.Errorf("agent %q is private", in.Agent)
+	}
+
+	stream, err := h.chat.Start(ctx, chatrunner.Request{
+		User: u, Agent: agent, Prompt: in.Prompt, SessionID: in.SessionID,
+	})
+	if err != nil {
+		return nil, chatOut{}, err
+	}
+
+	var resultText, errText string
+	for ev := range stream.Events {
+		switch ev.Type {
+		case protocol.EventResult:
+			resultText = ev.Text
+		case protocol.EventError:
+			errText = ev.Text
+		}
+	}
+	state := stream.Wait()
+
+	_ = h.st.AppendAudit(context.WithoutCancel(ctx), protocol.AuditEntry{
+		At: protocol.Now(), UserID: u.ID, Action: protocol.AuditMCPToolCall,
+		Target: agent.ID, Meta: map[string]any{"tool": "chat", "turnId": stream.TurnID, "status": state.Status},
+	})
+
+	out := chatOut{Result: resultText, SessionID: stream.SessionID, TurnID: stream.TurnID, Status: state.Status}
+	switch state.Status {
+	case protocol.EndDone:
+		if out.Result == "" {
+			out.Result = "(empty result)"
+		}
+		return nil, out, nil
+	case protocol.EndCanceled:
+		return nil, out, fmt.Errorf("turn canceled")
+	case protocol.EndTimeout:
+		return nil, out, fmt.Errorf("turn timed out")
+	default:
+		msg := errText
+		if msg == "" {
+			msg = state.Error
+		}
+		if msg == "" {
+			msg = "turn failed"
+		}
+		return nil, out, fmt.Errorf("%s", msg)
+	}
+}
+
+// resolveAgent accepts "owner/name" or a bare agent id.
+func (h *handlers) resolveAgent(ctx context.Context, viewer protocol.User, ref string) (protocol.Agent, error) {
+	ref = strings.TrimSpace(ref)
+	if ref == "" {
+		return protocol.Agent{}, fmt.Errorf("agent reference is required")
+	}
+	if owner, name, ok := strings.Cut(ref, "/"); ok {
+		var ownerID string
+		if owner == "me" || owner == viewer.Name {
+			ownerID = viewer.ID
+		} else {
+			ou, err := h.st.UserByName(ctx, owner)
+			if err != nil {
+				return protocol.Agent{}, fmt.Errorf("unknown owner %q", owner)
+			}
+			ownerID = ou.ID
+		}
+		return h.st.AgentByName(ctx, ownerID, name)
+	}
+	return h.st.AgentByID(ctx, ref)
+}

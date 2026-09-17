@@ -1,0 +1,90 @@
+// Package protocol holds the cross-process wire types of agent-registry:
+// DTOs, chat events, WS frames between hub and runner, and error codes.
+// It must stay dependency-free so every other package can import it.
+package protocol
+
+import (
+	"crypto/rand"
+	"fmt"
+	"math/big"
+	"time"
+)
+
+// Version is the agentctl binary version, reported by `agentctl version`
+// and by GET /healthz. Release builds override it via
+// -ldflags "-X agentregistry/internal/protocol.Version=v1.2.3".
+var Version = "0.1.0-dev"
+
+// ProtocolVersion is the hub<->runner WS protocol version (hello/welcome).
+// The hub rejects runners with a different version (design §16.2).
+const ProtocolVersion = 1
+
+// TokenPrefix marks API keys in logs and configs.
+const TokenPrefix = "agt_"
+
+// Agent visibility values.
+const (
+	VisibilityPrivate = "private"
+	VisibilityPublic  = "public"
+)
+
+// Connection modes.
+const (
+	ConnModeWS   = "ws-connector" // executed by a runner over the reverse WS channel
+	ConnModeHTTP = "http-direct"  // hub calls the agent's HTTP endpoint directly
+)
+
+// Agent status values.
+const (
+	StatusOnline   = "online"
+	StatusOffline  = "offline"
+	StatusDisabled = "disabled"
+)
+
+// API key scopes.
+const (
+	ScopeUser   = "user"
+	ScopeRunner = "runner"
+)
+
+// Session status values.
+const (
+	SessionActive = "active"
+	SessionClosed = "closed"
+)
+
+// Turn status values.
+const (
+	TurnQueued    = "queued"
+	TurnStreaming = "streaming"
+	TurnDone      = "done"
+	TurnError     = "error"
+	TurnCanceled  = "canceled"
+)
+
+// End-frame status values (design §7.1.3).
+const (
+	EndDone     = "done"
+	EndError    = "error"
+	EndCanceled = "canceled"
+	EndTimeout  = "timeout"
+)
+
+// Now returns the current time truncated to milliseconds in UTC. The whole
+// codebase timestamps with this helper so MySQL DATETIME(3) round-trips are
+// lossless.
+func Now() time.Time {
+	return time.Now().UTC().Truncate(time.Millisecond)
+}
+
+// NewID returns a random base62 identifier such as "ag-k3f9d2x1ab7".
+// The prefix names the entity kind (u, k, ag, cs, tn, rn, ...).
+func NewID(prefix string) string {
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		// crypto/rand never fails on supported platforms; crashing loudly
+		// beats emitting guessable IDs.
+		panic(fmt.Sprintf("protocol: crypto/rand: %v", err))
+	}
+	return prefix + "-" + new(big.Int).SetBytes(b[:]).Text(62)
+}

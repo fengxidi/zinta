@@ -1,0 +1,328 @@
+package cli
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"syscall"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/spf13/cobra"
+
+	"agentregistry/internal/chatrunner"
+	"agentregistry/internal/client"
+	"agentregistry/internal/hubapi"
+	"agentregistry/internal/hubmcp"
+	"agentregistry/internal/hubui"
+	"agentregistry/internal/hubws"
+	"agentregistry/internal/protocol"
+	"agentregistry/internal/runner"
+	"agentregistry/internal/store"
+)
+
+// hub: run the registry center.
+func (a *app) hubCmd() *cobra.Command {
+	var (
+		addr           string
+		dataDir        string
+		dsn            string
+		tlsCert        string
+		tlsKey         string
+		rateLimit      int
+		maxAgents      int
+		turnQueue      int
+		ghClientID     string
+		ghClientSecret string
+	)
+	cmd := &cobra.Command{
+		Use:   "hub",
+		Short: "Run the registry hub service",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if dsn == "" {
+				return errors.New("--mysql-dsn is required (e.g. user:pass@tcp(mysql:3306)/agentregistry?parseTime=true&loc=UTC&charset=utf8mb4)")
+			}
+			if dataDir == "" {
+				home, err := os.UserHomeDir()
+				if err != nil {
+					return err
+				}
+				dataDir = filepath.Join(home, ".agent-hub")
+			}
+			if err := os.MkdirAll(dataDir, 0o700); err != nil {
+				return err
+			}
+			adminToken, err := loadOrCreateAdminToken(dataDir)
+			if err != nil {
+				return err
+			}
+
+			ctx := cmd.Context()
+			st, err := store.Open(ctx, dsn)
+			if err != nil {
+				return err
+			}
+			defer st.Close()
+
+			log := slog.Default()
+			hub := hubws.New(st, log, turnQueue)
+			chatr := chatrunner.New(st, hub, log)
+
+			// One limiter is shared by REST turns and MCP chat calls (§17).
+			rateLimiter := hubapi.NewRateLimiter(rateLimit)
+			mcpServer := hubmcp.New(st, chatr, log, rateLimiter.Allow)
+			mcpHandler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return mcpServer }, nil)
+
+			api := hubapi.New(st, hub, chatr, hubapi.Options{
+				AdminToken:       adminToken,
+				MaxAgentsPerUser: maxAgents,
+				RateLimiter:      rateLimiter,
+				Debug:            a.debug,
+				Logger:           log,
+				MCPHandler:       mcpHandler,
+				UIHandler:        hubui.Handler(),
+				GitHubOAuth:      githubOAuthConfig(ghClientID, ghClientSecret),
+			})
+
+			srv := &http.Server{
+				Addr:              addr,
+				Handler:           api.Handler(),
+				ReadHeaderTimeout: 10 * time.Second,
+			}
+			ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+			defer stop()
+
+			errCh := make(chan error, 1)
+			go func() {
+				log.Info("hub: listening", "addr", addr, "tls", tlsCert != "", "version", protocol.Version)
+				if tlsCert != "" && tlsKey != "" {
+					errCh <- srv.ListenAndServeTLS(tlsCert, tlsKey)
+				} else {
+					errCh <- srv.ListenAndServe()
+				}
+			}()
+
+			select {
+			case <-ctx.Done():
+				shutCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				defer cancel()
+				_ = srv.Shutdown(shutCtx)
+				fmt.Println("hub stopped")
+				return nil
+			case err := <-errCh:
+				if errors.Is(err, http.ErrServerClosed) {
+					return nil
+				}
+				return err
+			}
+		},
+	}
+	f := cmd.Flags()
+	f.StringVar(&addr, "addr", ":7788", "listen address")
+	f.StringVar(&dataDir, "data-dir", "", "data directory for logs and the admin token (default ~/.agent-hub)")
+	f.StringVar(&dsn, "mysql-dsn", "", "MySQL DSN (required)")
+	f.StringVar(&tlsCert, "tls-cert", "", "TLS certificate (enables HTTPS together with --tls-key)")
+	f.StringVar(&tlsKey, "tls-key", "", "TLS private key")
+	f.IntVar(&rateLimit, "rate-limit", 60, "per-user turns per minute")
+	f.IntVar(&maxAgents, "max-agents-per-user", 50, "agent quota per user")
+	f.IntVar(&turnQueue, "turn-queue", 8, "per-agent execute queue depth")
+	f.StringVar(&ghClientID, "github-client-id", "", "GitHub OAuth App client ID (enables GitHub login when set)")
+	f.StringVar(&ghClientSecret, "github-client-secret", "", "GitHub OAuth App client secret")
+	cmd.AddCommand(a.hubAdminCmd())
+	return cmd
+}
+
+// githubOAuthConfig returns nil when GitHub login is not configured, keeping
+// the OAuth endpoints unmounted (404) in that case.
+func githubOAuthConfig(clientID, clientSecret string) *hubapi.GitHubOAuth {
+	if clientID == "" {
+		return nil
+	}
+	return &hubapi.GitHubOAuth{ClientID: clientID, ClientSecret: clientSecret}
+}
+
+// loadOrCreateAdminToken reads the bootstrap admin token, minting one on
+// first start (design §9.3).
+func loadOrCreateAdminToken(dataDir string) (string, error) {
+	path := filepath.Join(dataDir, "admin-token")
+	raw, err := os.ReadFile(path)
+	if err == nil {
+		if token := string(raw); token != "" {
+			return trimToken(token), nil
+		}
+	} else if !os.IsNotExist(err) {
+		return "", err
+	}
+	buf := make([]byte, 32)
+	if _, err := rand.Read(buf); err != nil {
+		return "", err
+	}
+	token := protocol.TokenPrefix + base64.RawURLEncoding.EncodeToString(buf)
+	if err := os.WriteFile(path, []byte(token), 0o600); err != nil {
+		return "", err
+	}
+	fmt.Fprintf(os.Stderr, "[admin token written to %s]\n", path)
+	return token, nil
+}
+
+func trimToken(s string) string {
+	for len(s) > 0 && (s[len(s)-1] == '\n' || s[len(s)-1] == '\r' || s[len(s)-1] == ' ') {
+		s = s[:len(s)-1]
+	}
+	return s
+}
+
+// hubAdmin: administration subcommands executed over the hub's admin API.
+func (a *app) hubAdminCmd() *cobra.Command {
+	var dataDir string
+	admin := &cobra.Command{Use: "admin", Short: "Hub administration commands"}
+
+	adminURL := func() (string, error) {
+		cfg, _ := loadConfig()
+		hub := firstNonEmpty(a.hubURL, os.Getenv("AGENTCTL_HUB"), cfg.Hub)
+		if hub == "" {
+			return "", errors.New("hub URL required: pass --hub or run 'agentctl login'")
+		}
+		return normalizeHubURL(hub), nil
+	}
+	adminToken := func() (string, error) {
+		if dataDir == "" {
+			home, err := os.UserHomeDir()
+			if err != nil {
+				return "", err
+			}
+			dataDir = filepath.Join(home, ".agent-hub")
+		}
+		raw, err := os.ReadFile(filepath.Join(dataDir, "admin-token"))
+		if err != nil {
+			return "", fmt.Errorf("cannot read admin token (%v); is this the hub host?", err)
+		}
+		return trimToken(string(raw)), nil
+	}
+	adminClient := func() (*client.Client, error) {
+		hub, err := adminURL()
+		if err != nil {
+			return nil, err
+		}
+		token, err := adminToken()
+		if err != nil {
+			return nil, err
+		}
+		return client.New(hub, token), nil
+	}
+
+	createUser := &cobra.Command{
+		Use:   "create-user <name>",
+		Short: "Create a user and print its one-time token",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			c, err := adminClient()
+			if err != nil {
+				return err
+			}
+			out, err := c.AdminCreateUser(cmd.Context(), args[0])
+			if err != nil {
+				return err
+			}
+			if a.jsonOut {
+				return a.printJSON(out)
+			}
+			fmt.Printf("user %s created (id %s)\ntoken: %s\n", out.User.Name, out.User.ID, out.Token)
+			fmt.Println("(share the token with the user; it is not retrievable later)")
+			return nil
+		},
+	}
+
+	runnerKey := &cobra.Command{
+		Use:   "runner-key <user>",
+		Short: "Mint a runner-scoped key for a user",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			c, err := adminClient()
+			if err != nil {
+				return err
+			}
+			out, err := c.AdminCreateRunnerKey(cmd.Context(), args[0])
+			if err != nil {
+				return err
+			}
+			if a.jsonOut {
+				return a.printJSON(out)
+			}
+			fmt.Printf("runner key for %s:\n%s\n", args[0], out.Token)
+			fmt.Println("(store it as ~/.agent-runner/key on the agent host, mode 0600)")
+			return nil
+		},
+	}
+
+	admin.PersistentFlags().StringVar(&dataDir, "data-dir", "", "hub data dir (default ~/.agent-hub)")
+	admin.AddCommand(createUser, runnerKey)
+	return admin
+}
+
+// runner: run the agent-host side.
+func (a *app) runnerCmd() *cobra.Command {
+	var (
+		hubURL      string
+		keyFile     string
+		name        string
+		sock        string
+		claimFilter string
+	)
+	cmd := &cobra.Command{
+		Use:   "runner",
+		Short: "Run the agent-host runner (connect agents to a hub)",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			key := os.Getenv("AGENTCTL_RUNNER_KEY")
+			if key == "" {
+				if keyFile == "" {
+					home, err := os.UserHomeDir()
+					if err != nil {
+						return err
+					}
+					keyFile = filepath.Join(home, ".agent-runner", "key")
+				}
+				raw, err := os.ReadFile(keyFile)
+				if err != nil {
+					return fmt.Errorf("cannot read runner key (set --key-file or AGENTCTL_RUNNER_KEY): %w", err)
+				}
+				key = trimToken(string(raw))
+			}
+			if hubURL == "" {
+				cfg, _ := loadConfig()
+				hubURL = firstNonEmpty(os.Getenv("AGENTCTL_HUB"), cfg.Hub)
+			}
+			if hubURL == "" {
+				return errors.New("--hub is required")
+			}
+			r, err := runner.New(runner.Config{
+				HubURL:      normalizeHubURL(hubURL),
+				Key:         key,
+				Name:        name,
+				SockPath:    sock,
+				ClaimFilter: claimFilter,
+				Logger:      slog.Default(),
+			})
+			if err != nil {
+				return err
+			}
+			return r.Run(cmd.Context())
+		},
+	}
+	f := cmd.Flags()
+	f.StringVar(&hubURL, "hub", "", "hub URL")
+	f.StringVar(&keyFile, "key-file", "", "runner key file (default ~/.agent-runner/key)")
+	f.StringVar(&name, "name", "", "runner display name (default: hostname)")
+	f.StringVar(&sock, "sock", "", "local control socket (default ~/.agent-runner/control.sock)")
+	f.StringVar(&claimFilter, "claim-filter", "", "regex filter over agent names to claim")
+	return cmd
+}

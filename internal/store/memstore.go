@@ -1,0 +1,510 @@
+package store
+
+import (
+	"context"
+	"fmt"
+	"sort"
+	"strconv"
+	"sync"
+	"time"
+
+	"agentregistry/internal/protocol"
+)
+
+// MemStore is an in-memory Store used by unit tests, the e2e suite and the
+// in-process hub. It mirrors mysql.go semantics, not performance.
+type MemStore struct {
+	mu sync.RWMutex
+
+	users    map[string]protocol.User
+	userName map[string]string // name -> id
+
+	keys    map[string]protocol.APIKey
+	keyHash map[string]string // token hash -> id
+
+	agents    map[string]protocol.Agent
+	agentName map[string]string // ownerID+"/"+name -> id
+
+	sessions map[string]protocol.Session
+	turns    map[string]protocol.Turn
+
+	audit    []protocol.AuditEntry
+	auditSeq int64
+}
+
+// NewMem returns an empty in-memory store.
+func NewMem() *MemStore {
+	return &MemStore{
+		users:     map[string]protocol.User{},
+		userName:  map[string]string{},
+		keys:      map[string]protocol.APIKey{},
+		keyHash:   map[string]string{},
+		agents:    map[string]protocol.Agent{},
+		agentName: map[string]string{},
+		sessions:  map[string]protocol.Session{},
+		turns:     map[string]protocol.Turn{},
+	}
+}
+
+func agentKeyName(ownerID, name string) string { return ownerID + "/" + name }
+
+// ---- Users ----
+
+func (m *MemStore) CreateUser(_ context.Context, u protocol.User) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, dup := m.userName[u.Name]; dup {
+		return fmt.Errorf("%w: user name %q taken", protocol.ErrConflict, u.Name)
+	}
+	m.users[u.ID] = u
+	m.userName[u.Name] = u.ID
+	return nil
+}
+
+func (m *MemStore) UserByName(_ context.Context, name string) (protocol.User, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	id, ok := m.userName[name]
+	if !ok {
+		return protocol.User{}, fmt.Errorf("%w: user %q", protocol.ErrNotFound, name)
+	}
+	return m.users[id], nil
+}
+
+func (m *MemStore) UserByID(_ context.Context, id string) (protocol.User, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	u, ok := m.users[id]
+	if !ok {
+		return protocol.User{}, fmt.Errorf("%w: user %q", protocol.ErrNotFound, id)
+	}
+	return u, nil
+}
+
+func (m *MemStore) UserByGitHubID(_ context.Context, githubID int64) (protocol.User, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if githubID != 0 {
+		for _, u := range m.users {
+			if u.GitHubID == githubID {
+				return u, nil
+			}
+		}
+	}
+	return protocol.User{}, fmt.Errorf("%w: github user %d", protocol.ErrNotFound, githubID)
+}
+
+// ---- API keys ----
+
+func (m *MemStore) CreateAPIKey(_ context.Context, k protocol.APIKey) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, dup := m.keyHash[k.TokenHash]; dup {
+		return fmt.Errorf("%w: token hash exists", protocol.ErrConflict)
+	}
+	m.keys[k.ID] = k
+	m.keyHash[k.TokenHash] = k.ID
+	return nil
+}
+
+func (m *MemStore) APIKeyByHash(_ context.Context, tokenHash string) (protocol.APIKey, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	id, ok := m.keyHash[tokenHash]
+	if !ok {
+		return protocol.APIKey{}, fmt.Errorf("%w: api key", protocol.ErrNotFound)
+	}
+	return m.keys[id], nil
+}
+
+func (m *MemStore) DeleteAPIKey(_ context.Context, id, userID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	k, ok := m.keys[id]
+	if !ok || k.UserID != userID {
+		return fmt.Errorf("%w: api key %q", protocol.ErrNotFound, id)
+	}
+	delete(m.keys, id)
+	delete(m.keyHash, k.TokenHash)
+	return nil
+}
+
+func (m *MemStore) ListAPIKeys(_ context.Context, userID string) ([]protocol.APIKey, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	var out []protocol.APIKey
+	for _, k := range m.keys {
+		if k.UserID == userID {
+			out = append(out, k)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
+	return out, nil
+}
+
+func (m *MemStore) TouchAPIKey(_ context.Context, id string, at time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if k, ok := m.keys[id]; ok {
+		k.LastUsedAt = &at
+		m.keys[id] = k
+	}
+	return nil
+}
+
+// ---- Agents ----
+
+func (m *MemStore) CreateAgent(_ context.Context, a protocol.Agent) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	key := agentKeyName(a.OwnerID, a.Name)
+	if _, dup := m.agentName[key]; dup {
+		return fmt.Errorf("%w: agent %q exists", protocol.ErrConflict, key)
+	}
+	m.agents[a.ID] = a
+	m.agentName[key] = a.ID
+	return nil
+}
+
+func (m *MemStore) AgentByID(_ context.Context, id string) (protocol.Agent, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	a, ok := m.agents[id]
+	if !ok {
+		return protocol.Agent{}, fmt.Errorf("%w: agent %q", protocol.ErrNotFound, id)
+	}
+	return a, nil
+}
+
+func (m *MemStore) AgentByName(_ context.Context, ownerID, name string) (protocol.Agent, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	id, ok := m.agentName[agentKeyName(ownerID, name)]
+	if !ok {
+		return protocol.Agent{}, fmt.Errorf("%w: agent %q", protocol.ErrNotFound, name)
+	}
+	return m.agents[id], nil
+}
+
+func (m *MemStore) ListAgents(_ context.Context, f AgentFilter) (protocol.Page[protocol.Agent], error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	var cur cursorKey
+	if f.Cursor != "" {
+		k, err := decodeCursor(f.Cursor)
+		if err != nil {
+			return protocol.Page[protocol.Agent]{}, fmt.Errorf("%w: %v", protocol.ErrBadRequest, err)
+		}
+		cur = k
+	}
+	var all []protocol.Agent
+	for _, a := range m.agents {
+		if a.Visibility != protocol.VisibilityPublic && a.OwnerID != f.ViewerID {
+			continue
+		}
+		if f.OwnerID != "" && a.OwnerID != f.OwnerID {
+			continue
+		}
+		if f.Type != "" && a.Type != f.Type {
+			continue
+		}
+		if f.Status != "" && a.Status != f.Status {
+			continue
+		}
+		if f.Cursor != "" && !after(a.CreatedAt, a.ID, cur) {
+			continue
+		}
+		all = append(all, a)
+	}
+	sort.Slice(all, func(i, j int) bool {
+		if !all[i].CreatedAt.Equal(all[j].CreatedAt) {
+			return all[i].CreatedAt.After(all[j].CreatedAt)
+		}
+		return all[i].ID > all[j].ID
+	})
+	limit := ClampLimit(f.Limit)
+	page := protocol.Page[protocol.Agent]{}
+	if len(all) > limit {
+		last := all[limit-1]
+		page.NextCursor = encodeCursor(cursorKey{At: last.CreatedAt, ID: last.ID})
+		all = all[:limit]
+	}
+	if all == nil {
+		all = []protocol.Agent{}
+	}
+	page.Items = all
+	return page, nil
+}
+
+func (m *MemStore) ListOwnAgents(_ context.Context, ownerID string) ([]protocol.Agent, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	var out []protocol.Agent
+	for _, a := range m.agents {
+		if a.OwnerID == ownerID {
+			out = append(out, a)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out, nil
+}
+
+func (m *MemStore) CountAgentsByOwner(_ context.Context, ownerID string) (int, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	n := 0
+	for _, a := range m.agents {
+		if a.OwnerID == ownerID {
+			n++
+		}
+	}
+	return n, nil
+}
+
+func (m *MemStore) UpdateAgent(_ context.Context, a protocol.Agent) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	old, ok := m.agents[a.ID]
+	if !ok {
+		return fmt.Errorf("%w: agent %q", protocol.ErrNotFound, a.ID)
+	}
+	if old.Name != a.Name {
+		key := agentKeyName(a.OwnerID, a.Name)
+		if _, dup := m.agentName[key]; dup {
+			return fmt.Errorf("%w: agent %q exists", protocol.ErrConflict, key)
+		}
+		delete(m.agentName, agentKeyName(old.OwnerID, old.Name))
+		m.agentName[key] = a.ID
+	}
+	m.agents[a.ID] = a
+	return nil
+}
+
+func (m *MemStore) UpdateAgentStatus(_ context.Context, id, status, runnerID string, at time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	a, ok := m.agents[id]
+	if !ok {
+		return fmt.Errorf("%w: agent %q", protocol.ErrNotFound, id)
+	}
+	a.Status = status
+	a.RunnerID = runnerID
+	a.UpdatedAt = at
+	m.agents[id] = a
+	return nil
+}
+
+func (m *MemStore) DeleteAgent(_ context.Context, id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	a, ok := m.agents[id]
+	if !ok {
+		return fmt.Errorf("%w: agent %q", protocol.ErrNotFound, id)
+	}
+	delete(m.agents, id)
+	delete(m.agentName, agentKeyName(a.OwnerID, a.Name))
+	for sid, s := range m.sessions {
+		if s.AgentID == id {
+			delete(m.sessions, sid)
+		}
+	}
+	for tid, t := range m.turns {
+		if _, ok := m.sessions[t.SessionID]; !ok {
+			delete(m.turns, tid)
+		}
+	}
+	return nil
+}
+
+// ---- Sessions ----
+
+func (m *MemStore) CreateSession(_ context.Context, s protocol.Session) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.sessions[s.ID] = s
+	return nil
+}
+
+func (m *MemStore) SessionByID(_ context.Context, id string) (protocol.Session, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	s, ok := m.sessions[id]
+	if !ok {
+		return protocol.Session{}, fmt.Errorf("%w: session %q", protocol.ErrNotFound, id)
+	}
+	return s, nil
+}
+
+func (m *MemStore) ListSessions(_ context.Context, userID, agentID string, limit int, cursor string) (protocol.Page[protocol.Session], error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	var cur cursorKey
+	if cursor != "" {
+		k, err := decodeCursor(cursor)
+		if err != nil {
+			return protocol.Page[protocol.Session]{}, fmt.Errorf("%w: %v", protocol.ErrBadRequest, err)
+		}
+		cur = k
+	}
+	var all []protocol.Session
+	for _, s := range m.sessions {
+		if s.UserID != userID {
+			continue
+		}
+		if agentID != "" && s.AgentID != agentID {
+			continue
+		}
+		if cursor != "" && !after(s.CreatedAt, s.ID, cur) {
+			continue
+		}
+		all = append(all, s)
+	}
+	sort.Slice(all, func(i, j int) bool {
+		if !all[i].CreatedAt.Equal(all[j].CreatedAt) {
+			return all[i].CreatedAt.After(all[j].CreatedAt)
+		}
+		return all[i].ID > all[j].ID
+	})
+	limit = ClampLimit(limit)
+	page := protocol.Page[protocol.Session]{}
+	if len(all) > limit {
+		last := all[limit-1]
+		page.NextCursor = encodeCursor(cursorKey{At: last.CreatedAt, ID: last.ID})
+		all = all[:limit]
+	}
+	if all == nil {
+		all = []protocol.Session{}
+	}
+	page.Items = all
+	return page, nil
+}
+
+func (m *MemStore) CountActiveSessionsByAgent(_ context.Context, agentID string) (int, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	n := 0
+	for _, s := range m.sessions {
+		if s.AgentID == agentID && s.Status == protocol.SessionActive {
+			n++
+		}
+	}
+	return n, nil
+}
+
+func (m *MemStore) CloseSession(_ context.Context, id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s, ok := m.sessions[id]
+	if !ok {
+		return fmt.Errorf("%w: session %q", protocol.ErrNotFound, id)
+	}
+	s.Status = protocol.SessionClosed
+	s.UpdatedAt = protocol.Now()
+	m.sessions[id] = s
+	return nil
+}
+
+func (m *MemStore) RecordTurnDone(_ context.Context, sessionID, nativeSessionID string, at time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s, ok := m.sessions[sessionID]
+	if !ok {
+		return fmt.Errorf("%w: session %q", protocol.ErrNotFound, sessionID)
+	}
+	s.Turns++
+	if nativeSessionID != "" {
+		s.NativeSessionID = nativeSessionID
+	}
+	s.UpdatedAt = at
+	m.sessions[sessionID] = s
+	return nil
+}
+
+// ---- Turns ----
+
+func (m *MemStore) CreateTurn(_ context.Context, t protocol.Turn) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.turns[t.ID] = t
+	return nil
+}
+
+func (m *MemStore) MarkTurnStarted(_ context.Context, id string, at time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	t, ok := m.turns[id]
+	if !ok {
+		return fmt.Errorf("%w: turn %q", protocol.ErrNotFound, id)
+	}
+	t.Status = protocol.TurnStreaming
+	t.StartedAt = &at
+	m.turns[id] = t
+	return nil
+}
+
+func (m *MemStore) FinishTurn(_ context.Context, id, status, errMsg string, events, textLen int, at time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	t, ok := m.turns[id]
+	if !ok {
+		return fmt.Errorf("%w: turn %q", protocol.ErrNotFound, id)
+	}
+	t.Status = status
+	t.Error = errMsg
+	t.EventsCount = events
+	t.TextLen = textLen
+	t.FinishedAt = &at
+	m.turns[id] = t
+	return nil
+}
+
+// ---- Audit ----
+
+func (m *MemStore) AppendAudit(_ context.Context, e protocol.AuditEntry) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.auditSeq++
+	e.ID = m.auditSeq
+	if e.At.IsZero() {
+		e.At = protocol.Now()
+	}
+	m.audit = append(m.audit, e)
+	return nil
+}
+
+func (m *MemStore) ListAudit(_ context.Context, limit int, cursor string) (protocol.Page[protocol.AuditEntry], error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	limit = ClampLimit(limit)
+
+	var cur int64 = 1<<62 - 1
+	if cursor != "" {
+		v, err := strconv.ParseInt(cursor, 10, 64)
+		if err != nil {
+			return protocol.Page[protocol.AuditEntry]{}, fmt.Errorf("%w: invalid cursor", protocol.ErrBadRequest)
+		}
+		cur = v
+	}
+
+	page := protocol.Page[protocol.AuditEntry]{}
+	items := []protocol.AuditEntry{}
+	for i := len(m.audit) - 1; i >= 0; i-- {
+		e := m.audit[i]
+		if e.ID >= cur {
+			continue
+		}
+		items = append(items, e)
+		if len(items) == limit+1 {
+			break
+		}
+	}
+	if len(items) > limit {
+		items = items[:limit]
+		page.NextCursor = fmt.Sprint(items[limit-1].ID)
+	}
+	page.Items = items
+	return page, nil
+}
+
+// Close implements Store.
+func (m *MemStore) Close() error { return nil }

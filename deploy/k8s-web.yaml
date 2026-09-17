@@ -1,0 +1,106 @@
+# agent-registry 管理面板(前端)— Kubernetes 部署清单(独立于 deploy/k8s.yaml)。
+#
+# 说明:
+#   * 部署到同一 hub-test namespace(前置:已应用 deploy/k8s.yaml 创建 namespace 与 Hub)。
+#   * 面板由 Nginx 镜像(web/Dockerfile)托管静态资源 /ui/,并经网关对外暴露;
+#     /api/*、/ws/*、/mcp、/healthz 由 deploy/k8s.yaml 的 ApisixRoute 直连 Hub。
+#   * agent-web 无状态,可自由扩容与滚动更新,不受 Hub 单副本约束影响。
+#
+# 部署步骤:
+#   1. 构建并推送镜像(仓库前缀默认 nexus,见 Makefile REGISTRY):
+#        make docker-web-push VERSION=v0.1.0
+#   2. 确认两处 TODO:镜像 tag(与推送一致)、域名(与 deploy/k8s.yaml 一致)。
+#   3. 应用清单(namespace 须已存在):
+#        kubectl apply -f deploy/k8s-web.yaml
+#      或与 Hub 一并应用:
+#        kubectl apply -f deploy/k8s.yaml -f deploy/k8s-web.yaml
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: agent-web
+  namespace: hub-test
+  labels:
+    app: agent-web
+spec:
+  replicas: 1                                   # 无状态,可按需扩容
+  selector:
+    matchLabels:
+      app: agent-web
+  template:
+    metadata:
+      labels:
+        app: agent-web
+    spec:
+      containers:
+        - name: web
+          image: agent-web:v0.1.0   # TODO: 替换为你推送的 tag
+          imagePullPolicy: IfNotPresent
+          env:
+            # nginx 启动时按此解析 /api 反代后端(网关侧已把 /api/* 直连 Hub,
+            # 此处仅保证 nginx 配置可加载;须与 Hub Service 同名可用)
+            - name: HUB_UPSTREAM
+              value: http://agent-hub.hub-test.svc.cluster.local:7788
+          ports:
+            - name: http
+              containerPort: 80
+          readinessProbe:
+            httpGet:
+              path: /ui/
+              port: http
+            initialDelaySeconds: 2
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /ui/
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 20
+          resources:
+            requests:
+              cpu: 50m
+              memory: 32Mi
+            limits:
+              cpu: 200m
+              memory: 128Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: agent-web
+  namespace: hub-test
+spec:
+  type: ClusterIP
+  selector:
+    app: agent-web
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+---
+# ── APISIX 对外入口(面板:静态页面 + 根路径跳转)──────────────────
+# 与 deploy/k8s.yaml 中的 agent-hub 路由共用域名:
+#   / 与 /ui* → agent-web(本清单);/api/*、/ws/*、/mcp、/healthz → agent-hub
+apiVersion: apisix.apache.org/v2
+kind: ApisixRoute
+metadata:
+  name: agent-web
+  namespace: hub-test
+spec:
+  ingressClassName: apisix
+  http:
+    - name: ui
+      match:
+        hosts:
+          - agent-hub.corp.pony.ai          # TODO: 与 deploy/k8s.yaml 保持一致
+        paths:
+          - /
+          - /ui
+          - /ui/*
+      websocket: false                      # 面板不承载 WS(CRD 要求显式声明布尔值)
+      backends:
+        - serviceName: agent-web
+          servicePort: 80
+          weight: 100

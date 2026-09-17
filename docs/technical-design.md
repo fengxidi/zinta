@@ -1,0 +1,1098 @@
+# Agent 注册中心 — 技术设计文档 v2
+
+> 状态:待评审 v2.2 · 日期:2026-09-15
+> v2.2:存储引擎由内嵌 SQLite 改为 MySQL 8.x(go-sql-driver/mysql);同步修订 §0/§1/§2(D4)/§3.5/§3.6/§10–§14/§16/§17
+> v2.1 增补:§3.6 DDL、§5.4 CLI 命令全景、§7.1 admin 端点/分页/示例/end 帧/错误映射、§7.3 本地控制通道、§8 tool schema、§14–§17(配置/可观测/兼容/限流)、附录 A/B(术语/时序图)
+> 原始需求见 [design.md](design.md)。v1 把注册中心设计成本机 daemon,经评审指出**不符需求**:注册跨机器 —— 用户 A 注册开放 Agent,用户 B 发现后经 **CLI 或 MCP** 调用 A 的 Agent。v2 重写。
+
+## 0. 需求(重述)与可靠性依据
+
+**R1 跨机注册**:任何用户可把自己的 Agent(claude code / opencode / openclaw 等,或自托管 HTTP agent)注册到中心;注册信息(名字、类型、描述、可见性)对所有用户可发现。
+**R2 CLI 消费**:用户通过 `agentctl` 查看注册中心的 Agent;本地 agent(如 claude code)也可通过 `agentctl` 访问/对话注册 Agent。
+**R3 MCP 消费**:注册中心对外暴露 **MCP server**(Streamable HTTP + Bearer),B 用户在自己机器上 `claude mcp add --transport http`,即可在自己的 claude code 会话里把 A 注册的 agent 当工具调用。
+**R4 可扩展**:新增一种 agent 支持 = 一个 adapter 包 + 一行 import(§6)。
+
+以下事实在本环境(2026-09-15)实测,非凭记忆:
+
+| 事实                                                                                                                                                                                                             | 验证            |
+| ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------- |
+| `claude -p --output-format stream-json --verbose`(stream-json 必须配 `--verbose`):`assistant` 事件 `content[].{text,tool_use}` → `result` 事件含 `result`(全文)、`session_id`、`is_error`;`--resume <id>` 续会话 | 实测 + `--help` |
+| `claude mcp add --transport http <name> <url> --header "Authorization: Bearer ..."` 存在                                                                                                                         | 实测 `--help`   |
+| MCP Go SDK `github.com/modelcontextprotocol/go-sdk v1.8.0`:`mcp.NewServer` / `mcp.AddTool` / `mcp.NewStreamableHTTPHandler(func(*http.Request)*mcp.Server, opts)` / client `Connect→CallTool`                    | 源码确认        |
+| `opencode run --format json --session <id> --model p/m` 存在;但本机 opencode 因旧配置键(`providers`,`agents`)拒绝启动 → 归为 adapter `offline`,不阻塞                                                            | 实测            |
+| Go 1.26.2;内网 proxy 可达:`cobra v1.10.2`、`modelcontextprotocol/go-sdk v1.8.0`、`gorilla/websocket v1.5.3`、`github.com/go-sql-driver/mysql`(v2.2 存储改 MySQL 后引入,待补实测)                                                                 | 实测 `go get`   |
+
+## 1. 目标与非目标
+
+**目标**:§0 R1–R4;单二进制三模式(`agentctl hub|runner|cli`)可部署;Hub 存储用 MySQL 8.x(DSN 配置,§14.1,复用部署方既有实例/云 RDS);跨机调用走**反向通道**(agent 宿主侧无需开入站端口、无需公网 IP)。
+
+**非目标(v1 明确不做)**
+
+- 组织级 SSO/LDAP;v1 用 API key + 单管理员 bootstrap(§9)。
+- Hub 高可用/水平扩展(单 Hub 部署;架构不阻碍未来分片,§12)。
+- A2A(跨 agent 直接互调协议)兼容;MCP 已覆盖需求场景。
+- 文件/工作区随对话跨机传输(v1 只有文本进出;agent 本地文件操作留在宿主侧)。
+- Windows 支持。
+
+## 2. 总体架构
+
+```
+            用户 B 机器                                    Hub(中心服务,公网)                  用户 A 机器
+ ┌─────────────────────────┐                 ┌───────────────────────────────┐        ┌──────────────────────────┐
+ │ claude code ──MCP──┐    │                 │ hub agentctl hub --addr :7788 │        │ runner agentctl runner    │
+ │                    ▼    │   HTTPS/JSON+NDJSON│  ├─ api      REST /api/v1     │        │   --hub https://hub:7788  │
+ │ agentctl chat/ask ──►───┼────────────────►│  ├─ mcp      /mcp (Streamable) │        │   (本机可: claude,        │
+ │   (Bearer token)   ╌╌╄╡ │                 │  ├─ ws       /ws/runner 反向通道│◄╌╌╌╌╌╌╌│    opencode… adapters)    │
+ └─────────────────────────┘   B 也可自跑     │  ├─ registry Store(MySQL)      │  单条WS │   config/密钥全留本机     │
+                          agentctl hub(自用) │  ├─ router   turn 调度/超时     │  出站   │   adapter 执行 + 事件回传  │
+                                             │  └─ auth/audit                │        └──────────────────────────┘
+                                             └───────────────────────────────┘
+```
+
+**组件与部署单元**
+
+| 组件         | 运行位置                       | 职责                                                                                                                    |
+| ------------ | ------------------------------ | ----------------------------------------------------------------------------------------------------------------------- |
+| **hub**      | 一台中心服务器(或某用户自托管) | REST API、MCP server、WS 接入、注册表/会话存储、鉴权、审计、turn 路由与超时兜底                                         |
+| **runner**   | Agent 宿主(A)机器              | 持本机凭证连 hub(**纯出站**,无需公网 IP/开端口);接收 turn → 本机 adapter 执行(claude 子进程)→ 事件流回传;心跳与断线重连 |
+| **agentctl** | 任意用户机器                   | CLI:注册/发现/对话(REST);同时是 hub/runner 的入口二进制                                                                 |
+
+**关键决策**
+
+- **D1 注册 = "agent 描述(明文,中心存储)+ 宿主凭证 + adapter 配置(密文,仅宿主可解)"三段式。** claude code 这类 agent 没有 server 形态,不可能"自己来注册并接收请求";但其宿主的 `runner` 可以。注册动作经 CLI 完成,agent 本体零改造。openclaw 这类**已有 HTTP server** 的 agent 则注册 `http` 直连记录(§6.5),无 runner、无 WS。
+- **D2 反向通道(WS)而非入站回调。** A 暴露入站端口给中心服务调用的网络/安全成本远高于一条出站 WS(同 CI runner、kubectl exec 类模式)。协议细节见 §7:认证后**复用单条 WS**,每个 turn 一个子流;事件语义与 adapter.Event 一一对应(§6.1),hub 侧对 B 呈现的 NDJSON 与 runner 本地执行(自托管场景)**走同一渲染代码**。
+- **D3 MCP server 直接挂在 hub 上**(`https://hub/mcp`,Streamable HTTP),B 用 `claude mcp add --transport http registry https://hub:7788/mcp --header "Authorization: Bearer <token>"` 即可。B 的 claude 会话里每个"对 B 可见且 online"的 agent 自动呈现为一个 MCP tool;`chat` tool 带 `sessionId` 入参实现多轮。不强制 B 装 agentctl(§8 详设)。
+- **D4 Hub 存储用 MySQL 8.x(`github.com/go-sql-driver/mysql`,DSN 配置见 §14.1)**,取代 v1 单 JSON 文件:多用户并发写、审计日志追加、turn 状态机都需要真查询与事务;JSON 文件方案在多客户端下会退化成自制数据库。MySQL 属运维标准组件(备份/监控/主从生态成熟),由部署方以既有实例或云 RDS 承接;`Store` 是接口,单测用 `memstore`(§10),换其他 SQL 引擎属实现级替换。
+- **D5 adapter 接口是系统稳定扩展点(§6),但 ChatStream 执行位置在 runner。** hub 对 agent 类型完全无感知——它只路由 `ExecuteTurn` RPC。
+
+## 3. 数据模型
+
+### 3.1 AgentRecord
+
+```jsonc
+{
+  "id": "ag-k3f9d2",
+  "name": "claude-main", // owner 内唯一;跨 owner 可重名(展示为 pony/claude-main)
+  "ownerId": "u-pony",
+  "type": "claudecode", // ∈ 已知 adapter 名;type 决定由哪种 runner 驱动
+  "description": "通用编码助手",
+  "visibility": "public", // private(仅 owner) | public(全员可调用,默认)
+  "conn": {
+    "mode": "ws-connector", // ws-connector | http-direct
+    "native": {
+      // 仅 owner 可读(见下 encrypted 说明)
+      "binary": "claude",
+      "model": "opus",
+      "workdir": "~/proj",
+      "args": [],
+      "timeout": "10m",
+    },
+    "endpoint": "", // http-direct 时必填
+  },
+  "status": "online", // online | offline | disabled —— 由 runner 连接状态驱动
+  "runnerId": "rn-7a2b…", // 当前持有该 agent 的 runner 实例 id,offline 时为空
+  "createdAt": "...",
+  "updatedAt": "...",
+  "lastCheck": {
+    "at": "...",
+    "ok": true,
+    "detail": "claude 2.x detected; runner v0.1.0 connected",
+  },
+}
+```
+
+- `conn.native` 存**宿主原生 config**(adapter §6.4-6.7 的字段)。API 上仅 `owner` 可见全量,其他用户见脱敏视图(`type/description/visibility/status` + `capabilities`)。v1 明文存 DB(威胁模型:中心管理员可信,§9),字段标注 `// P1: 宿主公钥信封加密`。
+- `type` 注册时静态校验:`Build(type, cfg)` 在 **runner 侧**执行 `Validate+Detect`,失败即 400 —— hub 不 import adapter 包,保持"hub 对 agent 类型无感知"(D5 的另一面)。
+
+### 3.2 User / ApiKey
+
+```
+users:     id, name, isAdmin, createdAt            // v1 仅 bootstrap admin + 自助注册 key
+api_keys:  id, userId, name, tokenHash, createdAt, lastUsedAt
+```
+
+Token 形态 `agt_<32B base62>`,只存哈希;创建时明文**仅展示一次**。
+
+### 3.3 ChatSession(与 v1 语义一致,新增执行归属)
+
+```jsonc
+{
+  "id": "cs-7f3a9c",
+  "agentId": "ag-k3f9d2",
+  "userId": "u-bob",
+  "nativeSessionId": "b90b…(claude 的 session_id)",
+  "status": "active", // active | closed;turn 进行中记在 turns 表
+  "title": "调试 scheduler",
+  "turns": 3,
+  "createdAt": "...",
+  "updatedAt": "...",
+}
+```
+
+会话状态机:`active → (DELETE /sessions/{id} | agent 注销级联) closed`。`nativeSessionId` 首轮 `result` 事件后由 adapter 回填并持久化(hub 侧),续话透传给 runner —— 这是 §0 实测的 claude `--resume` / opencode `-s` 能力的中心化管理。
+
+### 3.4 Turn + Audit
+
+```
+turns: id, sessionId, seq, userPrompt(截断 512B 存摘要), status(queued|streaming|done|error|canceled),
+       error, eventsCount, textLen, createdAt, startedAt, finishedAt
+audit_log: id, at, userId, action(register|unregister|chat|turn_error|mcp_tool_call|...), target, ip, meta
+```
+
+对话全文 v1 **不落盘**(无界膨胀 + 敏感内容驻留中心),`turns.userPrompt` 摘要 + 计数足够排障;全文持久化列 v2 待决(§12)。
+
+### 3.5 Hub 持久化布局
+
+```
+~/.agent-hub/
+├── hub.log
+└── admin-token     # bootstrap 首次生成,0600
+```
+
+业务数据全部存 MySQL(DSN 见 §14.1,库表见 §3.6);`--data-dir` 仅承载本机运行时文件。
+
+Runner 本地:`~/.agent-runner/{runner.json(实例id/凭证), runner.log}`。
+
+### 3.6 MySQL schema(DDL)
+
+DSN 示例:`user:pass@tcp(mysql:3306)/agentregistry?parseTime=true&loc=UTC&charset=utf8mb4&timeout=5s`;连接池 `SetMaxOpenConns(20)/SetMaxIdleConns(10)/SetConnMaxLifetime(5m)`(可配);时间列 `DATETIME(3)` 按 UTC 直传直读;ID 为 `crypto/rand` 随机 + 类型前缀(`u-`/`k-`/`ag-`/`cs-`/`tn-`);schema 版本记录在 `schema_migrations` 表,hub 启动时按序执行内嵌迁移(幂等,§16.2)。
+
+```sql
+-- MySQL 8.x / InnoDB / utf8mb4;时间列 DATETIME(3),统一按 UTC 读写
+CREATE TABLE users (
+  id         VARCHAR(32)  NOT NULL,           -- u-<base62>
+  name       VARCHAR(64)  NOT NULL,
+  is_admin   TINYINT(1)   NOT NULL DEFAULT 0,
+  created_at DATETIME(3)  NOT NULL,
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_users_name (name)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE api_keys (
+  id           VARCHAR(32)  NOT NULL,         -- k-<base62>
+  user_id      VARCHAR(32)  NOT NULL,
+  name         VARCHAR(64)  NOT NULL,
+  token_hash   CHAR(64)     NOT NULL,         -- sha256(token) hex
+  scope        ENUM('user','runner') NOT NULL DEFAULT 'user',
+  created_at   DATETIME(3)  NOT NULL,
+  last_used_at DATETIME(3)  NULL,             -- 异步批量更新(§9.3)
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_api_keys_hash (token_hash),
+  KEY idx_api_keys_user (user_id),
+  CONSTRAINT fk_api_keys_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE agents (
+  id          VARCHAR(32)   NOT NULL,         -- ag-<base62>
+  name        VARCHAR(63)   NOT NULL,
+  owner_id    VARCHAR(32)   NOT NULL,
+  type        VARCHAR(32)   NOT NULL,
+  description VARCHAR(2048) NOT NULL DEFAULT '',
+  visibility  ENUM('private','public') NOT NULL DEFAULT 'private',
+  conn_mode   ENUM('ws-connector','http-direct') NOT NULL,
+  conn_native JSON          NOT NULL,         -- v1 明文,P1 宿主公钥信封加密
+  endpoint    VARCHAR(512)  NOT NULL DEFAULT '',
+  status      ENUM('online','offline','disabled') NOT NULL DEFAULT 'offline',
+  runner_id   VARCHAR(32)   NULL,             -- 认领中的 runner 实例 id
+  last_check  JSON          NULL,             -- {at,ok,detail}
+  created_at  DATETIME(3)   NOT NULL,
+  updated_at  DATETIME(3)   NOT NULL,
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_agents_owner_name (owner_id, name),
+  KEY idx_agents_list (visibility, status),
+  CONSTRAINT fk_agents_owner FOREIGN KEY (owner_id) REFERENCES users(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE sessions (
+  id                VARCHAR(32)  NOT NULL,    -- cs-<base62>
+  agent_id          VARCHAR(32)  NOT NULL,
+  user_id           VARCHAR(32)  NOT NULL,
+  native_session_id VARCHAR(128) NOT NULL DEFAULT '', -- adapter 回填(§3.3)
+  status            ENUM('active','closed') NOT NULL DEFAULT 'active',
+  title             VARCHAR(256) NOT NULL DEFAULT '',
+  turns             INT          NOT NULL DEFAULT 0,
+  created_at        DATETIME(3)  NOT NULL,
+  updated_at        DATETIME(3)  NOT NULL,
+  PRIMARY KEY (id),
+  KEY idx_sessions_list (user_id, agent_id),
+  CONSTRAINT fk_sessions_agent FOREIGN KEY (agent_id) REFERENCES agents(id) ON DELETE CASCADE,
+  CONSTRAINT fk_sessions_user  FOREIGN KEY (user_id)  REFERENCES users(id)  ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE turns (
+  id            VARCHAR(32)  NOT NULL,        -- tn-<base62>
+  session_id    VARCHAR(32)  NOT NULL,
+  seq           INT          NOT NULL,        -- session 内自增
+  prompt_digest VARCHAR(512) NOT NULL,        -- 前 512B 截断摘要
+  status        ENUM('queued','streaming','done','error','canceled') NOT NULL,
+  error         VARCHAR(1024) NULL,
+  events_count  INT          NOT NULL DEFAULT 0,
+  text_len      INT          NOT NULL DEFAULT 0,
+  created_at    DATETIME(3)  NOT NULL,
+  started_at    DATETIME(3)  NULL,
+  finished_at   DATETIME(3)  NULL,
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_turns_session_seq (session_id, seq),
+  CONSTRAINT fk_turns_session FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE audit_log (
+  id      BIGINT       NOT NULL AUTO_INCREMENT,
+  at      DATETIME(3)  NOT NULL,
+  user_id VARCHAR(32)  NULL,
+  action  VARCHAR(32)  NOT NULL,              -- 见 §15.3 事件表
+  target  VARCHAR(128) NULL,
+  ip      VARCHAR(45)  NULL,                  -- 兼容 IPv6
+  meta    JSON         NOT NULL,              -- 写入前脱敏(§9.1)
+  PRIMARY KEY (id),
+  KEY idx_audit_at (at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE schema_migrations (
+  version    INT         NOT NULL,
+  applied_at DATETIME(3) NOT NULL,
+  PRIMARY KEY (version)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+```
+
+- **级联语义**:删 user → 其 keys/agents/sessions 级联删除(InnoDB 外键);`DELETE /agents/{id}?force` 同理级联 sessions/turns(§7.1)。
+- **并发与一致性**:InnoDB 行级锁 + 事务;turn 状态机流转用条件更新(如 `UPDATE turns SET status='streaming' WHERE id=? AND status='queued'`)做乐观并发;审计追加高频写入与主流程解耦(独立连接或批量提交);`memstore` 仅测试用(§10)。
+
+## 4. Runner 生命周期
+
+```
+runner start ──► dial wss://hub/ws/runner (Bearer runner-key)
+   │ 上报: {runnerId, hostname, agents:[{name,type,cfg摘要}] 本机 Detect 结果}
+   │        + 对 hub 中 owner=me 且 conn.mode=ws 的 record 做认领(claim)
+   ├─ 心跳 30s ping/pong;WS 断开 → 指数退避重连(1s→30s),期间本机 claude 调用请求 hub 侧直接 503 offline
+   ├─ 收到 ExecuteTurn{requestId, agentName, prompt, nativeSessionId}
+   │    → 本机 adapter.ChatStream(ctx, cfg, req) → 事件逐条 {requestId, event} 上行
+   │    → 结束帧 {requestId, kind:"turn_end"};ctx 取消(下行 Cancel 帧或连接断)→ kill 进程组
+   └─ 退出:上报 graceful shutdown,hub 置其 agents offline
+```
+
+- **runner-key**:注册中心为"一台宿主"发的凭证(`agentctl hub admin runner-key` 生成,或 v1.1 runner 自助注册),与用户 key 同表不同 scope(`scope=runner`),只能访问 `owner=该key用户` 的 agent 的 turn 流,不能查列表/注册 —— 最小权限。
+- 一台 runner 驱动多台机器上的多个同/异 type agent(本机有什么 adapter binary 就 claim 什么);**同一 agent 只允许一条有效连接**(后连接顶前连接,前者收 `replaced` 帧),防脑裂。
+
+## 5. 消费路径详解(响应 R2/R3)
+
+### 5.1 用户 B 用 CLI
+
+```
+agentctl login https://hub:7788 --token agt_xxx          # 存 ~/.agentctl/credentials
+agentctl discover                                         # = GET /agents(全员),table 展示 online/类型/owner
+agentctl ask pony/claude-main "这个报错可能原因?"           # POST /agents/{id}/messages → NDJSON 流打印
+agentctl chat pony/claude-main                            # REPL:多轮(/sessions 列历史、/new、/exit、Ctrl-C 中断 turn)
+agentctl unregister my-agent --force
+```
+
+### 5.2 用户 B 用 MCP(在 B 的 claude code 里)
+
+```
+claude mcp add --transport http registry https://hub:7788/mcp \
+  --header "Authorization: Bearer agt_xxx"
+# 于是 B 的 claude 获得工具:
+#   registry__list_agents {}                      → 可见 agent 列表(脱敏摘要)
+#   registry__chat {agent, prompt, sessionId?}    → 单轮/续轮,文本结果
+```
+
+MCP 层与 REST 层共用同一鉴权/限流/审计中间件;`chat` tool 的 `sessionId` 透传 hub 会话,多轮天然成立。v1.1 预留 **resources 原语**(agent 卡片作为 `registry://agents/{id}` resource)+ `prompts` 映射,列入 §12。
+
+### 5.3 本地 agent 经 CLI 访问注册中心(原始需求句)
+
+claude code(B 侧)在会话中 exec `agentctl ask --json pony/xxx` 亦可 —— 与 5.2 等价的两条实现;MCP 是推荐路径(结构化、免子进程),CLI 是兜底(脚本/CI)。两条路径在协议层同构,设计文档不区分实现。
+
+### 5.4 CLI 命令全景与输出约定
+
+```
+agentctl [--hub URL] [--json] [--debug] <command>
+
+# 凭证与发现(B 视角)
+login <hubUrl> --token agt_xxx     # 校验并写 ~/.agentctl/config.json(0600)
+logout
+discover [--owner pony] [--type claudecode] [--status online] [--all]
+ask <owner/name> <prompt...> [--session cs-…]          # 单轮,流式打印
+chat <owner/name> [--session cs-…]                     # REPL:/new /sessions /exit,Ctrl-C 中断
+sessions list | show <id> | close <id>
+
+# 注册与生命周期(A 视角)
+register <name> --type <t> [--visibility public|private] [--desc …] [--config k=v]…
+unregister <name> [--force]
+agents [--owner me]                # owner 视角:conn 全量 + lastCheck 详情
+
+# 凭证管理
+api-key create <name> | list | delete <id>
+
+# 服务角色(§14)
+hub [--addr :7788] [--data-dir …] [--tls-cert … --tls-key …]
+hub admin create-user <name>       # 读 data-dir 的 admin-token,经 REST 调用(§7.1)
+hub admin runner-key <user>        # 为新用户签发 runner key
+runner --hub <url> --key-file <path>
+```
+
+**通用约定**
+
+- 默认输出人类可读 table(状态着色);`--json` 输出机器可读。`ask` 默认流式渲染 text 事件,stdout 非 TTY 时自动退化为 NDJSON 逐行(管道友好)。
+- stdout 只放数据,stderr 放日志与错误(`agentctl: <code>: <message>`)。
+- 退出码:`0` 成功;`1` 通用错误;`2` 用法错误;`3` 未认证;`4` 不存在;`5` 冲突(busy/409);`6` agent 离线;`7` 超时;`8` 限流。
+- 本地配置 `~/.agentctl/config.json`(0600):`{"hub":"https://…","token":"agt_…"}`;v1 单 hub。优先级 **flag > 环境变量(`AGENTCTL_HUB`/`AGENTCTL_TOKEN`)> 配置文件**。
+
+## 6. Adapter 接口(系统稳定扩展点,响应 R4)
+
+### 6.1 接口定义
+
+接口命名仿 `database/sql`:`Driver`(实现)/`Register`/`Open`,避免 `adapter.Adapter` 这类 stutter;流式返回用 Go 1.23+ 的 `iter.Seq`(pull 语义,天然处理 ctx 取消与背压,比 channel 少一个 goroutine 与所有权约定)。
+
+```go
+// internal/adapter/adapter.go —— 仅在 runner 进程被实例化;hub 不 import 本包
+type Driver interface {
+    // Name identifies the agent type, e.g. "claudecode".
+    Name() string
+    // Detect reports whether the agent can run on this host, e.g. its binary is
+    // on PATH. It must return within ~5s.
+    Detect(ctx context.Context, cfg Config) (DetectInfo, error)
+    // Validate checks cfg statically; it is called on registration.
+    Validate(cfg Config) error
+    // ChatStream starts a turn. The returned sequence yields events in order and
+    // always ends with exactly one Result or Error event. Cancelling ctx must
+    // terminate the underlying work promptly; the iterator stops yielding then.
+    ChatStream(ctx context.Context, cfg Config, req ChatRequest) (iter.Seq[Event], error)
+    // Capabilities declares what the agent supports; see §6.3.
+    Capabilities() Capabilities
+}
+
+// Config is an opaque, driver-interpreted registration payload.
+type Config struct{ Raw map[string]any }
+
+// Event is one streaming item of a chat turn.
+type Event struct {
+    Type      EventKind `json:"type"`
+    Text      string    `json:"text"`                    // text:delta; result:full answer; error:message
+    ToolName  string    `json:"toolName,omitempty"`      // tool_call
+    SessionID string    `json:"sessionId,omitempty"`     // result:native session id for backfill
+}
+
+type EventKind string // "text" | "tool_call" | "result" | "error" | "status"
+
+type ChatRequest struct {
+    Prompt          string
+    NativeSessionID string // empty = new session; else continue
+}
+
+type Capabilities struct {
+    Streaming bool // emits text deltas
+    Sessions  bool // supports multi-turn continuation
+}
+```
+
+### 6.2 工厂注册(扩展的全部仪式)
+
+```go
+// internal/adapter/registry.go —— 仿 database/sql 的 driver 注册
+var factories = map[string]Factory{}
+type Factory func(cfg Config) (Driver, error)
+func Register(typeName string, f Factory)      // called from init; panics on duplicate
+func Open(typeName string, cfg Config) (Driver, error) // ErrUnknownType for unregistered
+
+// cmd/agentctl/main.go —— 新增类型时唯一要改的行:
+import (
+    _ "agentregistry/internal/adapter/mock"
+    _ "agentregistry/internal/adapter/claudecode"
+    _ "agentregistry/internal/adapter/opencode"
+    _ "agentregistry/internal/adapter/http"
+)
+```
+
+这是 Go 惯用法(`database/sql` driver 模式)。选择它而非 Go plugin(.so):plugin 与 toolchain/OS 强耦合、部署脆弱,违背"加一个文件"的目标。
+
+### 6.3 能力差异的消费规则(接口不假装对齐)
+
+- `Sessions=false`:CLI `chat` 的 `--resume`、MCP `chat` 的 `sessionId` 入参 → 明确报错/提示,不静默丢上下文。
+- `Streaming=false`:REPL 只打 result;上层事件循环统一处理,不为某 agent 写分支。
+
+### 6.4 claudecode adapter(字段均经 §0 实测)
+
+- config:`binary`(默认 `claude`)、`model`、`workdir`、`args`、`timeout`(默认 10m)。
+- 命令:`<binary> -p --output-format stream-json --verbose [--model m] [--resume native] <args>... <prompt>`。
+- 解析:`assistant.content[].text`→`text`;`tool_use`→`tool_call`;`result`→Result(Text=`result`,SessionID=`session_id`,`is_error`→Error);`system/*` 忽略。
+- prompt >128KB 走 stdin 管道(避免 E2BIG)。
+- **权限限制**:headless 下工具调用遇权限询问会挂起/失败;v1 **不自动注入** `--dangerously-skip-permissions`(安全决策,文档写明由宿主在 `args` 自担)。
+
+### 6.5 http adapter(自托管 agent:openclaw 等)
+
+- config:`baseUrl`(必填)、`apiKey`、`model`、`chatPath`(默认 `/v1/chat/completions`,OpenAI 兼容)。
+- 注册记录 `conn.mode=http-direct`:**无 runner**,hub 直接 HTTP 调用 A 暴露的端点(此路径要求该端点可达 —— 这是"开放的 Agent"的另一种合理形态)。
+- Detect=GET `/health`;ChatStream=POST stream:true 并转 SSE chunk→Event;`Sessions` 视端点是否支持(不支持则 capabilities 声明 false)。
+- v1 交付:实现 + httptest 单测;真实 openclaw 联调不列验收。
+
+### 6.6 opencode adapter
+
+- 命令:`<binary> run --format json [--session native] [--model m] <prompt>`;事件字段映射写成纯函数 + golden 样本单测,**待本机配置修复后实测确认**(环境已知问题,§0)。
+
+### 6.7 mock adapter(内置)
+
+回显 + 模拟延迟分块 + 自造 native session id。用途:全链路 e2e、开箱 demo、adapter 参照实现。
+
+### 6.8 新 agent 接入手册(README 将原文收录)
+
+> 支持一个新的 headless CLI agent(aider、codex、openclaw-CLI…):① 新建 `internal/adapter/<name>/`,实现 5 个方法,核心工作只有"命令拼装 + 输出→Event 纯函数解析器";② golden 样本单测;③ 本地 `agentctl hub`(自用)+ `agentctl runner` + `agentctl chat self/<name>` 冒烟;④ 提 PR:一个新包 + main.go 一行 import。**其余系统组件零改动**。
+
+## 7. 协议
+
+### 7.1 REST(对外,前缀 `/api/v1`;鉴权 Bearer)
+
+| Method           | Path                                                                           | 语义                                                           |
+| ---------------- | ------------------------------------------------------------------------------ | -------------------------------------------------------------- |
+| GET              | `/healthz`                                                                     | 免鉴权存活                                                     |
+| POST             | `/agents`                                                                      | 注册(见 §7.3 注册流) → 201 record                              |
+| GET              | `/agents?owner=&type=&status=`                                                 | 全员可见 public;响应为**脱敏视图**                             |
+| GET/PATCH/DELETE | `/agents/{id}`                                                                 | owner 才可写;DELETE 有 active session → 409(`?force` 级联关闭) |
+| POST             | `/agents/{id}/check`                                                           | owner/runner 触发实时健康检查                                  |
+| POST             | `/agents/{id}/messages`                                                        | 一次性提问 → **200 NDJSON**(`Event` 逐行 + 结束帧)             |
+| POST             | `/sessions` / GET `/sessions` / GET `/sessions/{id}` / DELETE `/sessions/{id}` | 会话管理                                                       |
+| POST             | `/sessions/{id}/messages`                                                      | 续轮 → NDJSON;同 session 并发 turn → 409 busy                  |
+| POST             | `/api-keys` / DELETE `/api-keys/{id}`                                          | 用户自助管理凭证                                               |
+
+**admin 端点(admin-token Bearer,不经用户 key)**:`POST /admin/users`(建用户,响应含一次性 key,§9)、`POST /admin/runner-keys`(签发 runner key,§4)、`GET /admin/runners`(runner 连接与运行时指标,§7.2.4)、`GET /admin/metrics`(hub 级指标,§15.2)、`GET /admin/audit`(审计查询,§15.3)。
+
+#### 7.1.1 列表分页
+
+列表端点(`GET /agents`、`GET /sessions`、`GET /admin/audit`)统一:`limit`(默认 50,最大 200)、`cursor`(不透明游标,服务端编码 `created_at + id`);响应 `{"items":[…],"nextCursor":"…"}`,`nextCursor` 为空表示已到底。v1 不做总数统计(避免全表 COUNT)。
+
+#### 7.1.2 关键请求/响应示例
+
+**注册**(owner 视角)
+```jsonc
+POST /api/v1/agents                // Bearer <user token>
+{
+  "name": "my-claude", "type": "claudecode",
+  "visibility": "public", "description": "编码助手",
+  "conn": { "mode": "ws-connector",
+            "native": { "binary": "claude", "model": "opus", "workdir": "~/proj" } }
+}
+→ 201
+{ "id": "ag-k3f9d2", "status": "offline", "runnerId": null, "createdAt": "…" }
+```
+> 注:注册响应 `status` 恒为 `offline`(尚无 runner 认领);本机 runner 收到 `reconcile`(§7.3)后随即转 `online`(通常 <1s)。
+
+**对话(NDJSON 流)**
+```jsonc
+POST /api/v1/agents/ag-k3f9d2/messages
+{ "prompt": "mem 泄漏怎么排查?" }
+→ 200 Content-Type: application/x-ndjson     // 每行一个 JSON 对象
+{ "type": "status", "text": "queued" }
+{ "type": "text",   "text": "先抓 pprof…" }
+{ "type": "tool_call", "toolName": "Bash" }
+{ "type": "result", "text": "先抓 pprof…(完整回答)", "sessionId": "b90b…" }
+{ "type": "end", "turnId": "tn-8c1e", "sessionId": "cs-7f3a9c", "status": "done" }
+```
+
+#### 7.1.3 传输帧与 end 帧(NDJSON 协议)
+
+- 流内每行是 `Event`(§6.1)或 **end 帧**;end 帧是传输层帧,不进 `EventKind`。
+- `{"type":"end","turnId","sessionId","status","error"?}`,`status ∈ done|error|canceled|timeout`;每个消息端点响应**恰好一条** end 帧收尾。
+- HTTP 状态在流开始前确定:参数/鉴权错误在流前以普通 JSON 错误返回(4xx);turn 中途失败无法改状态码,以 `status=error` 的 end 帧表达。
+- 续话:凭 `sessionId` 调 `POST /sessions/{id}/messages`;首次调用 `POST /agents/{id}/messages` 省略会话时由服务端建会话,`sessionId` 随 end 帧返回。
+
+#### 7.1.4 错误响应与状态映射
+
+错误统一 `{"error":{"code","message"}}`;code:`unauthorized|forbidden|not_found|conflict|agent_offline|runner_gone|session_closed|busy|bad_request|adapter_error|timeout|internal|too_many_requests|payload_too_large`。
+
+| code | HTTP | 触发场景 |
+| ---- | ---- | ---- |
+| `unauthorized` | 401 | 缺/无效 token;admin 端点用非 admin token |
+| `forbidden` | 403 | 越权(private agent 非 owner;non-admin 调 admin) |
+| `not_found` | 404 | agent/session/turn/key 不存在 |
+| `bad_request` | 400 | 字段校验失败(§9.1);超配额 |
+| `method_not_allowed` | 405 | 未配置 CORS 时的 OPTIONS(§9.2) |
+| `conflict` | 409 | 删有 active session 的 agent(无 `force`);同 session 并发 turn |
+| `session_closed` | 409 | 向 closed session 发消息 |
+| `payload_too_large` | 413 | 请求体 > 4 MB(§9.1) |
+| `busy` | 429 | agent 队列满(§7.2.2);`Retry-After` 带建议秒数 |
+| `too_many_requests` | 429 | 限流命中(§17) |
+| `agent_offline` | 503 | agent 无 runner 连接(含 runner 未运行) |
+| `runner_gone` | 503 | turn 执行中 runner 断连 |
+| `timeout` | 504 | turn 超时(agent `timeout` 或 hub deadline) |
+| `adapter_error` | 502 | runner 侧 adapter 执行失败(上游进程非零退出等) |
+| `internal` | 500 | 兜底;仅在无更精确 code 时使用 |
+
+### 7.2 WS 反向通道(`/ws/runner`,Bearer runner-key)
+
+JSON 帧,`type` 区分;双方均含 `requestId`(下行发起用 `turnId`,上行事件回带):
+
+| 方向 | 帧                                                                                     | 说明                                   |
+| ---- | -------------------------------------------------------------------------------------- | -------------------------------------- |
+| R→H  | `hello{runnerId, hostname, adapters:[{name,version,caps}], claims:[{agentName,type}]}` | 拨通即上报本机能力与要认领的 agent     |
+| H→R  | `welcome{assignedAgents:[...]}`                                                        | hub 完成记录↔runner 绑定,status→online |
+| H→R  | `execute{requestId, agentName, prompt, nativeSessionId, deadlineAt}`                   | 一个 turn                              |
+| R→H  | `event{requestId, event:Event}`                                                        | 逐条上行(hub 原样转发 B 的 NDJSON 流)  |
+| R→H  | `end{requestId, kind:"turn_end"}` / `end{requestId, kind:"error", message}`            | turn 终态                              |
+| H→R  | `cancel{requestId}`                                                                    | B 断开/超时/Ctrl-C                     |
+| R→H  | `heartbeat{}` ↔ H→R `heartbeat{serverNow}`                                             | 30s;两次未 pong → 判 offline           |
+| H→R  | `replaced{}`                                                                           | 同 agent 新连接顶替旧连接              |
+
+背压:runner 每 turn 串行执行(hub 对同 agent 并发多 turn 时排队,`queued` 状态事件让 B 可感知)。
+
+health check:`POST /agents/{id}/check`(§7.1)的实时探测复用本通道:H→R `check{requestId, agentName}` → runner 执行 adapter Detect → R→H `check_result{requestId, ok, detail}`;hub 回填 `last_check` 与 status。
+
+#### 7.2.1 连接状态机
+
+```
+runner 进程启动
+     │
+     ▼
+┌─────────┐  dial 成功  ┌──────────┐  welcome 含 assignedAgents
+│Dialing  │───────────►│Connected │──────────────────────────────┐
+└────┬────┘             └────┬─────┘                              │
+     │ dial 失败              │ 收到 replaced / WS 断 / 心跳超时    ▼
+     │ (指数退避)              ▼                              ┌─────────┐
+     └───────────────► ┌──────────┐    指数退避后重连         │Claiming │
+                       │Disconnected│◄────────────────────────└────┬────┘
+                       └──────────┘                                │ claim 完成
+                                                                  ▼
+                                                            ┌─────────┐
+                                                            │ Online  │
+                                                            └────┬────┘
+                                                                 │ 收到 replaced / WS 断
+                                                                 ▼
+                                                           Disconnected
+```
+
+- **Dialing**:初始连接阶段;指数退避重连(`1s → 2s → 4s → ... → 30s cap`,带 20% 抖动防惊群)。
+- **Connected**:已发送 `hello`,等待 `welcome`;若 5s 内未收到 `welcome`,断开重连。
+- **Claiming**:hub 校验 `claims`(agent 存在、owner 匹配、type 匹配)并通过 → `welcome`;任一 claim 失败,hub 在 `welcome` 中标注 `failedClaims`,runner 不进入 Online 并记录日志。
+- **Online**:稳定工作状态;runner 可接收 `execute` 帧并响应。
+- **Disconnected**:WS 断开或收到 `replaced`;自动进入 Dialing 重连。
+
+#### 7.2.2 帧约束
+
+| 参数              | 默认值            | 说明                                                                   |
+| ----------------- | ----------------- | ---------------------------------------------------------------------- |
+| 最大帧大小        | 4 MB              | 覆盖 prompt 内联、大段事件文本;超限 → hub 断连并记录 `frame_too_large` |
+| 写超时(单帧)      | 10s               | 写满则断连,避免慢消费方拖死 hub goroutine                              |
+| 读超时(空闲)      | 60s               | 两次心跳间最多容忍 1 次漏 ping;超过 60s 无帧到达 → hub 断连            |
+| 并发 execute 队列 | 8 turns / agent   | 超过 → hub 拒绝新 turn,返回 `busy` 给 B(`session_busy` 错误码)         |
+| 事件缓冲(channel) | 256 events / turn | runner→hub 上行 buffer;溢出时 runner 日志告警但不丢弃(改为阻塞)        |
+
+#### 7.2.3 重连协议细节
+
+1. runner 侧 WS 关闭(无论原因)→ 进入 `Disconnected` → 按退避调度重连。
+2. 重连时重新发送 `hello`,`claims` 与上次相同(本机 config 未变)或根据本地 state 更新(若用户在此期间 `register`/`unregister` 过)。
+3. hub 侧检测同一 `runnerId` 重连:**复用已有 runner record**,不创建新实例;断线期间的 turn 请求已因 503 offline 返回给 B,不补发。
+4. hub 侧检测同一 agent 的新 runnerId(如宿主换了机器):**顶替旧 runner**,旧连接收到 `replaced` 帧后主动断开,新 runner claim 成功进入 Online。
+5. hub 侧 WS listener 重启(进程重启)→ 所有 runner 断开;runner 侧退避重连,在 hub 启动就绪后自动恢复。
+
+#### 7.2.4 连接可观测性
+
+每个 runner 连接在 hub 侧维护运行时指标(内存 map,不持久化):
+
+```go
+type RunnerMetrics struct {
+    ConnectedAt     time.Time
+    LastMessageAt   time.Time
+    TurnsExecuted   int64
+    TurnsFailed     int64
+    EventsRelayed   int64
+    BytesUp         int64
+    BytesDown       int64
+    Reconnects      int64
+    ClaimedAgents   []string
+}
+```
+
+通过 `/api/v1/admin/runners`(admin-only)或 `/healthz?verbose`(debug 模式)暴露,用于运维排障与 §15 指标聚合。
+
+### 7.3 注册流(A 首次挂 claude 上中心)
+
+```
+A: agentctl login <hub> --token …            # 用户 key(注册写入用)
+A: agentctl runner --hub <hub> --key-file …  # runner-key(通道用),连上即 Online
+A: agentctl register my-claude --type claudecode --visibility public --desc "编码助手"
+   ① CLI → control.sock op=check:runner 侧 adapter.Open+Validate+Detect,失败即在本地报错(不产生 hub 记录)
+   ② CLI → POST /agents(用户 token,conn.native=cfg)→ 201 status=offline
+   ③ CLI → control.sock op=reconcile → runner 拉取 owner=me 记录 → claim → status=online(通常 <1s)
+```
+
+**本地控制通道**:runner 启动即监听 unix socket(默认 `~/.agent-runner/control.sock`,0600,JSON 行协议),供本机 CLI 做"执行前置校验"与"立即对账"(Windows 为非目标,§1):
+
+| op | 请求 | 响应 |
+| ---- | ---- | ---- |
+| `check` | `{"op":"check","type":"claudecode","config":{…}}` | `{"ok":true,"detect":{"version":"2.x","detail":"…"}}` 或 `{"ok":false,"error":"…"}` |
+| `reconcile` | `{"op":"reconcile"}` | `{"ok":true}`(触发立即对账认领,§4) |
+| `status` | `{"op":"status"}` | `{"runnerId":"rn-…","hub":"wss://…","connected":true,"claims":["my-claude"]}` |
+
+**对账(claim)规则(§4 的实现侧)**
+
+- runner 的认领集合 = hub 上 `ownerId=me 且 conn.mode=ws-connector` 的记录,可用 `--claim-filter <regex>` 按 name 过滤(多宿主用户);本机无对应 adapter 或 Detect 落空的记录保持 offline,runner 记 INFO 日志,不算错误。
+- 认领冲突(多台 runner 抢同一记录)按 §7.2.3-4 的"后到顶替"语义处理,同一时刻至多一条活跃连接。
+- socket 不存在(runner 未运行):CLI 打警告 `runner not running; local detect skipped` 并继续 ②(hub 侧仅做 JSON schema 基础校验,§9.1);Validate/Detect 延迟到 runner 启动对账时执行,失败则记录 `last_check.ok=false` 供 owner 排查。
+
+## 8. MCP Server(挂 hub)
+
+```go
+s := mcp.NewServer(&mcp.Implementation{Name: "agent-registry", Version: ver}, nil)
+mcp.AddTool(s, &mcp.Tool{Name: "list_agents", Description: ...}, listAgents)   // 输出脱敏摘要
+mcp.AddTool(s, &mcp.Tool{Name: "chat",       Description: ...}, chatTool)       // {agent, prompt, sessionId?}
+h := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return s }, nil)
+mux.Handle("/mcp", authMiddleware(h))     // 与 REST 同一 Bearer 中间件
+```
+
+**tool 定义(输入/输出 JSON Schema 摘要)**
+
+```jsonc
+// list_agents —— 输入
+{ "type": "object", "properties": {
+    "owner": { "type": "string", "description": "按 owner 过滤(可选)" },
+    "type":  { "type": "string", "description": "按 adapter 类型过滤(可选)" }
+  }, "additionalProperties": false }
+// list_agents —— 输出(text content 内 JSON)
+{ "agents": [
+    { "id": "ag-k3f9d2", "name": "pony/claude-main", "type": "claudecode",
+      "status": "online", "description": "通用编码助手" } ] }
+
+// chat —— 输入
+{ "type": "object", "properties": {
+    "agent":     { "type": "string", "description": "owner/name 或 agent id" },
+    "prompt":    { "type": "string", "description": "用户消息" },
+    "sessionId": { "type": "string", "description": "续话时带上一轮返回的 sessionId(可选)" }
+  }, "required": ["agent", "prompt"], "additionalProperties": false }
+// chat —— 输出
+{ "result": "完整回答文本", "sessionId": "cs-7f3a9c", "turnId": "tn-8c1e", "status": "done" }
+```
+
+- `chat` 是**阻塞调用**:等待整 turn 结束(受 agent `timeout` 约束,默认 10m)。MCP 客户端取消(用户中断/超时)由 SDK 发 `notifications/cancelled` → hub ctx 取消 → 下行 `cancel` 帧 → runner 杀进程组(§4)。
+- 输出规模控制:`list_agents` 文本输出控制在 2 KB 内(agent 数 >20 时只回前 20 个 + `"truncated":true`),全量用 `discover`(§5.4)。
+
+- tool 输出聚合 result 事件文本(一次 tool call 一问一答,符合 MCP 语义;流式增量不进 MCP)。
+- `chat` 返回结果尾部附 `[sessionId=cs-…]` 提示续话(比新造状态协议简单可靠);v1.1 评估用 MCP resource 承载 session。
+- 每 agent 展开为独立 tool(`pony__claude-main`)是更"Claude 原生"的体验,但 tool 数随注册量无界 → v1 用两个通用 tool + `list_agents` 引导;展开列 §12。
+
+## 9. 安全模型
+
+- **信任根**:中心管理员可信(部署者即用户)。Bootstrap:首启生成 admin token;`agentctl hub admin create-user --name bob` 发 key;runner-key 挂用户下发放。无自助注册入口(P1:邀请制)。
+- **鉴权**:全端点 Bearer(token 哈希比对);`visibility=private` 仅 owner;MCP 同样走用户 token —— B 的 claude 能调什么 = B 的视角,越权即 403。
+- **跨机执行信任(本设计最大的新风险面)**:B 的 prompt 在 A 的机器上执行、A 的 agent 可能有工具/文件系统权限。**v1 立场:public agent 的 owner 是"自愿公开算力/会话"语义**,与"公开 SSH 账号"同级;缓释:审计(turn 摘要+计数)、rate limit(每用户每分钟 N turn,可配)、超时强杀、`--visibility private` 默认建议、工作目录圈定(`workdir` 约定)。P1:宿主对 prompt 内容做关键词/正则策略(`allowlist`,存 config,runner 本地执行 —— 中心不背审内容责任)。
+- **传输**:生产要求 TLS(hub `--tls-cert/--tls-key`);明文 http 仅限 demo/内网,runner dial 失败时给出明确提示。Hub 日志掩码 config 中 `apiKey/token` 键。
+- **注入面**:adapter config 的 `binary/args` 由**宿主自己**提供,exec 用 `exec.Command` 显式 argv(不经 shell)拼接,无远端注入路径。
+
+### 9.1 输入校验与过滤
+
+**威胁**:恶意或错误的输入可能导致服务异常、资源耗尽或注入攻击。
+
+| 字段              | 校验规则                                                                             | 失败处理                                                                   |
+| ----------------- | ------------------------------------------------------------------------------------ | -------------------------------------------------------------------------- | ---------------------------- |
+| `prompt`          | UTF-8 有效;长度 ≤ 1 MB(覆盖大段代码粘贴);禁止 NUL 字节                               | 400 `bad_request`                                                          |
+| `name`            | `^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`(DNS-1123 label);长度 1-63                     | 400 `bad_request`                                                          |
+| `description`     | UTF-8;长度 ≤ 2 KB;HTML 转义后存储(防 XSS)                                            | 400 `bad_request`                                                          |
+| `visibility`      | 枚举: `private` \| `public`;默认 `private`(最小暴露原则)                             | 400 `bad_request`                                                          |
+| `conn.native`     | 由 runner 侧 adapter `Validate()` 校验;hub 仅做 JSON schema 基础校验(类型、必填字段) | 400 `bad_request`                                                          |
+| `binary` / `args` | 禁止 shell 元字符(`;`, `                                                             | `, `&`, `$`, `` ` ``);`binary` 必须在 PATH 或绝对路径;`args` 数组长度 ≤ 32 | 400 `bad_request`(runner 侧) |
+| `timeout`         | 正则 `^\d+[smh]$`;范围 1s-1h;默认 10m                                                | 400 `bad_request`                                                          |
+
+**深度防御**:
+
+- Hub 侧:所有 JSON 请求体限制 4 MB(`http.MaxBytesReader`);超限 → 413 `payload_too_large`。
+- Runner 侧:adapter 启动子进程前校验 `workdir` 存在且为目录;若不存在 → 报错,不自动创建(防路径穿越)。
+- 日志脱敏:`prompt` 截断至 200 字符后记录;`apiKey`、`token` 字段替换为 `***`;`conn.native` 整体不落审计日志,仅记录 `agentId` 与 `type`。
+
+### 9.2 HTTP 安全头与 CORS
+
+Hub 作为 HTTP server,对所有响应注入安全头(防御纵深,即使 v1 无浏览器前端):
+
+```go
+func securityHeaders(next http.Handler) http.Handler {
+    return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+        w.Header().Set("X-Content-Type-Options", "nosniff")
+        w.Header().Set("X-Frame-Options", "DENY")
+        w.Header().Set("X-XSS-Protection", "0") // 现代浏览器已弃用,显式关闭
+        w.Header().Set("Referrer-Policy", "no-referrer")
+        w.Header().Set("Cache-Control", "no-store") // API 响应不缓存
+        if r.TLS != nil {
+            w.Header().Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+        }
+        next.ServeHTTP(w, r)
+    })
+}
+```
+
+**CORS**(Cross-Origin Resource Sharing):
+
+- v1 **默认关闭 CORS**(无浏览器前端;CLI 与 MCP client 均为同源或无 Origin 头)。
+- 若未来支持 Web UI,通过 `--cors-origins` 白名单配置(如 `https://dashboard.example.com`);不允许 `*` 通配符(安全风险)。
+- 预检请求(`OPTIONS`)若未配置 CORS → 405 `method_not_allowed`。
+
+### 9.3 凭证生命周期管理
+
+| 凭证类型     | 生成                                                          | 存储                                                  | 轮换                       | 撤销                    |
+| ------------ | ------------------------------------------------------------- | ----------------------------------------------------- | -------------------------- | ----------------------- |
+| Admin token  | 首启自动生成(32B 随机,base62)                                 | `~/.agent-hub/admin-token`(0600)                      | 手动:删除文件重启          | 删除文件重启            |
+| User API key | `agentctl hub admin create-user` 或 `agentctl api-key create` | DB:仅 `tokenHash`(bcrypt/sha256);明文仅创建时返回一次 | 手动:delete 旧 + create 新 | `DELETE /api-keys/{id}` |
+| Runner key   | `agentctl hub admin runner-key`                               | DB:同 user key;`scope=runner`                         | 同 user key                | 同 user key             |
+
+**最佳实践**:
+
+- 密钥长度:32 字节(256 bit),base62 编码后约 43 字符;前缀 `agt_` 便于日志识别与 grep。
+- 哈希算法:v1 用 `sha256`(性能足够,无彩虹表风险);若未来开放自助注册(高并发),升级为 `bcrypt`(cost=12)。
+- 审计:每次 token 使用记录 `lastUsedAt`(DB 更新,异步批量写,避免每请求写盘);异常模式(单 token 1 分钟内 >100 次)→ 日志告警。
+
+### 9.4 跨机执行的信任边界与缓释
+
+**核心风险**:B 的 prompt 在 A 的机器上执行,A 的 agent(claude code)可能有文件读写、shell 执行、网络访问权限。恶意 B 可构造 prompt 诱导 A 的 agent 执行危险操作(如 `rm -rf /`)。
+
+**v1 信任模型**:
+
+- **Owner 自愿公开**:A 将 agent 设为 `public` 即表示"自愿暴露算力/会话",类似开放 SSH 账号或 JupyterHub。
+- **B 的 prompt 不可信**:runner 侧 adapter 不对 prompt 做语义分析(v1 不做内容审查),信任 A 的 agent 自身的沙箱(claude code 的 `--dangerously-skip-permissions` 默认关闭)。
+- **审计与限流**:事后追溯(turn 摘要、计数、IP)、事中限流(防滥用,见 §17)、超时强杀(防 hang 住拖死资源)。
+
+**P1 增强(宿主侧策略引擎)**:
+
+```go
+// runner 本地 config:~/.agent-runner/policy.yaml
+policy:
+  allowPatterns:
+    - "^请帮我.*"
+    - "^分析.*错误"
+  denyPatterns:
+    - "rm -rf"
+    - "sudo "
+    - "curl.*|.*sh"
+  maxPromptLength: 100000  # 100 KB
+  requireKeywords: []      # 如必须包含 "project-x" 才允许
+```
+
+Runner 在调用 adapter 前执行策略匹配(Go 正则,预编译);命中 `denyPatterns` → 拒绝并返回 `policy_denied` 错误给 hub,hub 转发给 B。策略文件 owner-only(0600),runner 启动时加载,变更需重启(或 SIGHUP 热加载,P2)。
+
+## 10. 代码结构与风格
+
+布局遵循标准 Go 项目约定:二进制入口在 `cmd/<name>/`,所有非对外库代码放 `internal/`(本项目不是被 import 的库,`internal` 让编译器强制边界;`adapter` 接口若将来要开放给第三方扩展,再提升为 `pkg/`)。
+
+```
+agent-registry/
+├── go.mod                     # module agentregistry; go 1.26
+├── cmd/agentctl/main.go       # 薄入口:装配 flag→hub / runner / CLI 三种角色
+├── internal/
+│   ├── adapter/               # §6 接口 + driver 注册表(仅 runner import)
+│   │   ├── mock/  claudecode/  opencode/  http/
+│   ├── protocol/              # 跨进程 DTO、Event、错误码、WS 帧(零依赖)
+│   ├── store/                 # Store 接口 + mysql.go(含内嵌迁移) + memstore.go(测试替身)
+│   ├── auth/                  # token 生成/哈希/scope
+│   ├── hubapi/                # HTTP handlers + 中间件(auth/log/recover)+ NDJSON writer
+│   ├── hubws/                 # runner 通道:帧编解码、连接表、认领
+│   ├── hubmcp/                # MCP server(list_agents / chat tool)
+│   ├── chatrunner/            # turn 调度:session 锁、超时、native id 回填
+│   ├── client/                # REST/NDJSON Go client(CLI 与测试共用)
+│   └── cli/                   # cobra 命令树,每个子命令一文件
+└── README.md                  # 快速开始 + 部署 + §6.8 扩展手册
+```
+
+**风格**(Go 标准实践,不掺个人习惯):
+
+- 工具链即规范:`gofmt`/`go vet` 强制,CI 跑 `golangci-lint` 默认集(staticcheck/errcheck/gosimple/ineffassign/unused),不手写风格分支。
+- 命名:不 stutter(`adapter.Driver`、`hubapi.NewServer`、`protocol.Event`);缩写全大写(`SessionID`、`AgentID`);getter 无 `Get` 前缀;接口按行为命名、由**消费方定义**(`hubapi` 只声明它需要的 `chatTurn` 小接口)。
+- 注释:每个导出符号以 GoDoc 惯例开头(`// Event is one streaming item…`),英文;段落/包级注释解释"为什么"而非"做什么";`//nolint` 必须带理由。
+- 错误:`errors.New` 定义哨兵(`ErrNotFound`、`ErrConflict`、`ErrUnknownType`),`fmt.Errorf("...: %w")` 包装,`errors.Is/As` 判断;HTTP/WS 层做一次 error→状态映射(`hubapi/errors.go`),不在业务层拼字符串状态码。
+- context:`ctx` 作首参且只透传,不存进 struct;所有 I/O 与 exec 受 ctx 控制;取消必须终止子进程组(`exec.CommandContext` + `Setpgid` 杀 `−pgid`)。
+- 并发:store 以事务与条件更新保证一致性(InnoDB 行锁),进程内状态用 `sync` 原语且最小化锁面;turn 流式用 `iter.Seq` 而非裸 channel(见 §6.1);goroutine 生命周期由 ctx 界定,禁止无主 goroutine。
+- 日志:`log/slog` 结构化字段,`--debug`→`LevelDebug`;库层不打日志,只返回 error(调用方决定呈现)。
+- 测试:标准 `testing` + 表驱动 + `t.Parallel()`;golden 文件测解析器(`testdata/`);`memstore` 做测试替身,单测默认不连真 MySQL(store 集成测试由 `TEST_MYSQL_DSN` 门控,未设置即 skip);e2e 在 `internal/` 内以 `package e2e_test` 形式起进程内 hub/runner;断言辅助手写小 helper,不引 testify(保持依赖最小)。
+- 依赖:仅 cobra、gorilla/websocket、modelcontextprotocol/go-sdk、go-sql-driver/mysql;`go.mod` 不出现间接膨胀,提交前 `go mod tidy`。
+
+## 11. 测试与验收
+
+**单元**:adapter 解析器(实测 NDJSON golden)、store(memstore;真库集成测试 `TEST_MYSQL_DSN` 可选)、auth、ws 帧编解码、router 超时/取消路径。
+**e2e**(CI 可跑,全 mock,无真实模型):hub+runner 拉起 → A 注册 mock → B `discover/ask/chat` 多轮 → MCP client(`mcp.NewClient`+`CallTool`)对话 → 断线(杀 runner)→ offline 呈现 → 重连恢复 → 注销级联。
+**手工冒烟**:本机 hub(自用)+ claudecode runner,`agentctl chat` 真对话续话;`claude mcp add` 在真实 claude 会话里调 `registry__chat`。
+**性能预算**:单 hub ≥50 并发 runner、100 并发 turn;NDJSON 首 token 延迟 ≈ 真实 claude 首包时间(+<20ms 转发开销)。
+
+## 12. 演进路线(已决/待决)
+
+### 12.1 已决事项(v1 范围)
+
+| 项                   | 决定                                                                             | 理由                                    |
+| -------------------- | -------------------------------------------------------------------------------- | --------------------------------------- |
+| 单二进制 vs 多二进制 | 单二进制 `agentctl`(子命令 hub/runner/cli);可选 symlink `agenthub`/`agentrunner` | 部署简单;Go buildmode 一致;减少版本漂移 |
+| 默认端口             | 7788(hub,可配 `--addr`)                                                          | 未冲突;易记                             |
+| 存储引擎             | MySQL 8.x(InnoDB,go-sql-driver/mysql)                                            | 运维标准组件;备份/监控/主从生态成熟;并发上限高 |
+| 协议格式             | REST:JSON;WS:JSON 帧;NDJSON 流                                                   | 通用;易调试;工具生态好                  |
+| Adapter 扩展机制     | Go package + init() 注册(仿 database/sql)                                        | 类型安全;零运行时开销;比 plugin 稳定    |
+| 鉴权方式             | Bearer token(API key + runner key)                                               | 简单;够用;无 SSO 复杂度                 |
+| 日志框架             | log/slog(标准库)                                                                 | 结构化;无第三方依赖;性能足够            |
+
+### 12.2 待决事项(已规划,未启动)
+
+| 项                        | 优先级 | 预计版本 | 备注                                                                |
+| ------------------------- | ------ | -------- | ------------------------------------------------------------------- |
+| 对话全文持久化            | P2     | v2       | 带保留策略(TTL/条数/容量);当前 turn 摘要足够排障                    |
+| MCP per-agent tool 展开   | P3     | v2       | 量大时配 `--mcp-expand-top N`;当前两通用 tool 足够                  |
+| 宿主侧 prompt 策略引擎    | P1     | v1.1     | 见 §9.4;正则 allowlist/denylist;runner 本地执行                     |
+| config 信封加密(宿主公钥) | P1     | v1.1     | 威胁模型:中心不可信时才必需;当前明文存 DB(admin 可信)               |
+| Hub 集群/联邦             | P4     | v3       | Store 接口已隔离;当前单实例足够;MySQL 可先做主从/云 RDS,分片再评估   |
+| 组织/命名空间             | P2     | v2       | 当前 `<owner>/<name>` 展示约定;无需改表;v2 引入 `orgId` 外键        |
+| Windows 支持              | P4     | 待定     | 需求驱动;adapter exec 需 `CreateProcess` 替代 `Setpgid`             |
+| 自助注册(邀请制)          | P3     | v2       | 当前 admin 手动发 key;v2 引入邀请码 + 邮箱验证                      |
+| OAuth2/OIDC 集成          | P4     | v3       | **GitHub 登录已交付(v0.1,见 [github-auth-design.md](github-auth-design.md))**;通用 OIDC(Google 等)待 v3 |
+| Agent 版本管理            | P3     | v2       | 当前 adapter 无版本概念;v2 引入 `adapterVersion` 字段用于兼容性检查 |
+| 多语言 SDK                | P4     | v3       | 当前仅 Go client;v3 考虑 Python/TypeScript SDK 封装 REST/WS         |
+
+### 12.3 技术债与已知限制
+
+| 项                      | 影响                                  | 缓解                                   | 计划                      |
+| ----------------------- | ------------------------------------- | -------------------------------------- | ------------------------- |
+| opencode adapter 未实测 | 环境配置问题(旧 config 键);功能未验证 | 标记为 `experimental`;文档注明         | 待 opencode 修复后补测    |
+| 对话全文不持久化        | 无法回溯历史对话;排障依赖日志         | turn 摘要 + audit log 足够短期排障     | v2 引入全文存储 + TTL     |
+| 单点 Hub                | 无高可用;宕机即全停                   | 单机足够小规模(50 runner);DB 用 mysqldump/主从备份 | v3 引入集群               |
+| Web UI(已交付)         | v0.1 起内置 /ui 管理面板(Vue3 嵌入二进制,见 [frontend-design.md](frontend-design.md)) | 覆盖 agents/runners/审计/用户/凭证管理 | 已交付                    |
+| 无指标聚合              | 仅运行时内存指标;无历史趋势           | `/healthz?verbose` 足够调试            | v2 引入 Prometheus export |
+
+## 13. 里程碑
+
+### 13.1 M1 内核闭环(预计 2 周)
+
+**目标**:跨机对话可用;mock adapter 全链路跑通;e2e 测试绿。
+
+**交付物**:
+
+- protocol:DTO、Event、错误码、WS 帧定义
+- store:MySQL 实现(go-sql-driver + 内嵌迁移) + memstore 测试替身
+- auth:token 生成/哈希/scope 校验
+- hubapi:REST handlers(注册/发现/对话/会话管理) + 中间件(auth/log/recover)
+- hubws:runner 通道(帧编解码、连接表、claim 逻辑)
+- runner:WS client(重连、心跳、事件回传)
+- adapter:mock driver(回显 + 模拟延迟)
+- cli:register/list/ask/chat 子命令
+- e2e:全 mock 测试(hub+runner+CLI+MCP client)
+
+**验收标准**:
+
+1. A 机器启动 runner + 注册 mock agent → hub 显示 online
+2. B 机器 `agentctl ask A/mock "hello"` → 收到回显事件流
+3. B 机器 `agentctl chat A/mock` → 多轮对话正常(含 session resume)
+4. 杀 runner → hub 显示 offline → 重启 runner → 自动恢复 online
+5. CI 跑 e2e 测试全绿(< 30s)
+
+### 13.2 M2 真 agent + MCP(预计 2 周)
+
+**目标**:claude code 真实可用;MCP 集成 claude code;audit/rate-limit 上线。
+
+**交付物**:
+
+- adapter:claudecode driver(stream-json 解析、session resume、权限提示)
+- hubmcp:MCP server(list_agents/chat tool)+ Bearer 鉴权
+- chatrunner:turn 调度优化(session 锁、超时、native id 回填)
+- audit:turn 摘要 + 计数 + IP 记录
+- ratelimit:每用户每分钟 N turn(可配)
+- cli:chat REPL 增强(/sessions、/resume、/exit、Ctrl-C 中断)
+- docs:README 部署指引 + 快速开始
+
+**验收标准**:
+
+1. A 机器 `agentctl register my-claude --type claudecode` → 真实 claude 子进程被驱动
+2. B 机器 `agentctl chat A/my-claude` → 多轮对话正常(claude 真实响应)
+3. B 在自己 claude code 里 `claude mcp add registry https://.../mcp` → 调 `registry__chat` 成功
+4. 审计日志可见(turn 摘要、计数)
+5. rate limit 生效(超限 → 429 too_many_requests)
+6. 手工冒烟通过(本机 hub + claudecode runner)
+
+### 13.3 M3 收口 + 扩展(预计 1 周)
+
+**目标**:opencode/http adapter;TLS 文档化;discover 体验;性能验证。
+
+**交付物**:
+
+- adapter:opencode driver(待环境修复后实测) + http driver(直连模式)
+- hubapi:TLS 支持(`--tls-cert/--tls-key`) + 文档
+- cli:discover 增强(过滤、排序、表格美化)
+- perf:压测脚本(50 runner、100 并发 turn) + 首包延迟报告
+- docs:§6.8 扩展手册 + FAQ + troubleshooting
+
+**验收标准**:
+
+1. opencode adapter 实测通过(或标记 experimental)
+2. http adapter 联调通过(openclaw 或 mock HTTP server)
+3. TLS 启用后,runner dial wss:// 正常;明文 http 仅 demo 模式
+4. 压测通过:50 runner 并发、100 turn 并发、首包延迟 < 真实 claude 首包 + 50ms
+5. discover 输出美观(表格对齐、颜色、状态图标)
+
+**最终验收 demo(对齐原始需求)**:
+
+1. A 机器:`agentctl runner --hub http://…` + `agentctl register my-claude --type claudecode --visibility public`
+2. B 机器:`agentctl discover` 看到 A 的 agent;`agentctl chat …/my-claude` 多轮对话(A 机器可见 claude 子进程被驱动)
+3. B 在自己 claude code 里 `claude mcp add --transport http registry https://…/mcp --header "Authorization: Bearer agt_xxx"`,提问时 B 的 claude 自动调用 `registry__chat` 访问 A 的 agent
+4. 扩展验证:mock→claudecode→opencode 三次接入均只动 adapter 包 + 一行 import
+
+## 14. 配置清单(实现侧速查)
+
+### 14.1 hub
+
+| Flag | 默认 | 说明 |
+| ---- | ---- | ---- |
+| `--addr` | `:7788` | 监听地址 |
+| `--mysql-dsn` | (必填) | MySQL DSN:`user:pass@tcp(host:3306)/agentregistry?parseTime=true&loc=UTC&charset=utf8mb4` |
+| `--data-dir` | `~/.agent-hub` | 本机文件目录:日志/密钥(§3.5);业务数据在 MySQL |
+| `--tls-cert` / `--tls-key` | 空 | 成对提供即启用 TLS(生产必须,§9) |
+| `--rate-limit` | `60/min` | 每用户 turn 限流(§17) |
+| `--max-agents-per-user` | `50` | 注册配额(§17) |
+| `--turn-queue` | `8` | 每 agent 并发/排队上限(§7.2.2) |
+| `--log-format` | `text` | `text`/`json`(§15.1) |
+| `--debug` | `false` | Debug 日志 + `/healthz?verbose` 详情 |
+
+### 14.2 runner
+
+| Flag | 默认 | 说明 |
+| ---- | ---- | ---- |
+| `--hub` | (必填) | `https://hub:7788`(https 自动升级为 wss) |
+| `--key-file` | `~/.agent-runner/key` | runner-key 文件(0600,§4) |
+| `--name` | hostname | runner 展示名(`hello` 帧) |
+| `--claim-filter` | 空(全量) | 按 agent name 正则过滤认领(§7.3) |
+| `--sock` | `~/.agent-runner/control.sock` | 本地控制通道(§7.3) |
+
+### 14.3 优先级与敏感项
+
+- 全组件配置优先级:**flag > 环境变量 > 配置文件**;`AGENTCTL_HUB` / `AGENTCTL_TOKEN` 供 CI 免落盘使用。
+- 敏感文件一律 0600:hub 的 `admin-token`、CLI 的 `~/.agentctl/config.json`、runner 的 `key`。
+- 日志中 `apiKey`/`token`/`*secret*` 键掩码为 `***`(§9.1),`--debug` 亦不打印明文凭证。
+
+## 15. 可观测性(§7.2.4 指标聚合的落地)
+
+### 15.1 日志规范
+
+- 全组件用 `log/slog`(§10);固定字段:`ts, level, msg, component, requestId, turnId, agentId, userId, err`。
+- 级别语义:`ERROR` 需人工介入(DB 损坏、TLS 失败);`WARN` 可自愈(断连重试、被顶替、限流触发);`INFO` 生命周期(注册/认领/turn 终态);`DEBUG` 帧级明细(仅 `--debug`)。
+- 脱敏按 §9.1 三原则执行;prompt 截断 200 字符;`conn.native` 不出日志。
+
+### 15.2 指标
+
+- **hub 级**(内存计数器,`GET /api/v1/admin/metrics`,admin-only):
+
+```go
+type HubMetrics struct {
+    UptimeSeconds  int64
+    RunnersOnline  int64
+    AgentsOnline   int64
+    TurnsTotal     int64
+    TurnsFailed    int64
+    TurnsActive    int64
+    ActiveSessions int64
+    LastErrorAt    time.Time
+}
+```
+
+- **runner 级**:§7.2.4 `RunnerMetrics`,经 `/api/v1/admin/runners` 聚合展示。
+- `/healthz`:常驻极简 `{"ok":true}`(免鉴权,不泄内部状态);`?verbose` 仅在 `--debug` 模式返回版本与计数详情。
+
+### 15.3 审计事件表(写入 `audit_log`,§3.6)
+
+| action | 触发 | meta(脱敏后) |
+| ---- | ---- | ---- |
+| `register` / `unregister` | agent 写操作 | name,type,visibility |
+| `chat` | 每次 turn 发起 | agentId,sessionId |
+| `mcp_tool_call` | MCP tool 调用 | tool,agentId |
+| `turn_error` | turn 终态 error/timeout | code |
+| `auth_fail` | 401/403 | path,reason |
+| `key_created` / `key_deleted` | 凭证管理 | keyId,name |
+
+查询:`GET /api/v1/admin/audit`(admin,分页同 §7.1.1)。
+
+## 16. 版本兼容与升级
+
+### 16.1 版本三元组
+
+| 版本 | 载体 | 现行 |
+| ---- | ---- | ---- |
+| 二进制版本 | `agentctl --version`;`/healthz` 返回 | 0.x(semver) |
+| WS 协议版本 | `hello`/`welcome` 帧字段 `protocolVersion`(int) | 1 |
+| REST API 版本 | URL 前缀 | `/api/v1` |
+
+### 16.2 兼容规则
+
+- hub 校验 runner 的 `protocolVersion`:不等即拒绝连接,错误信息给"升级 runner"指引;协议演进时 hub 至少同时接受新旧两个版本一个发布周期。
+- `/api/v1` 承诺**只增不改**:新增字段/端点视为兼容;语义变更走 `/api/v2` 并行。
+- DB:`schema_migrations` 表(§3.6)记录版本;hub 启动按序执行内嵌迁移(幂等);不支持降级,回退需恢复备份。
+
+### 16.3 升级与回滚流程
+
+1. **备份**:`mysqldump --single-transaction agentregistry > backup.sql`(InnoDB 在线一致;云 RDS 用快照)。
+2. **升级 hub**:停进程 → 换二进制 → 启动(自动迁移)→ 核对 `/healthz` 版本。
+3. **升级 runner**:逐台停 → 换二进制 → 启动(自动重连,§7.2.3-5);旧 runner 在协议兼容窗口内可继续工作。
+4. **回滚**:停新 hub → 恢复备份文件 → 换回旧二进制;期间 runner 处于 `Disconnected` 退避重连,自动恢复。
+
+## 17. 限流与配额(§9.4 缓释的落地)
+
+### 17.1 维度与默认值
+
+| 维度 | 默认 | 执行点 | 超限响应 |
+| ---- | ---- | ---- | ---- |
+| 每用户 turn 速率 | 60/min,突发 10 | hub 内存令牌桶(userId) | 429 `too_many_requests` + `Retry-After` |
+| 每 agent 并发+队列 | 8(§7.2.2) | chatrunner | 429 `busy` |
+| 每用户注册 agent 数 | 50 | 注册校验(§9.1) | 400 `bad_request` |
+| 未认证请求速率 | 30/min/IP | auth 中间件(防爆破) | 429;IP 取 `RemoteAddr`(反向代理场景 P1) |
+
+### 17.2 实现约束
+
+- 单实例内存计数即可(重启清零可接受);限流状态无持久化与跨实例共享需求,不再引入 Redis 组件;未来多实例部署时抽 `Limiter` 接口换共享计数实现。
+- 令牌桶按需惰性补充(记录上次补充时间),不跑定时器;每 key 一条互斥计数,key 数上限 10k(LRU 淘汰)防内存膨胀。
+- 命中写审计(`chat`/`auth_fail` + `meta.reason=rate_limited`)并 WARN 日志;与 §9.3 的异常模式告警联动。
+
+## 附录 A 术语表
+
+| 术语 | 定义 |
+| ---- | ---- |
+| **Hub** | 中心服务:注册表 + REST/MCP/WS 接入 + turn 路由(§2) |
+| **Runner** | agent 宿主侧进程:出站连 hub、执行 turn、回传事件(§4) |
+| **Adapter** | 一种 agent 类型的驱动实现(§6),如 claudecode / opencode / http |
+| **Agent** | 注册记录:一个可被调用的远端 agent(§3.1) |
+| **Turn** | 一次"提问 → 完整回答"的执行单元(§3.4) |
+| **Session** | 多轮上下文载体,native session id 由 adapter 回填(§3.3) |
+| **Claim / 认领** | runner 与 agent 记录绑定、使其 online 的动作(§7.3) |
+| **反向通道** | runner→hub 的单条出站 WS,承载全部 turn 流量(§7.2) |
+| **NDJSON** | newline-delimited JSON,对话流传输格式(§7.1.3) |
+| **Streamable HTTP** | MCP 传输规范;B 侧 `claude mcp add --transport http`(§8) |
+
+## 附录 B 关键时序图
+
+**B.1 注册(A 挂 claude 到中心)**
+
+```mermaid
+sequenceDiagram
+    participant CLI as agentctl CLI
+    participant R as runner(本机)
+    participant H as hub
+    CLI->>R: check(type, cfg) via control.sock
+    R-->>CLI: ok + detect 详情
+    CLI->>H: POST /agents (Bearer user token)
+    H-->>CLI: 201 status=offline
+    CLI->>R: reconcile
+    R->>H: hello{claims:[my-claude]} over WS
+    H-->>R: welcome{assigned:[my-claude]}
+```
+
+**B.2 跨机对话(B 经 MCP 调 A 的 claude)**
+
+```mermaid
+sequenceDiagram
+    participant B as claude code(B)
+    participant H as hub
+    participant R as runner(A)
+    participant C as claude 子进程(A)
+    B->>H: MCP chat{agent, prompt}
+    H->>R: execute{turnId, prompt} over WS
+    R->>C: claude -p --output-format stream-json
+    C-->>R: stream-json 事件
+    R-->>H: event xN + end
+    H-->>B: tool result(result 文本 + sessionId)
+```
+
+**B.3 断线恢复**
+
+```mermaid
+sequenceDiagram
+    participant R as runner(A)
+    participant H as hub
+    R->>H: dial + hello
+    H-->>R: welcome
+    Note over R,H: WS 断开(网络/进程)
+    Note over H: 判 offline;B 侧请求得 503
+    R->>H: 退避 1s..30s 重连 + hello(同 runnerId)
+    H-->>R: welcome(复用 runner record)
+```

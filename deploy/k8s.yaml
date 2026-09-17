@@ -1,0 +1,214 @@
+# agent-registry Hub — Kubernetes 部署清单(k8s-test.corp.pony.ai 适配版)
+#
+# 说明:
+#   * 独立部署在 hub-test namespace,与既有 agent-registry namespace(旧版系统)互不影响。
+#   * 集群已禁用 NGINX Ingress,统一使用 APISIX(ApisixRoute)。
+#   * 复用已有 MySQL(不在本清单内);地址/库名/密码见 Secret agent-hub-secrets 的 mysql-dsn。
+#
+# 部署步骤:
+#   1. 创建 namespace,并替换 admin token 占位值(清单内 Secret agent-hub-admin-token):
+#        kubectl create namespace hub-test
+#        openssl rand -hex 20      # 生成随机值,替换本文件 admin-token 的占位值(保留 agt_ 前缀)
+#      应用前务必替换占位值,并将真实 token 存入密码管理器;如需查看已应用的:
+#        kubectl get secret agent-hub-admin-token -n hub-test -o jsonpath='{.data.admin-token}' | base64 -d
+#   2. 在目标 MySQL 上创建库(hub 启动会自动建表,但不会建库;库名须与 DSN 一致):
+#        kubectl exec -n hub-test deploy/mysql -- sh -c 'mysql -uroot -p"$MYSQL_ROOT_PASSWORD" \
+#          -e "CREATE DATABASE IF NOT EXISTS \`hub-test\` DEFAULT CHARACTER SET utf8mb4;"'
+#      如实例不在集群内,用任意 mysql 客户端执行同样的 CREATE DATABASE 即可。
+#   3. 构建并推送镜像(仓库前缀默认 nexus,见 Makefile REGISTRY):
+#        make docker-push VERSION=v0.1.0
+#   4. 确认三处 TODO:mysql-dsn 密码(Secret agent-hub-secrets)、admin-token 占位值、对外域名(ApisixRoute)。
+#   5. 应用本清单(面板工作负载/路由在 deploy/k8s-web.yaml,一并应用):
+#        kubectl apply -f deploy/k8s.yaml -f deploy/k8s-web.yaml
+#
+# 关键约束(勿改):
+#   * replicas 必须为 1 —— Hub 的 WS 连接表、会话锁、限流器均为进程内存态,
+#     多副本会让 runner 在不同 Pod 间反复被顶替(replaced),turn 也无法路由。
+#   * strategy=Recreate —— 滚动更新期间新旧 Pod 并存会触发同样的顶替震荡。
+#
+# 连通性:
+#   * 集群外 runner / 用户 → https://agent-hub.corp.pony.ai(需先确认内网 DNS 解析)
+#     本清单路由:/api/*、/ws/*、/mcp、/healthz → agent-hub
+#     面板路由(/ 与 /ui*)在 deploy/k8s-web.yaml 中定义 → agent-web
+#   * 集群内部署的组件 → http://agent-hub.hub-test.svc:7788
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: hub-test
+---
+# ── Hub ──────────────────────────────────────────────────────────
+apiVersion: v1
+kind: Secret
+metadata:
+  name: agent-hub-secrets
+  namespace: hub-test
+type: Opaque
+stringData:
+  # 指向已有 MySQL;必须保留 parseTime=true&loc=UTC&charset=utf8mb4
+  # DSN 按【最后一个 @】切分:直接写 user:password@tcp(...),密码中的 @ 无需转义;
+  # 若密码以 @ 结尾,分隔符前会出现相邻的 @@(属正常现象),而不是多写一个 @。
+  # 建议使用专用账号(仅授权目标库):CREATE USER 'agentctl'@'%' IDENTIFIED BY '<密码>'; GRANT ALL ON `hub-test`.* TO 'agentctl'@'%';
+  mysql-dsn: "root:CHANGE_ME@tcp(mysql.hub-test.svc.cluster.local:3306)/hub-test?parseTime=true&loc=UTC&charset=utf8mb4"
+  # ── GitHub 登录(可选)──────────────────────────────────────
+  # 在 GitHub 注册 OAuth App 后填入;留空则关闭 GitHub 登录(端点不存在):
+  #   Homepage URL          = https://agent-hub.corp.pony.ai
+  #   Authorization callback = https://agent-hub.corp.pony.ai/api/v1/auth/github/callback
+  github-client-id: ""
+  github-client-secret: ""
+---
+# ── Hub 管理凭证(admin token)────────────────────────────────────
+# 以只读文件挂载到 /var/lib/agentctl/admin-token(见 Deployment volumes);
+# 应用前请替换占位值为强随机 token(openssl rand -hex 20,保留 agt_ 前缀),并存入密码管理器。
+# 轮换:更新本 Secret 后重启 Hub(kubectl rollout restart deploy/agent-hub)。
+apiVersion: v1
+kind: Secret
+metadata:
+  name: agent-hub-admin-token
+  namespace: hub-test
+type: Opaque
+stringData:
+  admin-token: "CHANGE_ME"   # TODO: 替换为强随机值
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: agent-hub
+  namespace: hub-test
+  labels:
+    app: agent-hub
+spec:
+  replicas: 1                 # 不要扩容,原因见文件头
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: agent-hub
+  template:
+    metadata:
+      labels:
+        app: agent-hub
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000       # 镜像内置 agentctl 用户
+        runAsGroup: 1000
+      containers:
+        - name: hub
+          image: agent-hub:v0.1.0   # TODO: 替换为你推送的 tag
+          imagePullPolicy: IfNotPresent
+          args:
+            - hub
+            - --addr
+            - ":7788"
+            - --data-dir
+            - /var/lib/agentctl
+            - --mysql-dsn
+            - "$(MYSQL_DSN)"
+            - --github-client-id
+            - "$(GITHUB_CLIENT_ID)"
+            - --github-client-secret
+            - "$(GITHUB_CLIENT_SECRET)"
+            # 按需追加:--tls-cert/--tls-key(集群内由 APISIX 终止 TLS,无需)
+            #           --rate-limit / --max-agents-per-user / --turn-queue
+          env:
+            - name: MYSQL_DSN
+              valueFrom:
+                secretKeyRef:
+                  name: agent-hub-secrets
+                  key: mysql-dsn
+            - name: GITHUB_CLIENT_ID
+              valueFrom:
+                secretKeyRef:
+                  name: agent-hub-secrets
+                  key: github-client-id
+            - name: GITHUB_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: agent-hub-secrets
+                  key: github-client-secret
+          ports:
+            - name: http
+              containerPort: 7788
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 3
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 20
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: admin-token
+              mountPath: /var/lib/agentctl/admin-token
+              subPath: admin-token
+              readOnly: true                 # 由 Secret 预置,启动时读取
+            - name: tmp
+              mountPath: /tmp                # 只读根文件系统下的临时目录
+      volumes:
+        - name: admin-token
+          secret:
+            secretName: agent-hub-admin-token
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: agent-hub
+  namespace: hub-test
+spec:
+  type: ClusterIP
+  selector:
+    app: agent-hub
+  ports:
+    - name: http
+      port: 7788
+      targetPort: http
+
+---
+# ── APISIX 对外入口(API / Runner 通道 / MCP)─────────────────────
+# 域名需先确认内网 DNS 可解析(通配符证书 *.corp.pony.ai 已覆盖 agent-hub.corp.pony.ai)。
+# 面板(/ 与 /ui*)的路由在 deploy/k8s-web.yaml 中定义;runner 的 WS 不经过面板层。
+apiVersion: apisix.apache.org/v2
+kind: ApisixRoute
+metadata:
+  name: agent-hub
+  namespace: hub-test
+spec:
+  ingressClassName: apisix
+  http:
+    - name: hub
+      match:
+        hosts:
+          - agent-hub.corp.pony.ai          # TODO: 替换/确认域名
+        paths:
+          - /api/*
+          - /ws/*
+          - /mcp
+          - /healthz
+      websocket: true                       # /ws/runner 反向通道依赖
+      timeout:                             # WebSocket 与 NDJSON 长响应
+        connect: 10s
+        read: 1h0m0s
+        send: 1h0m0s
+      backends:
+        - serviceName: agent-hub
+          servicePort: 7788
+          weight: 100
