@@ -1,4 +1,4 @@
-# syntax=docker/dockerfile:1
+
 # agent-registry 容器镜像(多阶段构建)。
 #
 # 用途:部署 Hub(默认角色)或 Runner:

@@ -202,10 +202,13 @@ kubectl exec -n hub-test deploy/mysql -- sh -c 'mysql -uroot -p"$MYSQL_ROOT_PASS
   -e "CREATE DATABASE IF NOT EXISTS \`hub-test\` DEFAULT CHARACTER SET utf8mb4;"'
 # 3) 构建并推送镜像(Hub + 面板两张;VERSION 指定 tag,默认仓库前缀见 Makefile REGISTRY):
 make push VERSION=v0.1.0
-# 4) (可选)启用 GitHub 登录:在 GitHub 注册 OAuth App 后,将 client id/secret 填入
-#    清单 Secret agent-hub-secrets 的 github-client-id / github-client-secret(留空则关闭该功能);
-#    Authorization callback URL = https://agent-hub.corp.pony.ai/api/v1/auth/github/callback
-#    (需 Hub 能出网访问 github.com/api.github.com)
+# 4) (可选)启用外部登录,凭据填入清单 Secret agent-hub-secrets(留空则关闭对应方式):
+#    a) GitHub:注册 OAuth App 后填 github-client-id/github-client-secret;
+#       callback = https://agent-hub.corp.pony.ai/api/v1/auth/github/callback(需 Hub 出网访问 github.com)
+#    b) OIDC/SSO(Keycloak 等):填 oidc-issuer(https://<keycloak>/realms/<realm>)、oidc-client-id/secret、
+#       oidc-name(按钮名,如 Keycloak);Keycloak 侧 Client authentication=ON,
+#       Valid redirect URIs = http(s)://agent-hub.corp.pony.ai/api/v1/auth/oidc/callback(scheme 与实际访问一致)。
+#       内网 issuer 不受出网限制;可用 realm 用户列表实现白名单(Hub 侧不做)。
 # 5) 改完 mysql-dsn 密码与域名后(namespace 已存在;面板清单可单独 apply/滚动更新):
 kubectl apply -f deploy/k8s.yaml -f deploy/k8s-web.yaml
 ```
@@ -215,7 +218,8 @@ kubectl apply -f deploy/k8s.yaml -f deploy/k8s-web.yaml
 - 路由拆分(两份 ApisixRoute):网关把 `/` 与 `/ui*` 转发到 `agent-web`(k8s-web.yaml),`/api/*`、`/ws/*`、`/mcp`、`/healthz` 直连 `agent-hub`(k8s.yaml);runner 的 WS 不经过面板层,面板重启不影响已建立连接;
 - `agent-hub` 的 `replicas: 1` + `strategy: Recreate` 是硬约束(WS 连接表/会话锁/限流器均为进程内存态),不要扩容;`agent-web` 无状态,可自由扩容;
 - **admin token 在 `deploy/k8s.yaml` 内以 Secret `agent-hub-admin-token` 定义**(应用前替换占位值),以只读文件挂载到 `/var/lib/agentctl/admin-token`;轮换时更新 Secret 并重启 Deployment;清单不含 PVC(无持久卷);
-- GitHub 登录(可选):配置 client id/secret 后,面板登录页出现「使用 GitHub 登录」,任意 GitHub 用户首次登录自动建号;未配置时端点不存在;组织白名单列入待决(见 [github-auth-design.md](github-auth-design.md));
+- **OIDC/SSO 登录(可选)**:**推荐的内网方案**——配置 `oidc-issuer/client-id/secret` 后出现「使用 {oidc-name} 登录」,任意 OIDC 用户首次登录自动建号;用户范围建议在 Keycloak 侧限定;详见 [oidc-auth-design.md](oidc-auth-design.md);
+- GitHub 登录(可选):配置 client id/secret 后出现「使用 GitHub 登录」(需 Hub 出网可达 github.com);未配置时不显示;详见 [github-auth-design.md](github-auth-design.md);
 - 对外入口经 APISIX(`agent-hub.corp.pony.ai`,WebSocket 与长响应超时已配置);
 - MySQL 地址/库名/密码在 Secret `agent-hub-secrets` 的 `mysql-dsn`(密码含 `@` 无需转义);建议建专用账号并仅授权目标库;
 - 集群内组件访问地址:`http://agent-hub.hub-test.svc:7788`;runner 仍建议部署在 agent 宿主机(集群外)并以 https 域名连接。

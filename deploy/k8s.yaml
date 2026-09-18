@@ -51,11 +51,19 @@ stringData:
   # 建议使用专用账号(仅授权目标库):CREATE USER 'agentctl'@'%' IDENTIFIED BY '<密码>'; GRANT ALL ON `hub-test`.* TO 'agentctl'@'%';
   mysql-dsn: "root:CHANGE_ME@tcp(mysql.hub-test.svc.cluster.local:3306)/hub-test?parseTime=true&loc=UTC&charset=utf8mb4"
   # ── GitHub 登录(可选)──────────────────────────────────────
-  # 在 GitHub 注册 OAuth App 后填入;留空则关闭 GitHub 登录(端点不存在):
-  #   Homepage URL          = https://agent-hub.corp.pony.ai
-  #   Authorization callback = https://agent-hub.corp.pony.ai/api/v1/auth/github/callback
-  github-client-id: ""
-  github-client-secret: ""
+  # GitHub 登录(可选;支持 OAuth App 或 GitHub App):凭据填入即启用,留空则关闭(端点不存在):
+  #   App 侧 Callback URL = http(s)://agent-hub.corp.pony.ai/api/v1/auth/github/callback
+  #   (scheme 须与实际访问面板的方式一致;GitHub App 请在设置页填写 Callback URL)
+  github-client-id: "CHANGE_ME"
+  github-client-secret: "CHANGE_ME"
+  # ── OIDC/SSO 登录(可选,Keycloak 等)───────────────────────
+  # issuer 形如 https://sso.corp.pony.ai/realms/<realm>;与 client-id 同时非空才启用:
+  #   Keycloak 侧:Client authentication = ON;Valid redirect URIs 填
+  #   http(s)://agent-hub.corp.pony.ai/api/v1/auth/oidc/callback(scheme 与实际访问一致)
+  oidc-issuer: ""
+  oidc-client-id: ""
+  oidc-client-secret: ""
+  oidc-name: ""            # 登录按钮显示名(默认 SSO,例如 Keycloak)
 ---
 # ── Hub 管理凭证(admin token)────────────────────────────────────
 # 以只读文件挂载到 /var/lib/agentctl/admin-token(见 Deployment volumes);
@@ -95,7 +103,7 @@ spec:
         runAsGroup: 1000
       containers:
         - name: hub
-          image: agent-hub:v0.1.0   # TODO: 替换为你推送的 tag
+          image: agent-hub:v0.1.1   # TODO: 替换为你推送的 tag
           imagePullPolicy: IfNotPresent
           args:
             - hub
@@ -109,6 +117,14 @@ spec:
             - "$(GITHUB_CLIENT_ID)"
             - --github-client-secret
             - "$(GITHUB_CLIENT_SECRET)"
+            - --oidc-issuer
+            - "$(OIDC_ISSUER)"
+            - --oidc-client-id
+            - "$(OIDC_CLIENT_ID)"
+            - --oidc-client-secret
+            - "$(OIDC_CLIENT_SECRET)"
+            - --oidc-name
+            - "$(OIDC_NAME)"
             # 按需追加:--tls-cert/--tls-key(集群内由 APISIX 终止 TLS,无需)
             #           --rate-limit / --max-agents-per-user / --turn-queue
           env:
@@ -127,6 +143,26 @@ spec:
                 secretKeyRef:
                   name: agent-hub-secrets
                   key: github-client-secret
+            - name: OIDC_ISSUER
+              valueFrom:
+                secretKeyRef:
+                  name: agent-hub-secrets
+                  key: oidc-issuer
+            - name: OIDC_CLIENT_ID
+              valueFrom:
+                secretKeyRef:
+                  name: agent-hub-secrets
+                  key: oidc-client-id
+            - name: OIDC_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: agent-hub-secrets
+                  key: oidc-client-secret
+            - name: OIDC_NAME
+              valueFrom:
+                secretKeyRef:
+                  name: agent-hub-secrets
+                  key: oidc-name
           ports:
             - name: http
               containerPort: 7788

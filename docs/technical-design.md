@@ -831,7 +831,7 @@ agent-registry/
 | 组织/命名空间             | P2     | v2       | 当前 `<owner>/<name>` 展示约定;无需改表;v2 引入 `orgId` 外键        |
 | Windows 支持              | P4     | 待定     | 需求驱动;adapter exec 需 `CreateProcess` 替代 `Setpgid`             |
 | 自助注册(邀请制)          | P3     | v2       | 当前 admin 手动发 key;v2 引入邀请码 + 邮箱验证                      |
-| OAuth2/OIDC 集成          | P4     | v3       | **GitHub 登录已交付(v0.1,见 [github-auth-design.md](github-auth-design.md))**;通用 OIDC(Google 等)待 v3 |
+| OAuth2/OIDC 集成          | P4     | v3       | **GitHub 登录与通用 OIDC(Keycloak)已交付(v0.1,见 [github-auth-design.md](github-auth-design.md) / [oidc-auth-design.md](oidc-auth-design.md))**;JWKS 验签等特性列入待决 |
 | Agent 版本管理            | P3     | v2       | 当前 adapter 无版本概念;v2 引入 `adapterVersion` 字段用于兼容性检查 |
 | 多语言 SDK                | P4     | v3       | 当前仅 Go client;v3 考虑 Python/TypeScript SDK 封装 REST/WS         |
 

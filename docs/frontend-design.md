@@ -14,7 +14,7 @@
 **非目标(v1 明确不做)**
 
 - 浏览器内对话试用(CLI `ask/chat` 与 MCP 已覆盖;列入 §8 备选)。
-- SSO/Cookie 会话体系(沿用 Bearer token 模式)。
+- Cookie 会话体系:GitHub/OIDC 登录复用 Bearer token 机制(见 [github-auth-design.md](github-auth-design.md) / [oidc-auth-design.md](oidc-auth-design.md)),不引入服务端 session。
 - 前端框架与构建体系(React/Vite 等)。
 - 移动端适配(桌面浏览器优先,基础响应式即可)。
 
@@ -25,7 +25,7 @@
 | 前端形态 | **Vue3 + Vite**(用户选定),无 UI 组件库;产物 ~95 KB(gzip ~36 KB) | 组件化开发;内网 npm 镜像可安装依赖 |
 | 资源位置 | 源码 `web/`,构建产物输出到 `internal/hubui/static/` 后由 Go embed | `//go:embed` 仅支持包内路径;产物提交后 go build 无需 Node |
 | 挂载 | `GET /ui` → 302 `/ui/`;`GET /ui/*` 静态文件(**免鉴权**) | 页面本身不含敏感数据,数据全部经带 token 的 API 获取 |
-| 认证 | 登录页输入 hub 地址(默认同源)+ token → `localStorage`;所有请求带 `Authorization: Bearer` | 复用现有鉴权;同源部署无 CORS 问题 |
+| 认证 | 三种方式并存:token 直录 / GitHub OAuth / OIDC(按 `GET /api/v1/auth/providers` 自适应渲染);凭证存 `localStorage`,所有请求带 `Authorization: Bearer` | 复用现有鉴权;同源部署无 CORS 问题 |
 | 角色 | admin token 显示"用户管理"页签;普通 user token 自动隐藏;403 时 toast 提示 | `/api/v1/admin/*` 仅 admin token 可用 |
 | 路由 | 前端 hash 路由(`#/agents` 等),无框架 | 单页 + 视图切换,足够 |
 | 刷新 | 手动刷新按钮 + 概览页 10s 轮询 | v1 简单优先 |
@@ -36,7 +36,7 @@
 
 | # | 页面 | 内容 | 数据来源 | 权限 |
 | --- | --- | --- | --- | --- |
-| 1 | 登录 | hub 地址 + token,验证后进入 | `GET /agents?limit=1` | 公开 |
+| 1 | 登录 | token 直录,或 GitHub/OIDC 按钮(providers 自适应),验证后进入 | `GET /agents?limit=1`、`GET /auth/providers` | 公开 |
 | 2 | 概览 | 指标卡片(runners online / agents online / turns 总/失败/进行中)+ agent 状态分布 | `/admin/metrics`(admin);降级:由 `/agents` 聚合 | 全 |
 | 3 | Agents | 表格:名称、类型、状态、可见性、owner、lastCheck;过滤(status/type/owner);操作:健康检查、删除(失败时提示仅 owner 可操作) | `GET /agents`、`POST /agents/{id}/check`、`DELETE /agents/{id}` | 全(read) |
 | 4 | Runners | 连接列表:runnerId、hostname、连接时长、turn 数/失败数、流量、认领 agents | `/admin/runners` | admin |
@@ -51,6 +51,8 @@
 | 页面 | 端点 |
 | --- | --- |
 | 登录验证 | `GET /api/v1/agents?limit=1` |
+| 登录方式探测 | `GET /api/v1/auth/providers`(免鉴权,返回启用的 provider 与显示名) |
+| 外部登录 | `GET /api/v1/auth/{github,oidc}/login`、`.../callback`、`POST /api/v1/auth/exchange` |
 | 概览 | `GET /api/v1/admin/metrics`(admin)/ `GET /api/v1/agents`(聚合降级) |
 | Agents | `GET /api/v1/agents`、`POST /api/v1/agents/{id}/check`、`DELETE /api/v1/agents/{id}?force=1` |
 | Runners | `GET /api/v1/admin/runners` |
@@ -91,4 +93,5 @@ internal/hubui/
 ## 8. 里程碑
 
 - **M1(已完成 2026-09-16)**:Vue3 工程 + hubui embed 静态路由 + 登录 + 概览 + Agents + Runners + 审计 + 用户 + 凭证 + e2e 断言(TestUIServed)。
+- **后续扩展(已完成 2026-09-17)**:GitHub OAuth 与通用 OIDC(Keycloak)登录接入(见 [github-auth-design.md](github-auth-design.md) / [oidc-auth-design.md](oidc-auth-design.md))。
 - **M2(可选,后续)**:Runners/审计/用户页细化、概览轮询、对话试用页(流式渲染 `POST /agents/{id}/messages`)。

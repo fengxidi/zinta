@@ -4,12 +4,12 @@
 #   make build     # 构建 bin/agentctl(含版本注入)
 #   make ci        # 格式检查 + vet + 全部测试
 
-VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo 0.1.0-dev)
+VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo v0.1.0)
 BINDIR  ?= bin
 BINARY  := $(BINDIR)/agentctl
 GO      ?= go
-# 镜像仓库前缀(Hub/面板镜像构建与推送共用;可用 REGISTRY= 覆盖)
-REGISTRY  ?= 
+# 镜像仓库前缀(从环境变量 REGISTRY 获取;也可用 make REGISTRY= 覆盖)
+REGISTRY  ?=
 IMAGE     ?= $(REGISTRY)/agent-hub:$(VERSION)
 WEB_IMAGE ?= $(REGISTRY)/agent-web:$(VERSION)
 LDFLAGS := -s -w -X agentregistry/internal/protocol.Version=$(VERSION)
