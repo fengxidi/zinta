@@ -75,6 +75,58 @@ async function removeAgent(a) {
   }
 }
 
+// ---- 分享(design: user-sharing-design.md) ----
+
+const shareTarget = ref(null) // 当前正在分享的 agent
+const shareList = ref([])
+const shareInput = ref('')
+const shareBusy = ref(false)
+
+async function openShare(a) {
+  shareTarget.value = a
+  shareInput.value = ''
+  shareList.value = []
+  try {
+    const res = await api(`/api/v1/agents/${a.id}/shares`)
+    shareList.value = res.shares || []
+  } catch (e) {
+    toast(e.code === 'forbidden' ? '仅 agent 的 owner 可管理分享' : e.message, 'err')
+    shareTarget.value = null
+  }
+}
+
+async function addShare() {
+  const name = shareInput.value.trim()
+  if (!name || !shareTarget.value) return
+  shareBusy.value = true
+  try {
+    const res = await api(`/api/v1/agents/${shareTarget.value.id}/shares/${encodeURIComponent(name)}`, {
+      method: 'PUT',
+    })
+    shareList.value = res.shares || []
+    shareInput.value = ''
+    toast(`已分享给 ${name}`, 'ok')
+  } catch (e) {
+    toast(e.message, 'err')
+  } finally {
+    shareBusy.value = false
+  }
+}
+
+async function revokeShare(sh) {
+  if (!shareTarget.value) return
+  try {
+    const res = await api(
+      `/api/v1/agents/${shareTarget.value.id}/shares/${encodeURIComponent(sh.userName || sh.userId)}`,
+      { method: 'DELETE' },
+    )
+    shareList.value = res.shares || []
+    toast(`已移除 ${sh.userName || sh.userId}`, 'ok')
+  } catch (e) {
+    toast(e.message, 'err')
+  }
+}
+
 function friendly(e) {
   if (e.code === 'forbidden') return '无权限:该操作仅 agent 的 owner 可执行'
   if (e.code === 'agent_offline') return 'agent 离线,无法检查'
@@ -113,7 +165,7 @@ onMounted(() => load(''))
           <th>可见性</th>
           <th>最近检查</th>
           <th>描述</th>
-          <th style="width: 130px">操作</th>
+          <th style="width: 200px">操作</th>
         </tr>
       </thead>
       <tbody>
@@ -136,6 +188,7 @@ onMounted(() => load(''))
           <td class="muted">{{ truncate(a.description, 40) || '-' }}</td>
           <td>
             <button class="btn sm" @click="checkAgent(a)">检查</button>
+            <button class="btn sm" style="margin-left: 6px" @click="openShare(a)">分享</button>
             <button class="btn sm danger" style="margin-left: 6px" @click="removeAgent(a)">删除</button>
           </td>
         </tr>
@@ -146,6 +199,42 @@ onMounted(() => load(''))
     <div class="pager">
       <button class="btn sm" :disabled="cursorStack.length <= 1" @click="prevPage">上一页</button>
       <button class="btn sm" :disabled="!nextCursor" @click="nextPage">下一页</button>
+    </div>
+  </div>
+
+  <!-- 分享弹窗(owner 管理:添加/移除分享对象) -->
+  <div v-if="shareTarget" class="modal-mask" @click.self="shareTarget = null">
+    <div class="modal">
+      <div class="modal-hd">分享 {{ shareTarget.owner }}/{{ shareTarget.name }}</div>
+      <p class="muted" style="font-size: 12.5px; margin: 4px 0 10px">
+        被分享者可在 discover 中看到该 agent,并可直接对话调用(与 public 同权限,仅受众可控)。
+      </p>
+      <div class="row">
+        <input v-model="shareInput" type="text" placeholder="用户名,如 bob" style="flex: 1" @keyup.enter="addShare" />
+        <button class="btn primary" :disabled="shareBusy" @click="addShare">添加</button>
+      </div>
+      <table class="tbl" v-if="shareList.length" style="margin-top: 10px">
+        <thead>
+          <tr>
+            <th>用户</th>
+            <th>分享时间</th>
+            <th style="width: 70px"></th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-for="sh in shareList" :key="sh.userId">
+            <td>{{ sh.userName || sh.userId }}</td>
+            <td class="muted">{{ fmtTime(sh.createdAt) }}</td>
+            <td style="text-align: right">
+              <button class="btn sm danger" @click="revokeShare(sh)">移除</button>
+            </td>
+          </tr>
+        </tbody>
+      </table>
+      <div v-else class="empty" style="padding: 10px 0">尚未分享给任何用户</div>
+      <div class="row" style="justify-content: flex-end; margin-top: 12px">
+        <button class="btn" @click="shareTarget = null">关闭</button>
+      </div>
     </div>
   </div>
 </template>
