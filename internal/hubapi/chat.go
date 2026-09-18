@@ -55,7 +55,7 @@ func (s *Server) handleAgentMessages(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, r, err)
 		return
 	}
-	if !visible(agent, u.ID) {
+	if !s.visible(r.Context(), agent, u.ID) {
 		s.writeErr(w, r, protocol.ErrNotFound)
 		return
 	}
@@ -100,6 +100,12 @@ func (s *Server) handleSessionMessages(w http.ResponseWriter, r *http.Request) {
 	agent, err := s.st.AgentByID(r.Context(), session.AgentID)
 	if err != nil {
 		s.writeErr(w, r, err)
+		return
+	}
+	// "Shared" agents must stay visible for the session to continue; a revoked
+	// share makes further turns fail immediately (design: user-sharing-design.md §3.4).
+	if !s.visible(r.Context(), agent, u.ID) {
+		s.writeErr(w, r, protocol.ErrForbidden)
 		return
 	}
 	var req messageRequest

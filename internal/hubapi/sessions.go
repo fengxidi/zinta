@@ -29,7 +29,7 @@ func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, r, err)
 		return
 	}
-	if !visible(agent, u.ID) {
+	if !s.visible(r.Context(), agent, u.ID) {
 		s.writeErr(w, r, protocol.ErrNotFound)
 		return
 	}

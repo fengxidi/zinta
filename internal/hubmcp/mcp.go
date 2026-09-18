@@ -134,7 +134,10 @@ func (h *handlers) chatTool(ctx context.Context, _ *mcp.CallToolRequest, in chat
 		return nil, chatOut{}, err
 	}
 	if agent.Visibility != protocol.VisibilityPublic && agent.OwnerID != u.ID {
-		return nil, chatOut{}, fmt.Errorf("agent %q is private", in.Agent)
+		shared, err := h.st.IsAgentSharedWith(ctx, agent.ID, u.ID)
+		if err != nil || !shared {
+			return nil, chatOut{}, fmt.Errorf("agent %q is private", in.Agent)
+		}
 	}
 
 	stream, err := h.chat.Start(ctx, chatrunner.Request{

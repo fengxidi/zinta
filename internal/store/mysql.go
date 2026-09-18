@@ -180,12 +180,42 @@ var migrations = []migration{{
 		                  ADD COLUMN github_login VARCHAR(64) NOT NULL DEFAULT ''`,
 		`CREATE UNIQUE INDEX uk_users_github ON users (github_id)`,
 	},
+}, {
+	// v3: OIDC account linking (design: oidc-auth-design.md).
+	version: 3,
+	statements: []string{
+		`ALTER TABLE users ADD COLUMN oidc_issuer VARCHAR(191) NULL,
+		                  ADD COLUMN oidc_subject VARCHAR(191) NULL,
+		                  ADD COLUMN oidc_username VARCHAR(64) NOT NULL DEFAULT ''`,
+		`CREATE UNIQUE INDEX uk_users_oidc ON users (oidc_issuer, oidc_subject)`,
+	},
+}, {
+	// v4: user management + agent sharing (design: user-sharing-design.md).
+	version: 4,
+	statements: []string{
+		`ALTER TABLE users ADD COLUMN is_disabled TINYINT(1) NOT NULL DEFAULT 0`,
+		`CREATE TABLE IF NOT EXISTS agent_shares (
+			agent_id   VARCHAR(32) NOT NULL,
+			user_id    VARCHAR(32) NOT NULL,
+			created_at DATETIME(3) NOT NULL,
+			PRIMARY KEY (agent_id, user_id),
+			KEY idx_shares_user (user_id),
+			CONSTRAINT fk_shares_agent FOREIGN KEY (agent_id) REFERENCES agents(id) ON DELETE CASCADE,
+			CONSTRAINT fk_shares_user  FOREIGN KEY (user_id)  REFERENCES users(id)  ON DELETE CASCADE
+		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+	},
 }}
 
 // isDup reports whether err is a MySQL duplicate-key error (1062).
 func isDup(err error) bool {
 	var me *mysql.MySQLError
 	return errors.As(err, &me) && me.Number == 1062
+}
+
+// isFK reports whether err is a MySQL foreign-key violation (1452).
+func isFK(err error) bool {
+	var me *mysql.MySQLError
+	return errors.As(err, &me) && me.Number == 1452
 }
 
 // ---- JSON helpers ----
@@ -215,41 +245,145 @@ func unmarshalJSON(b []byte, v any) error {
 
 func (m *MySQL) CreateUser(ctx context.Context, u protocol.User) error {
 	_, err := m.db.ExecContext(ctx,
-		`INSERT INTO users(id, name, is_admin, github_id, github_login, created_at)
-		 VALUES(?, ?, ?, NULLIF(?, 0), ?, ?)`,
-		u.ID, u.Name, u.IsAdmin, u.GitHubID, u.GitHubLogin, u.CreatedAt)
+		`INSERT INTO users(id, name, is_admin, is_disabled, github_id, github_login, oidc_issuer, oidc_subject, created_at)
+		 VALUES(?, ?, ?, ?, NULLIF(?, 0), ?, NULLIF(?, ''), NULLIF(?, ''), ?)`,
+		u.ID, u.Name, u.IsAdmin, u.IsDisabled, u.GitHubID, u.GitHubLogin, u.OIDCIssuer, u.OIDCSubject, u.CreatedAt)
 	if isDup(err) {
 		return fmt.Errorf("%w: user name %q taken", protocol.ErrConflict, u.Name)
 	}
 	return err
 }
 
+const userCols = `id, name, is_admin, is_disabled, github_id, github_login, oidc_issuer, oidc_subject, created_at`
+
 func (m *MySQL) UserByName(ctx context.Context, name string) (protocol.User, error) {
 	return m.scanUser(m.db.QueryRowContext(ctx,
-		`SELECT id, name, is_admin, github_id, github_login, created_at FROM users WHERE name = ?`, name))
+		`SELECT `+userCols+` FROM users WHERE name = ?`, name))
 }
 
 func (m *MySQL) UserByID(ctx context.Context, id string) (protocol.User, error) {
 	return m.scanUser(m.db.QueryRowContext(ctx,
-		`SELECT id, name, is_admin, github_id, github_login, created_at FROM users WHERE id = ?`, id))
+		`SELECT `+userCols+` FROM users WHERE id = ?`, id))
 }
 
 func (m *MySQL) UserByGitHubID(ctx context.Context, githubID int64) (protocol.User, error) {
 	return m.scanUser(m.db.QueryRowContext(ctx,
-		`SELECT id, name, is_admin, github_id, github_login, created_at FROM users WHERE github_id = ?`, githubID))
+		`SELECT `+userCols+` FROM users WHERE github_id = ?`, githubID))
+}
+
+func (m *MySQL) UserByOIDC(ctx context.Context, issuer, subject string) (protocol.User, error) {
+	return m.scanUser(m.db.QueryRowContext(ctx,
+		`SELECT `+userCols+` FROM users WHERE oidc_issuer = ? AND oidc_subject = ?`, issuer, subject))
+}
+
+func (m *MySQL) ListUsers(ctx context.Context, limit int, cursor string) (protocol.Page[protocol.User], error) {
+	q := `SELECT ` + userCols + ` FROM users`
+	var args []any
+	if cursor != "" {
+		cur, err := decodeCursor(cursor)
+		if err != nil {
+			return protocol.Page[protocol.User]{}, fmt.Errorf("%w: %v", protocol.ErrBadRequest, err)
+		}
+		q += ` WHERE (created_at < ? OR (created_at = ? AND id < ?))`
+		args = append(args, cur.At, cur.At, cur.ID)
+	}
+	limit = ClampLimit(limit)
+	q += ` ORDER BY created_at DESC, id DESC LIMIT ?`
+	args = append(args, limit+1)
+
+	rows, err := m.db.QueryContext(ctx, q, args...)
+	if err != nil {
+		return protocol.Page[protocol.User]{}, err
+	}
+	defer rows.Close()
+	page := protocol.Page[protocol.User]{Items: []protocol.User{}}
+	for rows.Next() {
+		u, err := m.scanUserRow(rows)
+		if err != nil {
+			return protocol.Page[protocol.User]{}, err
+		}
+		page.Items = append(page.Items, u)
+	}
+	if err := rows.Err(); err != nil {
+		return protocol.Page[protocol.User]{}, err
+	}
+	if len(page.Items) > limit {
+		last := page.Items[limit-1]
+		page.NextCursor = encodeCursor(cursorKey{At: last.CreatedAt, ID: last.ID})
+		page.Items = page.Items[:limit]
+	}
+	return page, nil
+}
+
+func (m *MySQL) SetUserDisabled(ctx context.Context, id string, disabled bool) error {
+	res, err := m.db.ExecContext(ctx, `UPDATE users SET is_disabled = ? WHERE id = ?`, disabled, id)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		if _, err := m.UserByID(ctx, id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (m *MySQL) DeleteUser(ctx context.Context, id string) error {
+	res, err := m.db.ExecContext(ctx, `DELETE FROM users WHERE id = ?`, id)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return fmt.Errorf("%w: user %q", protocol.ErrNotFound, id)
+	}
+	return nil
+}
+
+func (m *MySQL) CountAPIKeysByUser(ctx context.Context, userID string) (int, error) {
+	var n int
+	err := m.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM api_keys WHERE user_id = ?`, userID).Scan(&n)
+	return n, err
 }
 
 func (m *MySQL) scanUser(row *sql.Row) (protocol.User, error) {
 	var u protocol.User
 	var ghID sql.NullInt64
-	err := row.Scan(&u.ID, &u.Name, &u.IsAdmin, &ghID, &u.GitHubLogin, &u.CreatedAt)
+	var oidcIssuer, oidcSubject sql.NullString
+	err := row.Scan(&u.ID, &u.Name, &u.IsAdmin, &u.IsDisabled, &ghID, &u.GitHubLogin, &oidcIssuer, &oidcSubject, &u.CreatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return protocol.User{}, fmt.Errorf("%w: user", protocol.ErrNotFound)
 	}
 	if ghID.Valid {
 		u.GitHubID = ghID.Int64
 	}
+	u.OIDCIssuer = oidcIssuer.String
+	u.OIDCSubject = oidcSubject.String
 	return u, err
+}
+
+// scanUserRow scans one user row from a multi-row result set.
+func (m *MySQL) scanUserRow(rows *sql.Rows) (protocol.User, error) {
+	var u protocol.User
+	var ghID sql.NullInt64
+	var oidcIssuer, oidcSubject sql.NullString
+	err := rows.Scan(&u.ID, &u.Name, &u.IsAdmin, &u.IsDisabled, &ghID, &u.GitHubLogin, &oidcIssuer, &oidcSubject, &u.CreatedAt)
+	if err != nil {
+		return protocol.User{}, err
+	}
+	if ghID.Valid {
+		u.GitHubID = ghID.Int64
+	}
+	u.OIDCIssuer = oidcIssuer.String
+	u.OIDCSubject = oidcSubject.String
+	return u, nil
 }
 
 // ---- API keys ----
@@ -322,6 +456,75 @@ func (m *MySQL) ListAPIKeys(ctx context.Context, userID string) ([]protocol.APIK
 	return out, rows.Err()
 }
 
+func (m *MySQL) ListAllAPIKeys(ctx context.Context, userID string, limit int, cursor string) (protocol.Page[protocol.AdminKeyView], error) {
+	q := `SELECT k.id, k.user_id, k.name, k.token_hash, k.scope, k.created_at, k.last_used_at, u.name
+		 FROM api_keys k JOIN users u ON u.id = k.user_id`
+	var args []any
+	if userID != "" {
+		q += ` WHERE k.user_id = ?`
+		args = append(args, userID)
+	}
+	if cursor != "" {
+		cur, err := decodeCursor(cursor)
+		if err != nil {
+			return protocol.Page[protocol.AdminKeyView]{}, fmt.Errorf("%w: %v", protocol.ErrBadRequest, err)
+		}
+		if userID != "" {
+			q += ` AND`
+		} else {
+			q += ` WHERE`
+		}
+		q += ` (k.created_at < ? OR (k.created_at = ? AND k.id < ?))`
+		args = append(args, cur.At, cur.At, cur.ID)
+	}
+	limit = ClampLimit(limit)
+	q += ` ORDER BY k.created_at DESC, k.id DESC LIMIT ?`
+	args = append(args, limit+1)
+
+	rows, err := m.db.QueryContext(ctx, q, args...)
+	if err != nil {
+		return protocol.Page[protocol.AdminKeyView]{}, err
+	}
+	defer rows.Close()
+	page := protocol.Page[protocol.AdminKeyView]{Items: []protocol.AdminKeyView{}}
+	for rows.Next() {
+		var v protocol.AdminKeyView
+		var lastUsed sql.NullTime
+		if err := rows.Scan(&v.Key.ID, &v.Key.UserID, &v.Key.Name, &v.Key.TokenHash, &v.Key.Scope,
+			&v.Key.CreatedAt, &lastUsed, &v.UserName); err != nil {
+			return protocol.Page[protocol.AdminKeyView]{}, err
+		}
+		if lastUsed.Valid {
+			v.Key.LastUsedAt = &lastUsed.Time
+		}
+		page.Items = append(page.Items, v)
+	}
+	if err := rows.Err(); err != nil {
+		return protocol.Page[protocol.AdminKeyView]{}, err
+	}
+	if len(page.Items) > limit {
+		last := page.Items[limit-1].Key
+		page.NextCursor = encodeCursor(cursorKey{At: last.CreatedAt, ID: last.ID})
+		page.Items = page.Items[:limit]
+	}
+	return page, nil
+}
+
+func (m *MySQL) DeleteAnyAPIKey(ctx context.Context, id string) error {
+	res, err := m.db.ExecContext(ctx, `DELETE FROM api_keys WHERE id = ?`, id)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return fmt.Errorf("%w: api key %q", protocol.ErrNotFound, id)
+	}
+	return nil
+}
+
 func (m *MySQL) TouchAPIKey(ctx context.Context, id string, at time.Time) error {
 	_, err := m.db.ExecContext(ctx, `UPDATE api_keys SET last_used_at = ? WHERE id = ?`, at, id)
 	return err
@@ -386,8 +589,9 @@ func (m *MySQL) scanAgent(row *sql.Row) (protocol.Agent, error) {
 }
 
 func (m *MySQL) ListAgents(ctx context.Context, f AgentFilter) (protocol.Page[protocol.Agent], error) {
-	q := `SELECT ` + agentCols + ` FROM agents WHERE (visibility = 'public' OR owner_id = ?)`
-	args := []any{f.ViewerID}
+	q := `SELECT ` + agentCols + ` FROM agents
+		WHERE (visibility = 'public' OR owner_id = ? OR id IN (SELECT agent_id FROM agent_shares WHERE user_id = ?))`
+	args := []any{f.ViewerID, f.ViewerID}
 	if f.OwnerID != "" {
 		q += ` AND owner_id = ?`
 		args = append(args, f.OwnerID)
@@ -555,6 +759,65 @@ func nullable(s string) any {
 		return nil
 	}
 	return s
+}
+
+// ---- agent shares (design: user-sharing-design.md) ----
+
+func (m *MySQL) AddAgentShare(ctx context.Context, agentID, userID string, at time.Time) error {
+	_, err := m.db.ExecContext(ctx,
+		`INSERT INTO agent_shares(agent_id, user_id, created_at) VALUES(?, ?, ?)`,
+		agentID, userID, at)
+	if isDup(err) {
+		return nil // already shared: idempotent
+	}
+	if isFK(err) {
+		return fmt.Errorf("%w: agent or user", protocol.ErrNotFound)
+	}
+	return err
+}
+
+func (m *MySQL) RemoveAgentShare(ctx context.Context, agentID, userID string) error {
+	res, err := m.db.ExecContext(ctx,
+		`DELETE FROM agent_shares WHERE agent_id = ? AND user_id = ?`, agentID, userID)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return fmt.Errorf("%w: share", protocol.ErrNotFound)
+	}
+	return nil
+}
+
+func (m *MySQL) ListAgentShares(ctx context.Context, agentID string) ([]protocol.AgentShare, error) {
+	rows, err := m.db.QueryContext(ctx,
+		`SELECT s.user_id, u.name, s.created_at
+		 FROM agent_shares s JOIN users u ON u.id = s.user_id
+		 WHERE s.agent_id = ? ORDER BY s.created_at`, agentID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []protocol.AgentShare{}
+	for rows.Next() {
+		var sh protocol.AgentShare
+		if err := rows.Scan(&sh.UserID, &sh.UserName, &sh.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, sh)
+	}
+	return out, rows.Err()
+}
+
+func (m *MySQL) IsAgentSharedWith(ctx context.Context, agentID, userID string) (bool, error) {
+	var n int
+	err := m.db.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM agent_shares WHERE agent_id = ? AND user_id = ?`,
+		agentID, userID).Scan(&n)
+	return n > 0, err
 }
 
 // ---- Sessions ----

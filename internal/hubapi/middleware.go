@@ -113,6 +113,11 @@ func (s *Server) authenticate(r *http.Request) (protocol.User, string, bool, err
 	if err != nil {
 		return protocol.User{}, "", false, protocol.ErrUnauthorized
 	}
+	if u.IsDisabled {
+		// Disabled accounts fail authentication immediately (design: user-sharing-design.md §2.2).
+		s.auditAuthFail(r, "account disabled")
+		return protocol.User{}, "", false, protocol.ErrUnauthorized
+	}
 	// last_used_at is best-effort and deliberately not on the hot path.
 	_ = s.st.TouchAPIKey(r.Context(), key.ID, protocol.Now())
 	return u, key.Scope, false, nil

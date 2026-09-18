@@ -23,7 +23,8 @@ type MemStore struct {
 	keyHash map[string]string // token hash -> id
 
 	agents    map[string]protocol.Agent
-	agentName map[string]string // ownerID+"/"+name -> id
+	agentName map[string]string                         // ownerID+"/"+name -> id
+	shares    map[string]map[string]protocol.AgentShare // agentID -> userID -> share
 
 	sessions map[string]protocol.Session
 	turns    map[string]protocol.Turn
@@ -41,6 +42,7 @@ func NewMem() *MemStore {
 		keyHash:   map[string]string{},
 		agents:    map[string]protocol.Agent{},
 		agentName: map[string]string{},
+		shares:    map[string]map[string]protocol.AgentShare{},
 		sessions:  map[string]protocol.Session{},
 		turns:     map[string]protocol.Turn{},
 	}
@@ -92,6 +94,125 @@ func (m *MemStore) UserByGitHubID(_ context.Context, githubID int64) (protocol.U
 		}
 	}
 	return protocol.User{}, fmt.Errorf("%w: github user %d", protocol.ErrNotFound, githubID)
+}
+
+func (m *MemStore) UserByOIDC(_ context.Context, issuer, subject string) (protocol.User, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if issuer != "" && subject != "" {
+		for _, u := range m.users {
+			if u.OIDCIssuer == issuer && u.OIDCSubject == subject {
+				return u, nil
+			}
+		}
+	}
+	return protocol.User{}, fmt.Errorf("%w: oidc user %s/%s", protocol.ErrNotFound, issuer, subject)
+}
+
+func (m *MemStore) ListUsers(_ context.Context, limit int, cursor string) (protocol.Page[protocol.User], error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	var cur cursorKey
+	if cursor != "" {
+		k, err := decodeCursor(cursor)
+		if err != nil {
+			return protocol.Page[protocol.User]{}, fmt.Errorf("%w: %v", protocol.ErrBadRequest, err)
+		}
+		cur = k
+	}
+	var all []protocol.User
+	for _, u := range m.users {
+		if cursor != "" && !after(u.CreatedAt, u.ID, cur) {
+			continue
+		}
+		all = append(all, u)
+	}
+	sort.Slice(all, func(i, j int) bool {
+		if !all[i].CreatedAt.Equal(all[j].CreatedAt) {
+			return all[i].CreatedAt.After(all[j].CreatedAt)
+		}
+		return all[i].ID > all[j].ID
+	})
+	limit = ClampLimit(limit)
+	page := protocol.Page[protocol.User]{}
+	if len(all) > limit {
+		last := all[limit-1]
+		page.NextCursor = encodeCursor(cursorKey{At: last.CreatedAt, ID: last.ID})
+		all = all[:limit]
+	}
+	if all == nil {
+		all = []protocol.User{}
+	}
+	page.Items = all
+	return page, nil
+}
+
+func (m *MemStore) SetUserDisabled(_ context.Context, id string, disabled bool) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	u, ok := m.users[id]
+	if !ok {
+		return fmt.Errorf("%w: user %q", protocol.ErrNotFound, id)
+	}
+	u.IsDisabled = disabled
+	m.users[id] = u
+	return nil
+}
+
+func (m *MemStore) DeleteUser(_ context.Context, id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	u, ok := m.users[id]
+	if !ok {
+		return fmt.Errorf("%w: user %q", protocol.ErrNotFound, id)
+	}
+	delete(m.users, id)
+	delete(m.userName, u.Name)
+	for kid, k := range m.keys {
+		if k.UserID == id {
+			delete(m.keys, kid)
+			delete(m.keyHash, k.TokenHash)
+		}
+	}
+	for aid, a := range m.agents {
+		if a.OwnerID != id {
+			continue
+		}
+		delete(m.agents, aid)
+		delete(m.agentName, agentKeyName(a.OwnerID, a.Name))
+		delete(m.shares, aid)
+		for sid, s := range m.sessions {
+			if s.AgentID == aid {
+				delete(m.sessions, sid)
+			}
+		}
+	}
+	for _, us := range m.shares {
+		delete(us, id)
+	}
+	for sid, s := range m.sessions {
+		if s.UserID == id {
+			delete(m.sessions, sid)
+		}
+	}
+	for tid, t := range m.turns {
+		if _, ok := m.sessions[t.SessionID]; !ok {
+			delete(m.turns, tid)
+		}
+	}
+	return nil
+}
+
+func (m *MemStore) CountAPIKeysByUser(_ context.Context, userID string) (int, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	n := 0
+	for _, k := range m.keys {
+		if k.UserID == userID {
+			n++
+		}
+	}
+	return n, nil
 }
 
 // ---- API keys ----
@@ -152,6 +273,63 @@ func (m *MemStore) TouchAPIKey(_ context.Context, id string, at time.Time) error
 	return nil
 }
 
+func (m *MemStore) ListAllAPIKeys(_ context.Context, userID string, limit int, cursor string) (protocol.Page[protocol.AdminKeyView], error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	var cur cursorKey
+	if cursor != "" {
+		k, err := decodeCursor(cursor)
+		if err != nil {
+			return protocol.Page[protocol.AdminKeyView]{}, fmt.Errorf("%w: %v", protocol.ErrBadRequest, err)
+		}
+		cur = k
+	}
+	var all []protocol.AdminKeyView
+	for _, k := range m.keys {
+		if userID != "" && k.UserID != userID {
+			continue
+		}
+		if cursor != "" && !after(k.CreatedAt, k.ID, cur) {
+			continue
+		}
+		name := ""
+		if u, ok := m.users[k.UserID]; ok {
+			name = u.Name
+		}
+		all = append(all, protocol.AdminKeyView{Key: k, UserName: name})
+	}
+	sort.Slice(all, func(i, j int) bool {
+		if !all[i].Key.CreatedAt.Equal(all[j].Key.CreatedAt) {
+			return all[i].Key.CreatedAt.After(all[j].Key.CreatedAt)
+		}
+		return all[i].Key.ID > all[j].Key.ID
+	})
+	limit = ClampLimit(limit)
+	page := protocol.Page[protocol.AdminKeyView]{}
+	if len(all) > limit {
+		last := all[limit-1].Key
+		page.NextCursor = encodeCursor(cursorKey{At: last.CreatedAt, ID: last.ID})
+		all = all[:limit]
+	}
+	if all == nil {
+		all = []protocol.AdminKeyView{}
+	}
+	page.Items = all
+	return page, nil
+}
+
+func (m *MemStore) DeleteAnyAPIKey(_ context.Context, id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	k, ok := m.keys[id]
+	if !ok {
+		return fmt.Errorf("%w: api key %q", protocol.ErrNotFound, id)
+	}
+	delete(m.keys, id)
+	delete(m.keyHash, k.TokenHash)
+	return nil
+}
+
 // ---- Agents ----
 
 func (m *MemStore) CreateAgent(_ context.Context, a protocol.Agent) error {
@@ -199,7 +377,7 @@ func (m *MemStore) ListAgents(_ context.Context, f AgentFilter) (protocol.Page[p
 	}
 	var all []protocol.Agent
 	for _, a := range m.agents {
-		if a.Visibility != protocol.VisibilityPublic && a.OwnerID != f.ViewerID {
+		if a.Visibility != protocol.VisibilityPublic && a.OwnerID != f.ViewerID && !m.sharedWithLocked(a.ID, f.ViewerID) {
 			continue
 		}
 		if f.OwnerID != "" && a.OwnerID != f.OwnerID {
@@ -303,6 +481,7 @@ func (m *MemStore) DeleteAgent(_ context.Context, id string) error {
 	}
 	delete(m.agents, id)
 	delete(m.agentName, agentKeyName(a.OwnerID, a.Name))
+	delete(m.shares, id)
 	for sid, s := range m.sessions {
 		if s.AgentID == id {
 			delete(m.sessions, sid)
@@ -314,6 +493,71 @@ func (m *MemStore) DeleteAgent(_ context.Context, id string) error {
 		}
 	}
 	return nil
+}
+
+// ---- agent shares (design: user-sharing-design.md) ----
+
+func (m *MemStore) AddAgentShare(_ context.Context, agentID, userID string, at time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.agents[agentID]; !ok {
+		return fmt.Errorf("%w: agent %q", protocol.ErrNotFound, agentID)
+	}
+	if _, ok := m.users[userID]; !ok {
+		return fmt.Errorf("%w: user %q", protocol.ErrNotFound, userID)
+	}
+	if m.shares[agentID] == nil {
+		m.shares[agentID] = map[string]protocol.AgentShare{}
+	}
+	if _, exists := m.shares[agentID][userID]; !exists {
+		m.shares[agentID][userID] = protocol.AgentShare{UserID: userID, CreatedAt: at}
+	}
+	return nil
+}
+
+func (m *MemStore) RemoveAgentShare(_ context.Context, agentID, userID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	us := m.shares[agentID]
+	if us == nil {
+		return fmt.Errorf("%w: share", protocol.ErrNotFound)
+	}
+	if _, ok := us[userID]; !ok {
+		return fmt.Errorf("%w: share", protocol.ErrNotFound)
+	}
+	delete(us, userID)
+	return nil
+}
+
+func (m *MemStore) ListAgentShares(_ context.Context, agentID string) ([]protocol.AgentShare, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := []protocol.AgentShare{}
+	for _, sh := range m.shares[agentID] {
+		if u, ok := m.users[sh.UserID]; ok {
+			sh.UserName = u.Name
+		}
+		out = append(out, sh)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.Before(out[j].CreatedAt) })
+	return out, nil
+}
+
+func (m *MemStore) IsAgentSharedWith(_ context.Context, agentID, userID string) (bool, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.sharedWithLocked(agentID, userID), nil
+}
+
+// sharedWithLocked reports whether userID has a share on agentID.
+// Caller must hold m.mu (read or write).
+func (m *MemStore) sharedWithLocked(agentID, userID string) bool {
+	us := m.shares[agentID]
+	if us == nil || userID == "" {
+		return false
+	}
+	_, ok := us[userID]
+	return ok
 }
 
 // ---- Sessions ----

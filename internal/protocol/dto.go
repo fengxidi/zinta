@@ -7,8 +7,11 @@ type User struct {
 	ID          string    `json:"id"`
 	Name        string    `json:"name"`
 	IsAdmin     bool      `json:"isAdmin"`
-	GitHubID    int64     `json:"githubId,omitempty"`    // 0 = not linked to GitHub
-	GitHubLogin string    `json:"githubLogin,omitempty"` // latest GitHub login name
+	IsDisabled  bool      `json:"isDisabled,omitempty"` // disabled accounts cannot authenticate
+	GitHubID    int64     `json:"githubId,omitempty"`   // 0 = not linked to GitHub
+	GitHubLogin string    `json:"githubLogin,omitempty"`
+	OIDCIssuer  string    `json:"oidcIssuer,omitempty"`
+	OIDCSubject string    `json:"oidcSubject,omitempty"`
 	CreatedAt   time.Time `json:"createdAt"`
 }
 
@@ -109,16 +112,43 @@ type AuditEntry struct {
 
 // Audit action names.
 const (
-	AuditRegister    = "register"
-	AuditUnregister  = "unregister"
-	AuditChat        = "chat"
-	AuditMCPToolCall = "mcp_tool_call"
-	AuditTurnError   = "turn_error"
-	AuditAuthFail    = "auth_fail"
-	AuditKeyCreated  = "key_created"
-	AuditKeyDeleted  = "key_deleted"
-	AuditOAuthLogin  = "oauth_login"
+	AuditRegister     = "register"
+	AuditUnregister   = "unregister"
+	AuditChat         = "chat"
+	AuditMCPToolCall  = "mcp_tool_call"
+	AuditTurnError    = "turn_error"
+	AuditAuthFail     = "auth_fail"
+	AuditKeyCreated   = "key_created"
+	AuditKeyDeleted   = "key_deleted"
+	AuditOAuthLogin   = "oauth_login"
+	AuditShareAdded   = "share_added"
+	AuditShareRemoved = "share_removed"
+	AuditUserDisabled = "user_disabled"
+	AuditUserDeleted  = "user_deleted"
 )
+
+// AgentShare grants one user access to a private agent
+// (design: user-sharing-design.md).
+type AgentShare struct {
+	UserID    string    `json:"userId"`
+	UserName  string    `json:"userName"`
+	CreatedAt time.Time `json:"createdAt"`
+}
+
+// AdminUserView is one row of the admin user list.
+type AdminUserView struct {
+	User       User `json:"user"`
+	AgentCount int  `json:"agentCount"`
+	KeyCount   int  `json:"keyCount"`
+}
+
+// AdminKeyView is one row of the admin credential list. It carries metadata
+// only — the token hash never leaves the store and the plaintext is shown
+// exactly once at creation (design: user-sharing-design.md §2.4).
+type AdminKeyView struct {
+	Key      APIKey `json:"key"`
+	UserName string `json:"userName"`
+}
 
 // Page is the list envelope for paginated endpoints (design §7.1.1).
 type Page[T any] struct {

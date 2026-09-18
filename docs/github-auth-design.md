@@ -23,7 +23,7 @@
   │ ─────────────────────►│ ① 校验 state(一次性消费)          │
   │                        │ ② code→access_token(client_secret)│
   │                        │ ③ GET /user(+(配置 org 时)/user/orgs)
-  │                        │ ④ 白名单校验(可配)                 │
+  │                        │ ④ 准入已确认为不限制(org 白名单列入待决)                 │
   │                        │ ⑤ 按 github_id 映射/创建本地用户    │
   │                        │ ⑥ 签发一次性登录 code(60s,内存)    │
   │ ◄─302─ /ui/#/oauth?code=<一次性> ──────────────────────────│
@@ -49,7 +49,7 @@
 | 端点 | 语义 |
 | --- | --- |
 | `GET /api/v1/auth/github/login` | 生成 state → 302 GitHub authorize(scope:`read:user`) |
-| `GET /api/v1/auth/github/callback` | 校验 state → 换 token → 取用户 → 白名单 → upsert → 302 `/ui/#/oauth?code=`;任何失败 → 302 `/ui/#/login?error=<原因>` |
+| `GET /api/v1/auth/github/callback` | 校验 state → 换 token → 取用户 → upsert(准入不限制) → 302 `/ui/#/oauth?code=`;任何失败 → 302 `/ui/#/login?error=<原因>` |
 | `POST /api/v1/auth/exchange` | `{code}` → 一次性消费 → `{token, user}`(token 即现有 `agt_` 用户 key,写库) |
 
 ### 4.2 内存表(单实例进程内,TTL + 上限清理)
@@ -89,11 +89,14 @@ ALTER TABLE users ADD COLUMN github_id BIGINT NULL,
 CREATE UNIQUE KEY uk_users_github (github_id);  -- NULL 不参与唯一约束
 ```
 
-`Store` 接口新增:`UserByGitHubID`、`SetUserGitHub`(mysql + memstore 双实现);`protocol.User` 增加 `githubId`/`githubLogin`(omitempty)。
+`Store` 接口新增:`UserByGitHubID`(mysql + memstore 双实现);`protocol.User` 增加 `githubId`/`githubLogin`(omitempty)。
+
+> 实现演进(2026-09-17):接入 OIDC 时该模块重构为 provider 架构(state/nonce/PKCE 存储、loginCode、用户映射、exchange 均为通用层,见 [oidc-auth-design.md](oidc-auth-design.md) §4.1);GitHub 行为不变。
 
 ## 5. 前端设计
 
-- 登录页:token 输入框上方新增「使用 GitHub 登录」按钮(`<a href="/api/v1/auth/github/login">`);失败时展示 `#/login?error=…` 对应中文提示。
+- 登录页:由 `GET /api/v1/auth/providers` 统一驱动按钮渲染(provider 启用才显示);失败时展示 `#/login?error=…` 对应中文提示。
+  > 实现演进(2026-09-17):GitHub 阶段曾用“对 login 端点 404 探测”;OIDC 接入时改为 providers 端点一次探测(见 [oidc-auth-design.md](oidc-auth-design.md) §4.2)。
 - `App.vue` 路由增加 `#/oauth?code=…` 处理:POST `/auth/exchange` → 存 token → 进入面板(与 token 登录后的探测流程一致)。
 - 顶栏在 GitHub 登录后显示用户名(exchange 返回的 `user.name`);token 登录保持现状。
 

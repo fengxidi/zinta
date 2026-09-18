@@ -6,6 +6,7 @@ package e2e
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -15,6 +16,7 @@ import (
 	"net/url"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -59,6 +61,17 @@ func newHarness(t *testing.T) *harness {
 // newHarnessGH builds a harness with optional GitHub OAuth configuration
 // (nil keeps GitHub login disabled).
 func newHarnessGH(t *testing.T, gh *hubapi.GitHubOAuth) *harness {
+	return newHarnessAuth(t, gh, nil)
+}
+
+// newHarnessOIDC builds a harness with an OIDC provider configured.
+func newHarnessOIDC(t *testing.T, oidc *hubapi.OIDCOAuth) *harness {
+	return newHarnessAuth(t, nil, oidc)
+}
+
+// newHarnessAuth builds a harness with optional external login providers
+// (both nil keeps GitHub/OIDC login disabled).
+func newHarnessAuth(t *testing.T, gh *hubapi.GitHubOAuth, oidc *hubapi.OIDCOAuth) *harness {
 	t.Helper()
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	st := store.NewMem()
@@ -78,6 +91,7 @@ func newHarnessGH(t *testing.T, gh *hubapi.GitHubOAuth) *harness {
 		MCPHandler:  mcpHandler,
 		UIHandler:   hubui.Handler(),
 		GitHubOAuth: gh,
+		OIDCOAuth:   oidc,
 	})
 	h.srv = httptest.NewServer(api.Handler())
 	t.Cleanup(h.srv.Close)
@@ -644,5 +658,526 @@ func TestGitHubNameConflict(t *testing.T) {
 	res.Body.Close()
 	if loc := res.Header.Get("Location"); !strings.Contains(loc, "error=name_conflict") {
 		t.Fatalf("conflict callback location = %q", loc)
+	}
+}
+
+// ---- OIDC (design: oidc-auth-design.md) ----
+
+// oidcFixture mocks an OIDC provider (discovery + token endpoint) with
+// controllable id_token claims for the validation-branch tests.
+type oidcFixture struct {
+	srv *httptest.Server
+
+	mu               sync.Mutex
+	nonce            string // nonce observed in the last authorize redirect
+	nonceOverride    string
+	issuerOverride   string
+	audienceOverride string
+	expireIn         time.Duration
+	sub              string
+	username         string
+	name             string
+}
+
+func newOIDCFixture(t *testing.T) *oidcFixture {
+	t.Helper()
+	f := &oidcFixture{sub: "sub-1001", username: "OidcAlice", name: "Alice SSO"}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/.well-known/openid-configuration", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintf(w, `{"issuer":%q,"authorization_endpoint":%q,"token_endpoint":%q}`,
+			f.srv.URL, f.srv.URL+"/auth", f.srv.URL+"/token")
+	})
+	mux.HandleFunc("/token", func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		if r.Form.Get("grant_type") != "authorization_code" || r.Form.Get("code") == "" ||
+			r.Form.Get("code_verifier") == "" {
+			w.WriteHeader(http.StatusBadRequest)
+			fmt.Fprint(w, `{"error":"invalid_grant"}`)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintf(w, `{"access_token":"at","token_type":"Bearer","id_token":%q}`, f.makeIDToken())
+	})
+	f.srv = httptest.NewServer(mux)
+	t.Cleanup(f.srv.Close)
+	return f
+}
+
+func (f *oidcFixture) setNonce(n string) {
+	f.mu.Lock()
+	f.nonce = n
+	f.mu.Unlock()
+}
+
+// makeIDToken builds a dummy-signed JWT carrying the (overridable) claims.
+func (f *oidcFixture) makeIDToken() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	iss := f.srv.URL
+	if f.issuerOverride != "" {
+		iss = f.issuerOverride
+	}
+	aud := "test-oidc-client"
+	if f.audienceOverride != "" {
+		aud = f.audienceOverride
+	}
+	nonce := f.nonce
+	if f.nonceOverride != "" {
+		nonce = f.nonceOverride
+	}
+	exp := time.Now().Add(5 * time.Minute)
+	if f.expireIn != 0 {
+		exp = time.Now().Add(f.expireIn)
+	}
+	claims := map[string]any{
+		"iss": iss, "sub": f.sub, "aud": aud, "exp": exp.Unix(), "nonce": nonce,
+		"preferred_username": f.username, "name": f.name,
+		"email": f.username + "@corp.example",
+	}
+	payload, _ := json.Marshal(claims)
+	return "eyJhbGciOiJSUzI1NiJ9." + base64.RawURLEncoding.EncodeToString(payload) + ".sig"
+}
+
+func oidcOAuthFor(f *oidcFixture, name string) *hubapi.OIDCOAuth {
+	return &hubapi.OIDCOAuth{
+		Issuer:       f.srv.URL,
+		ClientID:     "test-oidc-client",
+		ClientSecret: "test-oidc-secret",
+		DisplayName:  name,
+	}
+}
+
+// oidcLoginOnce drives login → callback and returns the callback location.
+func oidcLoginOnce(t *testing.T, h *harness, f *oidcFixture) string {
+	t.Helper()
+	nr := newNoRedirectClient()
+
+	res, err := nr.Get(h.srv.URL + "/api/v1/auth/oidc/login")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != http.StatusFound {
+		t.Fatalf("oidc login status = %d, want 302", res.StatusCode)
+	}
+	authorize, err := url.Parse(res.Header.Get("Location"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := authorize.Query()
+	if q.Get("client_id") != "test-oidc-client" || q.Get("code_challenge_method") != "S256" || q.Get("nonce") == "" {
+		t.Fatalf("authorize URL missing OIDC params: %s", authorize)
+	}
+	f.setNonce(q.Get("nonce"))
+	state := q.Get("state")
+
+	res, err = nr.Get(h.srv.URL + "/api/v1/auth/oidc/callback?code=mock-code&state=" + url.QueryEscape(state))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	return res.Header.Get("Location")
+}
+
+// exchangeOAuthLoginCode trades the one-shot code from a callback redirect.
+func exchangeOAuthLoginCode(t *testing.T, h *harness, callbackLocation string) (string, map[string]any) {
+	t.Helper()
+	if !strings.HasPrefix(callbackLocation, "/ui/#/oauth?code=") {
+		t.Fatalf("callback location = %q", callbackLocation)
+	}
+	loginCode := strings.TrimPrefix(callbackLocation, "/ui/#/oauth?code=")
+	body, _ := json.Marshal(map[string]string{"code": loginCode})
+	res, err := http.Post(h.srv.URL+"/api/v1/auth/exchange", "application/json", bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("exchange status = %d", res.StatusCode)
+	}
+	var out struct {
+		Token string         `json:"token"`
+		User  map[string]any `json:"user"`
+	}
+	if err := json.NewDecoder(res.Body).Decode(&out); err != nil {
+		t.Fatal(err)
+	}
+	return out.Token, out.User
+}
+
+// TestOIDCLogin covers the full mock-OIDC flow, account reuse, and the
+// working exchanged credential.
+func TestOIDCLogin(t *testing.T) {
+	// Unconfigured hub: the endpoints must not exist.
+	hOff := newHarness(t)
+	res, err := http.Get(hOff.srv.URL + "/api/v1/auth/oidc/login")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != http.StatusNotFound {
+		t.Fatalf("unconfigured oidc endpoint = %d, want 404", res.StatusCode)
+	}
+
+	f := newOIDCFixture(t)
+	h := newHarnessOIDC(t, oidcOAuthFor(f, "Keycloak"))
+
+	token1, user1 := exchangeOAuthLoginCode(t, h, oidcLoginOnce(t, h, f))
+	_, user2 := exchangeOAuthLoginCode(t, h, oidcLoginOnce(t, h, f))
+	if user1["id"] != user2["id"] {
+		t.Fatalf("second login created a new user: %v vs %v", user1["id"], user2["id"])
+	}
+	if user1["name"] != "oidcalice" {
+		t.Fatalf("user name = %v, want lowercased preferred_username", user1["name"])
+	}
+	if user1["oidcSubject"] != "sub-1001" {
+		t.Fatalf("oidcSubject = %v", user1["oidcSubject"])
+	}
+
+	c1 := client.New(h.srv.URL, token1)
+	if _, err := c1.ListAgents(h.ctx, client.AgentQuery{Limit: 1}); err != nil {
+		t.Fatalf("exchanged token rejected: %v", err)
+	}
+}
+
+// TestOIDCClaimValidation covers the id_token validation branches.
+func TestOIDCClaimValidation(t *testing.T) {
+	cases := []struct {
+		name   string
+		mutate func(*oidcFixture)
+	}{
+		{"issuer mismatch", func(f *oidcFixture) { f.issuerOverride = "https://evil.example" }},
+		{"audience mismatch", func(f *oidcFixture) { f.audienceOverride = "other-client" }},
+		{"nonce mismatch", func(f *oidcFixture) { f.nonceOverride = "wrong-nonce" }},
+		{"expired", func(f *oidcFixture) { f.expireIn = -time.Hour }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newOIDCFixture(t)
+			tc.mutate(f)
+			h := newHarnessOIDC(t, oidcOAuthFor(f, ""))
+			loc := oidcLoginOnce(t, h, f)
+			if !strings.Contains(loc, "error=id_token_invalid") {
+				t.Fatalf("callback location = %q, want id_token_invalid", loc)
+			}
+		})
+	}
+}
+
+// TestOIDCNameConflict refuses a login whose name is already taken.
+func TestOIDCNameConflict(t *testing.T) {
+	f := newOIDCFixture(t)
+	f.username = "octocat" // collide case-insensitively with an existing account
+	h := newHarnessOIDC(t, oidcOAuthFor(f, ""))
+	h.seedKey("octocat", protocol.ScopeUser)
+
+	loc := oidcLoginOnce(t, h, f)
+	if !strings.Contains(loc, "error=name_conflict") {
+		t.Fatalf("callback location = %q, want name_conflict", loc)
+	}
+}
+
+// TestAuthProviders checks the provider-discovery endpoint used by the UI.
+func TestAuthProviders(t *testing.T) {
+	get := func(t *testing.T, h *harness) map[string]any {
+		t.Helper()
+		res, err := http.Get(h.srv.URL + "/api/v1/auth/providers")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		if res.StatusCode != http.StatusOK {
+			t.Fatalf("providers status = %d", res.StatusCode)
+		}
+		var out map[string]any
+		if err := json.NewDecoder(res.Body).Decode(&out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+
+	if out := get(t, newHarness(t)); len(out) != 0 {
+		t.Fatalf("unconfigured providers = %v, want empty", out)
+	}
+
+	ghSrv := mockGitHub(t)
+	ghOnly := get(t, newHarnessGH(t, githubOAuthFor(ghSrv)))
+	if _, ok := ghOnly["github"]; !ok {
+		t.Fatalf("github missing: %v", ghOnly)
+	}
+	if _, ok := ghOnly["oidc"]; ok {
+		t.Fatalf("oidc should be absent: %v", ghOnly)
+	}
+
+	f := newOIDCFixture(t)
+	oidcOnly := get(t, newHarnessOIDC(t, oidcOAuthFor(f, "Keycloak")))
+	entry, ok := oidcOnly["oidc"].(map[string]any)
+	if !ok || entry["name"] != "Keycloak" {
+		t.Fatalf("oidc entry = %v", oidcOnly["oidc"])
+	}
+	if _, ok := oidcOnly["github"]; ok {
+		t.Fatalf("github should be absent: %v", oidcOnly)
+	}
+}
+
+// ---- agent sharing (design: user-sharing-design.md) ----
+
+// TestAgentShares covers: private agent invisible until shared; visible and
+// session-capable after sharing; revoked share takes effect immediately
+// (including mid-session), and only the owner may manage shares.
+func TestAgentShares(t *testing.T) {
+	h := newHarness(t) // owner: alice
+	_, bobToken := h.seedKey("bob", protocol.ScopeUser)
+	_, carolToken := h.seedKey("carol", protocol.ScopeUser)
+	bob := client.New(h.srv.URL, bobToken)
+	carol := client.New(h.srv.URL, carolToken)
+
+	ag, err := h.client.CreateAgent(h.ctx, client.CreateAgentRequest{
+		Name: "secret", Type: "mock", Visibility: protocol.VisibilityPrivate,
+		Conn: protocol.Conn{Mode: protocol.ConnModeWS, Native: map[string]any{"delayMs": 1}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Before sharing: invisible to bob and carol (single get + list).
+	if _, err := bob.GetAgent(h.ctx, ag.ID); err == nil {
+		t.Fatal("bob should not see the private agent yet")
+	}
+	page, err := bob.ListAgents(h.ctx, client.AgentQuery{Limit: 200})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range page.Items {
+		if a.ID == ag.ID {
+			t.Fatal("private agent leaked into bob's list")
+		}
+	}
+
+	// Only the owner may manage shares.
+	if _, err := bob.AddShare(h.ctx, ag.ID, "carol"); !client.IsCode(err, protocol.CodeForbidden) {
+		t.Fatalf("bob managing shares should be forbidden, got %v", err)
+	}
+	// Cannot share with the owner.
+	if _, err := h.client.AddShare(h.ctx, ag.ID, "alice"); !client.IsCode(err, protocol.CodeBadRequest) {
+		t.Fatalf("share-to-owner should be bad_request, got %v", err)
+	}
+	// Unknown user → 404.
+	if _, err := h.client.AddShare(h.ctx, ag.ID, "nobody"); !client.IsCode(err, protocol.CodeNotFound) {
+		t.Fatalf("share-to-unknown should be not_found, got %v", err)
+	}
+
+	// Share with bob; idempotent on repeat.
+	shares, err := h.client.AddShare(h.ctx, ag.ID, "bob")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(shares) != 1 || shares[0].UserName != "bob" {
+		t.Fatalf("shares = %+v", shares)
+	}
+	if _, err := h.client.AddShare(h.ctx, ag.ID, "bob"); err != nil {
+		t.Fatalf("re-adding share should be idempotent: %v", err)
+	}
+
+	// Both the single get and the list now show it to bob only.
+	if _, err := bob.GetAgent(h.ctx, ag.ID); err != nil {
+		t.Fatalf("bob should see the shared agent: %v", err)
+	}
+	page, err = bob.ListAgents(h.ctx, client.AgentQuery{Limit: 200})
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, a := range page.Items {
+		if a.ID == ag.ID {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("shared agent missing from bob's list")
+	}
+	if _, err := carol.GetAgent(h.ctx, ag.ID); err == nil {
+		t.Fatal("carol should still not see the agent")
+	}
+
+	// Sharing enables session creation (visibility, no runner needed).
+	sess, err := bob.CreateSession(h.ctx, ag.ID)
+	if err != nil {
+		t.Fatalf("shared user cannot create session: %v", err)
+	}
+
+	// Revoke the share: immediately invisible, and the open session's next
+	// turn is rejected (design §3.4).
+	if _, err := h.client.RemoveShare(h.ctx, ag.ID, "bob"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := bob.GetAgent(h.ctx, ag.ID); err == nil {
+		t.Fatal("bob should lose access right after revocation")
+	}
+	if _, err := bob.StreamSessionMessage(h.ctx, sess.ID, "still there?", nil); !client.IsCode(err, protocol.CodeForbidden) {
+		t.Fatalf("revoked session turn should be forbidden, got %v", err)
+	}
+	// Removing again → 404 (share no longer exists).
+	if _, err := h.client.RemoveShare(h.ctx, ag.ID, "bob"); !client.IsCode(err, protocol.CodeNotFound) {
+		t.Fatalf("double-remove should be not_found, got %v", err)
+	}
+}
+
+// ---- admin user management (design: user-sharing-design.md §2) ----
+
+// TestAdminUserManagement covers listing, disable/enable (immediate token
+// revocation) and force-delete with cascade.
+func TestAdminUserManagement(t *testing.T) {
+	h := newHarness(t)
+	admin := client.New(h.srv.URL, adminToken)
+
+	page, err := admin.AdminListUsers(h.ctx, 50, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, v := range page.Items {
+		if v.User.Name == "alice" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("alice missing from admin user list: %+v", page.Items)
+	}
+
+	bobUser, bobToken := h.seedKey("bob", protocol.ScopeUser)
+	bob := client.New(h.srv.URL, bobToken)
+	ag, err := bob.CreateAgent(h.ctx, client.CreateAgentRequest{
+		Name: "bob-agent", Type: "mock", Visibility: protocol.VisibilityPrivate,
+		Conn: protocol.Conn{Mode: protocol.ConnModeWS},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Disable: token dies immediately; re-enable restores it.
+	u, err := admin.AdminSetUserDisabled(h.ctx, bobUser.ID, true)
+	if err != nil || !u.IsDisabled {
+		t.Fatalf("disable: %+v, %v", u, err)
+	}
+	if _, err := bob.ListAgents(h.ctx, client.AgentQuery{Limit: 1}); err == nil {
+		t.Fatal("disabled user's token should be rejected")
+	}
+	if _, err := admin.AdminSetUserDisabled(h.ctx, bobUser.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := bob.ListAgents(h.ctx, client.AgentQuery{Limit: 1}); err != nil {
+		t.Fatalf("re-enabled user should work again: %v", err)
+	}
+
+	// Delete: refused while the user still owns agents, forced delete cascades.
+	if err := admin.AdminDeleteUser(h.ctx, bobUser.ID, false); !client.IsCode(err, protocol.CodeConflict) {
+		t.Fatalf("delete-with-agents should conflict, got %v", err)
+	}
+	if err := admin.AdminDeleteUser(h.ctx, bobUser.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.client.GetAgent(h.ctx, ag.ID); err == nil {
+		t.Fatal("cascade delete should have removed bob's agent")
+	}
+	// alice unaffected.
+	if _, err := h.client.ListAgents(h.ctx, client.AgentQuery{Limit: 1}); err != nil {
+		t.Fatalf("unrelated account broken by delete: %v", err)
+	}
+}
+
+// TestAdminKeys covers the admin credential overview: metadata across users,
+// user filter, revoke-any, and the structural guarantee that no token material
+// ever appears in the payload.
+func TestAdminKeys(t *testing.T) {
+	h := newHarness(t)
+	admin := client.New(h.srv.URL, adminToken)
+	_, bobToken := h.seedKey("bob", protocol.ScopeUser)
+	bob := client.New(h.srv.URL, bobToken)
+	if _, err := bob.CreateKey(h.ctx, "laptop"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Unfiltered: alice's and bob's keys all present with owner names.
+	page, err := admin.AdminListKeys(h.ctx, "", 100, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	owners := map[string]bool{}
+	for _, v := range page.Items {
+		owners[v.UserName] = true
+		if v.Key.TokenHash != "" {
+			t.Fatal("token hash leaked into client payload")
+		}
+	}
+	if !owners["alice"] || !owners["bob"] {
+		t.Fatalf("expected keys from both users, got owners %v", owners)
+	}
+
+	// Filter by user; unknown user → 404.
+	filtered, err := admin.AdminListKeys(h.ctx, "bob", 100, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range filtered.Items {
+		if v.UserName != "bob" {
+			t.Fatalf("filter leaked foreign key: %+v", v)
+		}
+	}
+	if len(filtered.Items) < 2 { // seedKey key + "laptop"
+		t.Fatalf("expected at least 2 keys for bob, got %d", len(filtered.Items))
+	}
+	if _, err := admin.AdminListKeys(h.ctx, "nobody", 10, ""); !client.IsCode(err, protocol.CodeNotFound) {
+		t.Fatalf("unknown user filter should 404, got %v", err)
+	}
+
+	// Raw-body guarantee: no token plaintext (agt_) or hash field in the JSON.
+	req, err := http.NewRequest(http.MethodGet, h.srv.URL+"/api/v1/admin/api-keys?limit=100", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+adminToken)
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := io.ReadAll(res.Body)
+	res.Body.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(body, []byte("agt_")) || bytes.Contains(body, []byte("tokenHash")) || bytes.Contains(body, []byte("token_hash")) {
+		t.Fatalf("credential list leaked token material: %s", body)
+	}
+
+	// Admin revoke: bob's "laptop" key disappears from bob's own list too.
+	var laptopID string
+	for _, v := range filtered.Items {
+		if v.Key.Name == "laptop" {
+			laptopID = v.Key.ID
+		}
+	}
+	if laptopID == "" {
+		t.Fatal("laptop key not found in admin list")
+	}
+	if err := admin.AdminDeleteKey(h.ctx, laptopID); err != nil {
+		t.Fatal(err)
+	}
+	keys, err := bob.ListKeys(h.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range keys {
+		if k.ID == laptopID {
+			t.Fatal("revoked key still listed for bob")
+		}
+	}
+	// Deleting again → 404; bob cannot use the admin endpoint.
+	if err := admin.AdminDeleteKey(h.ctx, laptopID); !client.IsCode(err, protocol.CodeNotFound) {
+		t.Fatalf("double delete should 404, got %v", err)
+	}
+	if _, err := bob.AdminListKeys(h.ctx, "", 10, ""); !client.IsCode(err, protocol.CodeForbidden) {
+		t.Fatalf("non-admin should be forbidden, got %v", err)
 	}
 }

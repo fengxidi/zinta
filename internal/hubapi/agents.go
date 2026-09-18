@@ -1,6 +1,7 @@
 package hubapi
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -33,9 +34,14 @@ func readJSON(w http.ResponseWriter, r *http.Request, v any) error {
 	return nil
 }
 
-// visible reports whether viewer may see the agent (design §7.1).
-func visible(a protocol.Agent, viewer string) bool {
-	return a.Visibility == protocol.VisibilityPublic || a.OwnerID == viewer
+// visible reports whether viewer may see the agent (design §7.1):
+// public OR owner OR explicitly shared (design: user-sharing-design.md §3.1).
+func (s *Server) visible(ctx context.Context, a protocol.Agent, viewer string) bool {
+	if a.Visibility == protocol.VisibilityPublic || a.OwnerID == viewer {
+		return true
+	}
+	ok, err := s.st.IsAgentSharedWith(ctx, a.ID, viewer)
+	return err == nil && ok
 }
 
 // userOf returns the authenticated user (set by authUser).
@@ -210,7 +216,7 @@ func (s *Server) handleGetAgent(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, r, err)
 		return
 	}
-	if !visible(agent, u.ID) {
+	if !s.visible(r.Context(), agent, u.ID) {
 		s.writeErr(w, r, protocol.ErrNotFound)
 		return
 	}

@@ -41,6 +41,10 @@ func (a *app) hubCmd() *cobra.Command {
 		turnQueue      int
 		ghClientID     string
 		ghClientSecret string
+		oidcIssuer     string
+		oidcClientID   string
+		oidcSecret     string
+		oidcName       string
 	)
 	cmd := &cobra.Command{
 		Use:   "hub",
@@ -90,6 +94,7 @@ func (a *app) hubCmd() *cobra.Command {
 				MCPHandler:       mcpHandler,
 				UIHandler:        hubui.Handler(),
 				GitHubOAuth:      githubOAuthConfig(ghClientID, ghClientSecret),
+				OIDCOAuth:        oidcOAuthConfig(oidcIssuer, oidcClientID, oidcSecret, oidcName),
 			})
 
 			srv := &http.Server{
@@ -136,6 +141,10 @@ func (a *app) hubCmd() *cobra.Command {
 	f.IntVar(&turnQueue, "turn-queue", 8, "per-agent execute queue depth")
 	f.StringVar(&ghClientID, "github-client-id", "", "GitHub OAuth App client ID (enables GitHub login when set)")
 	f.StringVar(&ghClientSecret, "github-client-secret", "", "GitHub OAuth App client secret")
+	f.StringVar(&oidcIssuer, "oidc-issuer", "", "OIDC issuer URL, e.g. https://sso.corp/realms/pony (enables OIDC login with client ID)")
+	f.StringVar(&oidcClientID, "oidc-client-id", "", "OIDC client ID")
+	f.StringVar(&oidcSecret, "oidc-client-secret", "", "OIDC client secret")
+	f.StringVar(&oidcName, "oidc-name", "", "OIDC login button label (default: SSO)")
 	cmd.AddCommand(a.hubAdminCmd())
 	return cmd
 }
@@ -147,6 +156,19 @@ func githubOAuthConfig(clientID, clientSecret string) *hubapi.GitHubOAuth {
 		return nil
 	}
 	return &hubapi.GitHubOAuth{ClientID: clientID, ClientSecret: clientSecret}
+}
+
+// oidcOAuthConfig returns nil unless both issuer and client ID are set.
+func oidcOAuthConfig(issuer, clientID, clientSecret, name string) *hubapi.OIDCOAuth {
+	if issuer == "" || clientID == "" {
+		return nil
+	}
+	return &hubapi.OIDCOAuth{
+		Issuer:       issuer,
+		ClientID:     clientID,
+		ClientSecret: clientSecret,
+		DisplayName:  name,
+	}
 }
 
 // loadOrCreateAdminToken reads the bootstrap admin token, minting one on

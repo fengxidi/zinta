@@ -289,6 +289,38 @@ func (c *Client) streamMessages(ctx context.Context, path string, body map[strin
 	return end, nil
 }
 
+// ---- agent shares (design: user-sharing-design.md) ----
+
+const sharesSuffix = "/shares"
+
+func (c *Client) ListShares(ctx context.Context, agentID string) ([]protocol.AgentShare, error) {
+	var out struct {
+		Shares []protocol.AgentShare `json:"shares"`
+	}
+	err := c.do(ctx, http.MethodGet, "/api/v1/agents/"+url.PathEscape(agentID)+sharesSuffix, nil, &out)
+	return out.Shares, err
+}
+
+// AddShare shares an agent with another user (by name); returns the updated list.
+func (c *Client) AddShare(ctx context.Context, agentID, username string) ([]protocol.AgentShare, error) {
+	var out struct {
+		Shares []protocol.AgentShare `json:"shares"`
+	}
+	err := c.do(ctx, http.MethodPut,
+		"/api/v1/agents/"+url.PathEscape(agentID)+sharesSuffix+"/"+url.PathEscape(username), nil, &out)
+	return out.Shares, err
+}
+
+// RemoveShare revokes a share; returns the updated list.
+func (c *Client) RemoveShare(ctx context.Context, agentID, username string) ([]protocol.AgentShare, error) {
+	var out struct {
+		Shares []protocol.AgentShare `json:"shares"`
+	}
+	err := c.do(ctx, http.MethodDelete,
+		"/api/v1/agents/"+url.PathEscape(agentID)+sharesSuffix+"/"+url.PathEscape(username), nil, &out)
+	return out.Shares, err
+}
+
 // ---- sessions ----
 
 func (c *Client) CreateSession(ctx context.Context, agentID string) (protocol.Session, error) {
@@ -416,6 +448,70 @@ func (c *Client) AdminMetrics(ctx context.Context) (HubMetrics, error) {
 	var out HubMetrics
 	err := c.do(ctx, http.MethodGet, "/api/v1/admin/metrics", nil, &out)
 	return out, err
+}
+
+// ---- admin user management ----
+
+// AdminListUsers lists all accounts (admin view).
+func (c *Client) AdminListUsers(ctx context.Context, limit int, cursor string) (protocol.Page[protocol.AdminUserView], error) {
+	v := url.Values{}
+	if limit > 0 {
+		v.Set("limit", fmt.Sprint(limit))
+	}
+	if cursor != "" {
+		v.Set("cursor", cursor)
+	}
+	path := "/api/v1/admin/users"
+	if len(v) > 0 {
+		path += "?" + v.Encode()
+	}
+	var out protocol.Page[protocol.AdminUserView]
+	err := c.do(ctx, http.MethodGet, path, nil, &out)
+	return out, err
+}
+
+// AdminSetUserDisabled toggles an account's login eligibility.
+func (c *Client) AdminSetUserDisabled(ctx context.Context, id string, disabled bool) (protocol.User, error) {
+	var out protocol.User
+	err := c.do(ctx, http.MethodPatch, "/api/v1/admin/users/"+url.PathEscape(id),
+		map[string]bool{"disabled": disabled}, &out)
+	return out, err
+}
+
+// AdminDeleteUser removes an account; force cascades to its agents/sessions.
+func (c *Client) AdminDeleteUser(ctx context.Context, id string, force bool) error {
+	path := "/api/v1/admin/users/" + url.PathEscape(id)
+	if force {
+		path += "?force=1"
+	}
+	return c.do(ctx, http.MethodDelete, path, nil, nil)
+}
+
+// AdminListKeys lists credential metadata across all users (optionally filtered
+// by user name); plaintext tokens are never part of the payload.
+func (c *Client) AdminListKeys(ctx context.Context, user string, limit int, cursor string) (protocol.Page[protocol.AdminKeyView], error) {
+	v := url.Values{}
+	if user != "" {
+		v.Set("user", user)
+	}
+	if limit > 0 {
+		v.Set("limit", fmt.Sprint(limit))
+	}
+	if cursor != "" {
+		v.Set("cursor", cursor)
+	}
+	path := "/api/v1/admin/api-keys"
+	if len(v) > 0 {
+		path += "?" + v.Encode()
+	}
+	var out protocol.Page[protocol.AdminKeyView]
+	err := c.do(ctx, http.MethodGet, path, nil, &out)
+	return out, err
+}
+
+// AdminDeleteKey revokes a key regardless of owner.
+func (c *Client) AdminDeleteKey(ctx context.Context, id string) error {
+	return c.do(ctx, http.MethodDelete, "/api/v1/admin/api-keys/"+url.PathEscape(id), nil, nil)
 }
 
 func (c *Client) AdminAudit(ctx context.Context, limit int, cursor string) (protocol.Page[protocol.AuditEntry], error) {

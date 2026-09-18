@@ -22,7 +22,7 @@ type Server struct {
 	ui   http.Handler
 	log  *slog.Logger
 
-	github *githubAuth // nil = GitHub login disabled
+	oauth *oauthHub // nil = no external login providers enabled
 
 	adminToken       string
 	maxAgentsPerUser int
@@ -52,6 +52,8 @@ type Options struct {
 	UIHandler http.Handler
 	// GitHubOAuth enables GitHub login when ClientID is set (optional).
 	GitHubOAuth *GitHubOAuth
+	// OIDCOAuth enables generic OIDC login (Keycloak et al.) when set (optional).
+	OIDCOAuth *OIDCOAuth
 }
 
 // New builds the hub API server.
@@ -81,7 +83,18 @@ func New(st store.Store, hub *hubws.Hub, chat *chatrunner.Service, opts Options)
 		startedAt:        protocol.Now(),
 	}
 	if opts.GitHubOAuth != nil && opts.GitHubOAuth.ClientID != "" {
-		s.github = newGitHubAuth(*opts.GitHubOAuth)
+		s.oauth = newOAuthHub()
+		s.oauth.providers["github"] = newGitHubProvider(*opts.GitHubOAuth)
+	}
+	if opts.OIDCOAuth != nil && opts.OIDCOAuth.Issuer != "" && opts.OIDCOAuth.ClientID != "" {
+		if s.oauth == nil {
+			s.oauth = newOAuthHub()
+		}
+		s.oauth.providers["oidc"] = newOIDCProvider(*opts.OIDCOAuth)
+		s.oauth.oidcName = opts.OIDCOAuth.DisplayName
+		if s.oauth.oidcName == "" {
+			s.oauth.oidcName = "SSO"
+		}
 	}
 	return s
 }
@@ -101,6 +114,9 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("DELETE /api/v1/agents/{id}", s.authUser(s.handleDeleteAgent))
 	mux.Handle("POST /api/v1/agents/{id}/check", s.authUser(s.handleCheckAgent))
 	mux.Handle("POST /api/v1/agents/{id}/messages", s.authUser(s.handleAgentMessages))
+	mux.Handle("GET /api/v1/agents/{id}/shares", s.authUser(s.handleListShares))
+	mux.Handle("PUT /api/v1/agents/{id}/shares/{username}", s.authUser(s.handleAddShare))
+	mux.Handle("DELETE /api/v1/agents/{id}/shares/{username}", s.authUser(s.handleRemoveShare))
 
 	// Sessions.
 	mux.Handle("POST /api/v1/sessions", s.authUser(s.handleCreateSession))
@@ -130,16 +146,29 @@ func (s *Server) Handler() http.Handler {
 		mux.Handle("/ui/", s.ui)
 	}
 
-	// GitHub login (mounted only when configured; unmounted => 404).
-	if s.github != nil {
-		mux.HandleFunc("GET /api/v1/auth/github/login", s.handleGitHubLogin)
-		mux.HandleFunc("GET /api/v1/auth/github/callback", s.handleGitHubCallback)
-		mux.HandleFunc("POST /api/v1/auth/exchange", s.handleGitHubExchange)
+	// External login (OAuth/OIDC): each provider's endpoints are mounted only
+	// when configured (unmounted => 404); /providers is always available.
+	mux.HandleFunc("GET /api/v1/auth/providers", s.handleAuthProviders)
+	if s.oauth != nil {
+		if p, ok := s.oauth.providers["github"]; ok {
+			mux.HandleFunc("GET /api/v1/auth/github/login", s.handleOAuthLogin(p))
+			mux.HandleFunc("GET /api/v1/auth/github/callback", s.handleOAuthCallback(p))
+		}
+		if p, ok := s.oauth.providers["oidc"]; ok {
+			mux.HandleFunc("GET /api/v1/auth/oidc/login", s.handleOAuthLogin(p))
+			mux.HandleFunc("GET /api/v1/auth/oidc/callback", s.handleOAuthCallback(p))
+		}
+		mux.HandleFunc("POST /api/v1/auth/exchange", s.handleExchange)
 	}
 
 	// Admin (admin token).
 	mux.Handle("POST /api/v1/admin/users", s.authAdmin(s.handleAdminCreateUser))
+	mux.Handle("GET /api/v1/admin/users", s.authAdmin(s.handleAdminListUsers))
+	mux.Handle("PATCH /api/v1/admin/users/{id}", s.authAdmin(s.handleAdminUpdateUser))
+	mux.Handle("DELETE /api/v1/admin/users/{id}", s.authAdmin(s.handleAdminDeleteUser))
 	mux.Handle("POST /api/v1/admin/runner-keys", s.authAdmin(s.handleAdminCreateRunnerKey))
+	mux.Handle("GET /api/v1/admin/api-keys", s.authAdmin(s.handleAdminListKeys))
+	mux.Handle("DELETE /api/v1/admin/api-keys/{id}", s.authAdmin(s.handleAdminDeleteKey))
 	mux.Handle("GET /api/v1/admin/runners", s.authAdmin(s.handleAdminRunners))
 	mux.Handle("GET /api/v1/admin/metrics", s.authAdmin(s.handleAdminMetrics))
 	mux.Handle("GET /api/v1/admin/audit", s.authAdmin(s.handleAdminAudit))

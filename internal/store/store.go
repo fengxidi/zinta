@@ -21,6 +21,14 @@ type Store interface {
 	UserByID(ctx context.Context, id string) (protocol.User, error)
 	// UserByGitHubID finds an OAuth-linked account (design: github-auth-design.md).
 	UserByGitHubID(ctx context.Context, githubID int64) (protocol.User, error)
+	// UserByOIDC finds an OIDC-linked account (design: oidc-auth-design.md).
+	UserByOIDC(ctx context.Context, issuer, subject string) (protocol.User, error)
+	// ListUsers returns all accounts, newest first (admin view).
+	ListUsers(ctx context.Context, limit int, cursor string) (protocol.Page[protocol.User], error)
+	// SetUserDisabled toggles login eligibility (design: user-sharing-design.md §2.2).
+	SetUserDisabled(ctx context.Context, id string, disabled bool) error
+	DeleteUser(ctx context.Context, id string) error
+	CountAPIKeysByUser(ctx context.Context, userID string) (int, error)
 
 	// API keys
 	CreateAPIKey(ctx context.Context, k protocol.APIKey) error
@@ -28,6 +36,12 @@ type Store interface {
 	DeleteAPIKey(ctx context.Context, id, userID string) error
 	ListAPIKeys(ctx context.Context, userID string) ([]protocol.APIKey, error)
 	TouchAPIKey(ctx context.Context, id string, at time.Time) error
+	// ListAllAPIKeys is the admin credential overview: metadata only, with the
+	// owning user name attached (design: user-sharing-design.md §2.4).
+	// A non-empty userID filters by owner.
+	ListAllAPIKeys(ctx context.Context, userID string, limit int, cursor string) (protocol.Page[protocol.AdminKeyView], error)
+	// DeleteAnyAPIKey revokes a key regardless of owner (admin only).
+	DeleteAnyAPIKey(ctx context.Context, id string) error
 
 	// Agents
 	CreateAgent(ctx context.Context, a protocol.Agent) error
@@ -39,6 +53,12 @@ type Store interface {
 	UpdateAgent(ctx context.Context, a protocol.Agent) error
 	UpdateAgentStatus(ctx context.Context, id, status, runnerID string, at time.Time) error
 	DeleteAgent(ctx context.Context, id string) error
+
+	// Agent shares (design: user-sharing-design.md §3)
+	AddAgentShare(ctx context.Context, agentID, userID string, at time.Time) error
+	RemoveAgentShare(ctx context.Context, agentID, userID string) error
+	ListAgentShares(ctx context.Context, agentID string) ([]protocol.AgentShare, error)
+	IsAgentSharedWith(ctx context.Context, agentID, userID string) (bool, error)
 
 	// Sessions
 	CreateSession(ctx context.Context, s protocol.Session) error
