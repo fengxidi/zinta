@@ -1,8 +1,10 @@
 <script setup>
 import { inject, onMounted, ref } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { api } from '../api.js'
 import { copyText, fmtTime } from '../utils.js'
 
+const { t } = useI18n()
 const toast = inject('toast')
 const isAdmin = inject('isAdmin')
 
@@ -13,7 +15,7 @@ const newName = ref('')
 const creating = ref(false)
 const createdToken = ref('')
 
-// admin:全量用户凭证总览(仅元数据,token 永不返回;design: user-sharing-design.md §2.4)
+// admin:全量用户凭证总览
 const adminKeys = ref([])
 const adminErr = ref('')
 const adminUser = ref('')
@@ -35,7 +37,7 @@ async function load() {
 async function createKey() {
   const name = newName.value.trim()
   if (!name) {
-    toast('请输入 key 名称(用途备注)', 'err')
+    toast(t('keys.inputRequired'), 'err')
     return
   }
   creating.value = true
@@ -43,7 +45,7 @@ async function createKey() {
     const res = await api('/api/v1/api-keys', { method: 'POST', body: { name } })
     createdToken.value = res.token
     newName.value = ''
-    toast('API key 创建成功', 'ok')
+    toast(t('keys.created'), 'ok')
     load()
   } catch (e) {
     toast(e.message, 'err')
@@ -53,10 +55,10 @@ async function createKey() {
 }
 
 async function removeKey(k) {
-  if (!window.confirm(`删除 key "${k.name}"(${k.id})?使用该 key 的客户端将立即失效。`)) return
+  if (!window.confirm(t('keys.confirmDelete', { name: k.name, id: k.id }))) return
   try {
     await api('/api/v1/api-keys/' + k.id, { method: 'DELETE' })
-    toast('已删除 ' + k.id, 'ok')
+    toast(t('keys.deleted', { id: k.id }), 'ok')
     load()
   } catch (e) {
     toast(e.message, 'err')
@@ -65,7 +67,7 @@ async function removeKey(k) {
 
 async function copy(text) {
   const ok = await copyText(text)
-  toast(ok ? '已复制到剪贴板' : '复制失败,请手动选择复制', ok ? 'ok' : 'err')
+  toast(ok ? t('common.copied') : t('common.copyFailed'), ok ? 'ok' : 'err')
 }
 
 async function loadAdminKeys() {
@@ -86,10 +88,10 @@ async function loadAdminKeys() {
 }
 
 async function removeAnyKey(v) {
-  if (!window.confirm(`吊销 ${v.userName} 的 key "${v.key.name}"(${v.key.id})?使用该 key 的客户端立即失效。`)) return
+  if (!window.confirm(t('keys.confirmRevoke', { user: v.userName, name: v.key.name, id: v.key.id }))) return
   try {
     await api('/api/v1/admin/api-keys/' + v.key.id, { method: 'DELETE' })
-    toast('已吊销 ' + v.key.id, 'ok')
+    toast(t('keys.revoked', { id: v.key.id }), 'ok')
     loadAdminKeys()
   } catch (e) {
     toast(e.message, 'err')
@@ -104,21 +106,21 @@ onMounted(() => {
 
 <template>
   <div class="card">
-    <div class="card-hd">我的 API Keys</div>
+    <div class="card-hd">{{ t('keys.myTitle') }}</div>
     <div class="card-bd">
       <div class="row">
-        <input v-model="newName" type="text" placeholder="key 名称,如 laptop / ci" @keyup.enter="createKey" />
+        <input v-model="newName" type="text" :placeholder="t('keys.namePlaceholder')" @keyup.enter="createKey" />
         <button class="btn primary" :disabled="creating" @click="createKey">
-          {{ creating ? '创建中…' : '创建 key' }}
+          {{ creating ? t('keys.creating') : t('keys.createBtn') }}
         </button>
       </div>
 
       <div v-if="createdToken" class="tokenbox">
-        <strong>新 token 已生成</strong>
+        <strong>{{ t('keys.generatedTitle') }}</strong>
         <div class="tok">{{ createdToken }}</div>
         <div class="row">
-          <button class="btn sm" @click="copy(createdToken)">复制 token</button>
-          <span class="hint">仅显示这一次;用于 agentctl login、MCP 或浏览器登录。</span>
+          <button class="btn sm" @click="copy(createdToken)">{{ t('keys.copyToken') }}</button>
+          <span class="hint">{{ t('keys.generatedHint') }}</span>
         </div>
       </div>
     </div>
@@ -128,11 +130,11 @@ onMounted(() => {
     <table class="tbl" v-if="keys.length">
       <thead>
         <tr>
-          <th>ID</th>
-          <th>名称</th>
-          <th>Scope</th>
-          <th>创建时间</th>
-          <th>最近使用</th>
+          <th>{{ t('keys.th.id') }}</th>
+          <th>{{ t('keys.th.name') }}</th>
+          <th>{{ t('keys.th.scope') }}</th>
+          <th>{{ t('keys.th.createdAt') }}</th>
+          <th>{{ t('keys.th.lastUsed') }}</th>
           <th style="width: 80px"></th>
         </tr>
       </thead>
@@ -142,26 +144,26 @@ onMounted(() => {
           <td>{{ k.name }}</td>
           <td><span class="badge">{{ k.scope }}</span></td>
           <td class="muted">{{ fmtTime(k.createdAt) }}</td>
-          <td class="muted">{{ k.lastUsedAt ? fmtTime(k.lastUsedAt) : '从未使用' }}</td>
+          <td class="muted">{{ k.lastUsedAt ? fmtTime(k.lastUsedAt) : t('keys.neverUsed') }}</td>
           <td>
-            <button class="btn sm danger" @click="removeKey(k)">删除</button>
+            <button class="btn sm danger" @click="removeKey(k)">{{ t('common.delete') }}</button>
           </td>
         </tr>
       </tbody>
     </table>
-    <div v-else-if="!loading && !err" class="empty">还没有 API key,创建一个用于 CLI/MCP 访问</div>
+    <div v-else-if="!loading && !err" class="empty">{{ t('keys.noKey') }}</div>
   </div>
 
-  <!-- admin:全部用户凭证(元数据;token 仅创建时展示一次,此处无法也不应获取) -->
+  <!-- admin:全部用户凭证 -->
   <div class="card" v-if="isAdmin">
-    <div class="card-hd">全部用户凭证(admin)</div>
+    <div class="card-hd">{{ t('keys.adminTitle') }}</div>
     <div class="card-bd">
       <div class="row">
-        <input v-model="adminUser" type="text" placeholder="按用户名过滤(留空 = 全部)" @keyup.enter="loadAdminKeys" />
+        <input v-model="adminUser" type="text" :placeholder="t('keys.adminPlaceholder')" @keyup.enter="loadAdminKeys" />
         <button class="btn" :disabled="adminBusy" @click="loadAdminKeys">
-          {{ adminBusy ? '加载中…' : '查询' }}
+          {{ adminBusy ? t('keys.adminQuerying') : t('keys.adminQueryBtn') }}
         </button>
-        <span class="hint">列表仅含 key 元数据(所属用户/名称/scope/时间);token 明文仅在创建时显示一次。</span>
+        <span class="hint">{{ t('keys.adminHint') }}</span>
       </div>
     </div>
 
@@ -170,12 +172,12 @@ onMounted(() => {
     <table class="tbl" v-if="adminKeys.length">
       <thead>
         <tr>
-          <th>用户</th>
-          <th>ID</th>
-          <th>名称</th>
-          <th>Scope</th>
-          <th>创建时间</th>
-          <th>最近使用</th>
+          <th>{{ t('keys.th.user') }}</th>
+          <th>{{ t('keys.th.id') }}</th>
+          <th>{{ t('keys.th.name') }}</th>
+          <th>{{ t('keys.th.scope') }}</th>
+          <th>{{ t('keys.th.createdAt') }}</th>
+          <th>{{ t('keys.th.lastUsed') }}</th>
           <th style="width: 80px"></th>
         </tr>
       </thead>
@@ -186,13 +188,13 @@ onMounted(() => {
           <td>{{ v.key.name }}</td>
           <td><span class="badge">{{ v.key.scope }}</span></td>
           <td class="muted">{{ fmtTime(v.key.createdAt) }}</td>
-          <td class="muted">{{ v.key.lastUsedAt ? fmtTime(v.key.lastUsedAt) : '从未使用' }}</td>
+          <td class="muted">{{ v.key.lastUsedAt ? fmtTime(v.key.lastUsedAt) : t('keys.neverUsed') }}</td>
           <td>
-            <button class="btn sm danger" @click="removeAnyKey(v)">吊销</button>
+            <button class="btn sm danger" @click="removeAnyKey(v)">{{ t('common.remove') }}</button>
           </td>
         </tr>
       </tbody>
     </table>
-    <div v-else-if="!adminBusy && !adminErr" class="empty">没有匹配的凭证</div>
+    <div v-else-if="!adminBusy && !adminErr" class="empty">{{ t('keys.noAdminKey') }}</div>
   </div>
 </template>

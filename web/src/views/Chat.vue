@@ -1,9 +1,11 @@
 <script setup>
 import { ref, computed, nextTick, onMounted, watch, inject } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { api, streamMessage } from '../api.js'
 import { marked } from 'marked'
 import hljs from 'highlight.js'
 
+const { t } = useI18n()
 const toast = inject('toast')
 
 /* ---------- marked 配置 ---------- */
@@ -41,7 +43,7 @@ async function loadAgent() {
   try {
     agent.value = await api(`/api/v1/agents/${agentId.value}`)
   } catch (e) {
-    toast('加载 Agent 信息失败: ' + e.message, 'err')
+    toast(t('chat.loadFailed') + ': ' + e.message, 'err')
   }
 }
 
@@ -67,7 +69,7 @@ async function newSession() {
 function switchSession(s) {
   activeSessionId.value = s.id
   messages.value = [
-    { role: 'assistant', content: `_(历史会话 ${s.turns} 轮 — 消息内容不保留，继续对话即可)_`, status: 'done' },
+    { role: 'assistant', content: t('chat.history', { n: s.turns }), status: 'done' },
   ]
 }
 
@@ -79,7 +81,7 @@ async function closeSession(s) {
     if (activeSessionId.value === s.id) {
       await newSession()
     }
-    toast(`已关闭会话`, 'ok')
+    toast(t('chat.sessionClosed'), 'ok')
   } catch (e) {
     toast(e.message, 'err')
   }
@@ -90,12 +92,10 @@ async function send() {
   const text = prompt.value.trim()
   if (!text || sending.value) return
 
-  // 添加用户消息
   messages.value.push({ role: 'user', content: text, status: 'done' })
   prompt.value = ''
   sending.value = true
 
-  // 添加空的 assistant 消息占位
   const assistantMsg = { role: 'assistant', content: '', status: 'streaming' }
   messages.value.push(assistantMsg)
   await scrollToBottom()
@@ -105,9 +105,7 @@ async function send() {
       ? `/api/v1/sessions/${activeSessionId.value}/messages`
       : `/api/v1/agents/${agentId.value}/messages`
     const body = { prompt: text }
-    if (activeSessionId.value) {
-      // sessionId already in path
-    } else {
+    if (!activeSessionId.value) {
       body.sessionId = activeSessionId.value || undefined
     }
 
@@ -118,19 +116,17 @@ async function send() {
           scrollToBottom()
           break
         case 'tool_call':
-          assistantMsg.content += `\n\n> **调用工具**: \`${ev.toolName || 'tool'}\`\n\n`
+          assistantMsg.content += `\n\n> **${t('chat.toolCall')}**: \`${ev.toolName || 'tool'}\`\n\n`
           break
         case 'result':
-          // result 是完整回复;如果之前有 text 增量,以 result 为准
           if (ev.text) assistantMsg.content = ev.text
           break
         case 'status':
           if (ev.text === 'queued') {
-            assistantMsg.content = '_(排队中…)_\n\n'
+            assistantMsg.content = t('chat.queued') + '\n\n'
           }
           break
       }
-      // 记录 sessionId(首次回复时返回)
       if (ev.sessionId && !activeSessionId.value) {
         activeSessionId.value = ev.sessionId
       }
@@ -138,17 +134,16 @@ async function send() {
 
     assistantMsg.status = endFrame.status === 'done' ? 'done' : 'error'
     if (endFrame.status !== 'done' && endFrame.error) {
-      assistantMsg.content += `\n\n> **错误**: ${endFrame.error}`
+      assistantMsg.content += `\n\n> **${t('chat.sendFailed')}**: ${endFrame.error}`
     }
     if (endFrame.sessionId && !activeSessionId.value) {
       activeSessionId.value = endFrame.sessionId
     }
 
-    // 刷新会话列表(新会话会出现在列表中)
     await loadSessions()
   } catch (e) {
     assistantMsg.status = 'error'
-    assistantMsg.content = `> **发送失败**: ${e.message}`
+    assistantMsg.content = `> **${t('chat.sendFailed')}**: ${e.message}`
   } finally {
     sending.value = false
     await scrollToBottom()
@@ -178,13 +173,13 @@ function renderMarkdown(text) {
 }
 
 /* ---------- 时间格式化 ---------- */
-function fmtTime(t) {
-  if (!t) return ''
-  const d = new Date(t)
+function fmtTimeLocal(tStr) {
+  if (!tStr) return ''
+  const d = new Date(tStr)
   const now = new Date()
   const isToday = d.toDateString() === now.toDateString()
-  if (isToday) return d.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })
-  return d.toLocaleDateString('zh-CN', { month: 'short', day: 'numeric' }) + ' ' + d.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })
+  if (isToday) return d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })
+  return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) + ' ' + d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })
 }
 
 /* ---------- 返回 Agents 页 ---------- */
@@ -196,7 +191,7 @@ function goBack() {
 onMounted(async () => {
   agentId.value = parseAgentId()
   if (!agentId.value) {
-    toast('缺少 Agent 参数', 'err')
+    toast(t('chat.missingAgent'), 'err')
     goBack()
     return
   }
@@ -204,7 +199,6 @@ onMounted(async () => {
   await loadSessions()
 })
 
-// 监听 hash 变化(从其他页面跳回来时)
 watch(() => location.hash, () => {
   const newId = parseAgentId()
   if (newId && newId !== agentId.value) {
@@ -222,10 +216,10 @@ watch(() => location.hash, () => {
     <!-- 左侧:会话列表 -->
     <aside class="chat-sidebar">
       <div class="chat-sidebar-hd">
-        <button class="btn sm" @click="goBack">← 返回</button>
+        <button class="btn sm" @click="goBack">{{ t('chat.back') }}</button>
         <span v-if="agent" class="chat-agent-name" :title="agent.name">{{ agent.name }}</span>
       </div>
-      <button class="btn primary chat-new-btn" @click="newSession">+ 新对话</button>
+      <button class="btn primary chat-new-btn" @click="newSession">{{ t('chat.newChat') }}</button>
       <div class="chat-session-list">
         <div
           v-for="s in sessions"
@@ -235,15 +229,15 @@ watch(() => location.hash, () => {
           @click="switchSession(s)"
         >
           <div class="chat-session-title">
-            {{ s.title || '对话 #' + s.id.slice(-6) }}
+            {{ s.title || t('chat.chatTitle', { id: s.id.slice(-6) }) }}
           </div>
           <div class="chat-session-meta">
-            <span>{{ s.turns }} 轮</span>
-            <span>{{ fmtTime(s.updatedAt || s.createdAt) }}</span>
-            <button class="btn-icon" title="关闭" @click.stop="closeSession(s)">×</button>
+            <span>{{ t('chat.turns', { n: s.turns }) }}</span>
+            <span>{{ fmtTimeLocal(s.updatedAt || s.createdAt) }}</span>
+            <button class="btn-icon" :title="t('common.close')" @click.stop="closeSession(s)">×</button>
           </div>
         </div>
-        <div v-if="!sessions.length" class="empty">暂无会话</div>
+        <div v-if="!sessions.length" class="empty">{{ t('chat.noSession') }}</div>
       </div>
     </aside>
 
@@ -255,15 +249,15 @@ watch(() => location.hash, () => {
         <strong>{{ agent.name }}</strong>
         <span class="muted">{{ agent.type }}</span>
         <span v-if="agent.status !== 'online'" class="muted" style="margin-left: 8px">
-          ({{ agent.status === 'offline' ? '离线 — 消息将在 runner 上线后送达' : agent.status }})
+          ({{ agent.status === 'offline' ? t('chat.offlineHint') : agent.status }})
         </span>
       </div>
 
       <!-- 消息区 -->
       <div class="chat-area" ref="chatAreaRef">
         <div v-if="!messages.length" class="chat-empty">
-          <p>向 <strong>{{ agent ? agent.name : 'Agent' }}</strong> 发送消息开始对话</p>
-          <p class="muted">支持多轮对话，按 Enter 发送，Shift+Enter 换行</p>
+          <p>{{ t('chat.empty1', { name: agent ? agent.name : 'Agent' }) }}</p>
+          <p class="muted">{{ t('chat.empty2') }}</p>
         </div>
         <div
           v-for="(msg, i) in messages"
@@ -284,13 +278,13 @@ watch(() => location.hash, () => {
         <textarea
           v-model="prompt"
           class="chat-input"
-          placeholder="输入消息… (Enter 发送, Shift+Enter 换行)"
+          :placeholder="t('chat.inputPlaceholder')"
           rows="2"
           :disabled="sending"
           @keydown="onKeydown"
         ></textarea>
         <button class="btn primary chat-send-btn" :disabled="sending || !prompt.trim()" @click="send">
-          {{ sending ? '发送中…' : '发送' }}
+          {{ sending ? t('chat.sending') : t('chat.send') }}
         </button>
       </div>
     </div>

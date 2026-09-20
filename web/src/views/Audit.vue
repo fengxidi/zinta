@@ -1,8 +1,10 @@
 <script setup>
 import { computed, inject, onMounted, ref } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { api } from '../api.js'
 import { fmtTime, truncate } from '../utils.js'
 
+const { t } = useI18n()
 const toast = inject('toast')
 
 const entries = ref([])
@@ -70,13 +72,13 @@ onMounted(() => load(''))
 <template>
   <div class="card">
     <div class="card-hd">
-      <span>审计流水</span>
+      <span>{{ t('audit.title') }}</span>
       <span class="grow"></span>
       <select v-model="fAction">
-        <option value="">全部动作</option>
+        <option value="">{{ t('audit.allActions') }}</option>
         <option v-for="a in actions" :key="a" :value="a">{{ a }}</option>
       </select>
-      <button class="btn sm" :disabled="loading" @click="refresh">刷新</button>
+      <button class="btn sm" :disabled="loading" @click="refresh">{{ t('common.refresh') }}</button>
     </div>
 
     <p v-if="err" class="card-bd" style="color: var(--err)">{{ err }}</p>
@@ -84,12 +86,12 @@ onMounted(() => load(''))
     <table class="tbl" v-if="filtered.length">
       <thead>
         <tr>
-          <th style="width: 170px">时间</th>
-          <th>用户</th>
-          <th>动作</th>
-          <th>目标</th>
-          <th>IP</th>
-          <th>Meta</th>
+          <th style="width: 170px">{{ t('audit.th.time') }}</th>
+          <th>{{ t('audit.th.user') }}</th>
+          <th>{{ t('audit.th.action') }}</th>
+          <th>{{ t('audit.th.target') }}</th>
+          <th>{{ t('audit.th.ip') }}</th>
+          <th>{{ t('audit.th.meta') }}</th>
         </tr>
       </thead>
       <tbody>
@@ -103,12 +105,12 @@ onMounted(() => load(''))
         </tr>
       </tbody>
     </table>
-    <div v-else-if="!loading && !err" class="empty">暂无审计记录</div>
+    <div v-else-if="!loading && !err" class="empty">{{ t('audit.noRecord') }}</div>
 
     <div class="pager">
-      <span class="muted">每页 {{ LIMIT }} 条 · 最新在前</span>
-      <button class="btn sm" :disabled="cursorStack.length <= 1" @click="prevPage">上一页</button>
-      <button class="btn sm" :disabled="!nextCursor" @click="nextPage">下一页</button>
+      <span class="muted">{{ t('audit.pagerInfo', { limit: LIMIT }) }}</span>
+      <button class="btn sm" :disabled="cursorStack.length <= 1" @click="prevPage">{{ t('common.prevPage') }}</button>
+      <button class="btn sm" :disabled="!nextCursor" @click="nextPage">{{ t('common.nextPage') }}</button>
     </div>
   </div>
 </template>

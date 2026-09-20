@@ -1,6 +1,8 @@
 // REST API 封装:token 注入、错误归一化、401 统一跳登录。
 // 管理面板与 hub 同源部署(/ui),无跨域问题。
 
+import { t } from './i18n.js'
+
 const TOKEN_KEY = 'agent_registry_token'
 
 export class ApiError extends Error {
@@ -46,12 +48,12 @@ export async function api(path, { method = 'GET', body } = {}) {
       body: body !== undefined ? JSON.stringify(body) : undefined,
     })
   } catch (e) {
-    throw new ApiError('network_error', '无法连接 Hub:' + e.message, 0)
+    throw new ApiError('network_error', t('api.networkError', { msg: e.message }), 0)
   }
 
   if (res.status === 401) {
     if (onUnauthorized) onUnauthorized()
-    throw new ApiError('unauthorized', '凭证无效或已失效,请重新登录', 401)
+    throw new ApiError('unauthorized', t('api.unauthorized'), 401)
   }
   if (res.status === 204) return null
 
@@ -78,10 +80,10 @@ export async function verifyToken(token) {
     headers: { Authorization: 'Bearer ' + token },
   })
   if (res.status === 401 || res.status === 403) {
-    throw new ApiError('unauthorized', 'token 无效', res.status)
+    throw new ApiError('unauthorized', t('api.tokenInvalid'), res.status)
   }
   if (!res.ok) {
-    throw new ApiError('http_' + res.status, 'Hub 响应异常: ' + res.statusText, res.status)
+    throw new ApiError('http_' + res.status, t('api.hubError', { msg: res.statusText }), res.status)
   }
 }
 
@@ -113,12 +115,12 @@ export async function streamMessage(path, body, onEvent) {
   try {
     res = await fetch(path, { method: 'POST', headers, body: JSON.stringify(body) })
   } catch (e) {
-    throw new ApiError('network_error', '无法连接 Hub: ' + e.message, 0)
+    throw new ApiError('network_error', t('api.networkError', { msg: e.message }), 0)
   }
 
   if (res.status === 401) {
     if (onUnauthorized) onUnauthorized()
-    throw new ApiError('unauthorized', '凭证无效或已失效,请重新登录', 401)
+    throw new ApiError('unauthorized', t('api.unauthorized'), 401)
   }
   if (!res.ok) {
     const text = await res.text()
@@ -165,7 +167,7 @@ export async function streamMessage(path, body, onEvent) {
   }
 
   if (!endFrame) {
-    throw new ApiError('stream_error', '流式响应未正常结束', 0)
+    throw new ApiError('stream_error', t('api.streamError'), 0)
   }
   return endFrame
 }

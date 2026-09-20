@@ -1,5 +1,6 @@
 <script setup>
 import { computed, onMounted, onUnmounted, provide, ref } from 'vue'
+import { useI18n } from 'vue-i18n'
 import {
   api,
   clearToken,
@@ -8,6 +9,7 @@ import {
   setToken,
   setUnauthorizedHandler,
 } from './api.js'
+import { availableLocales, getLocale, setLocale } from './i18n.js'
 import Login from './views/Login.vue'
 import Overview from './views/Overview.vue'
 import Agents from './views/Agents.vue'
@@ -17,6 +19,8 @@ import Users from './views/Users.vue'
 import Keys from './views/Keys.vue'
 import Chat from './views/Chat.vue'
 
+const { t } = useI18n()
+
 const authed = ref(!!getToken())
 const isAdmin = ref(false)
 const adminChecked = ref(false)
@@ -25,13 +29,13 @@ const userName = ref(localStorage.getItem('agent_registry_user') || '')
 
 /* ---------- hash 路由(VIEWS 必须先于 view 初始化声明,避免 TDZ) ---------- */
 const VIEWS = {
-  overview: { title: '概览', component: Overview, admin: false },
-  agents: { title: 'Agents', component: Agents, admin: false },
-  runners: { title: 'Runners', component: Runners, admin: true },
-  audit: { title: '审计', component: Audit, admin: true },
-  users: { title: '用户', component: Users, admin: true },
-  keys: { title: '凭证', component: Keys, admin: false },
-  chat: { title: '对话', component: Chat, admin: false, hidden: true },
+  overview: { i18nKey: 'nav.overview', component: Overview, admin: false },
+  agents: { i18nKey: 'nav.agents', component: Agents, admin: false },
+  runners: { i18nKey: 'nav.runners', component: Runners, admin: true },
+  audit: { i18nKey: 'nav.audit', component: Audit, admin: true },
+  users: { i18nKey: 'nav.users', component: Users, admin: true },
+  keys: { i18nKey: 'nav.keys', component: Keys, admin: false },
+  chat: { i18nKey: 'nav.chat', component: Chat, admin: false, hidden: true },
 }
 
 function currentView() {
@@ -61,6 +65,14 @@ const currentComponent = computed(() => {
   if (v.admin && !isAdmin.value && adminChecked.value) return Overview
   return v.component
 })
+
+/* ---------- i18n 语言切换 ---------- */
+const currentLang = ref(getLocale())
+
+function switchLang(code) {
+  setLocale(code)
+  currentLang.value = code
+}
 
 /* ---------- toast ---------- */
 const toasts = ref([])
@@ -125,7 +137,7 @@ async function handleOAuthCallback() {
 setUnauthorizedHandler(() => {
   if (authed.value) {
     authed.value = false
-    toast('登录已失效,请重新登录', 'err')
+    toast(t('nav.expired'), 'err')
   }
 })
 
@@ -158,7 +170,7 @@ onMounted(async () => {
   </div>
   <div v-else class="shell">
     <aside class="sidebar">
-      <div class="brand">Agent Registry<small>管理面板</small></div>
+      <div class="brand">{{ t('nav.title') }}<small>{{ t('nav.subtitle') }}</small></div>
       <nav class="nav">
         <a
           v-for="item in navItems"
@@ -166,18 +178,21 @@ onMounted(async () => {
           :href="'#/' + item.key"
           :class="{ active: view === item.key }"
         >
-          {{ item.title }}
+          {{ t(item.i18nKey) }}
           <span v-if="item.admin" class="admin-tag">admin</span>
         </a>
       </nav>
-      <button class="btn" @click="logout">退出登录</button>
+      <button class="btn" @click="logout">{{ t('nav.logout') }}</button>
     </aside>
 
     <div class="main">
       <header class="topbar">
-        <strong>{{ current.title }}</strong>
+        <strong>{{ t(current.i18nKey) }}</strong>
         <span v-if="isAdmin" class="badge admin">admin token</span>
         <span class="grow"></span>
+        <select class="lang-select" :value="currentLang" @change="switchLang($event.target.value)">
+          <option v-for="l in availableLocales" :key="l.code" :value="l.code">{{ l.label }}</option>
+        </select>
         <span class="who">{{ userName ? userName + ' · ' + hubHost : hubHost }}</span>
       </header>
       <main class="content">

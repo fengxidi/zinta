@@ -1,11 +1,13 @@
 // 展示格式化与通用小组件辅助。
 
+import { getLocale } from './i18n.js'
+
 /** ISO 时间 → 本地字符串。 */
 export function fmtTime(iso) {
   if (!iso) return '-'
   const d = new Date(iso)
   if (Number.isNaN(d.getTime())) return '-'
-  return d.toLocaleString('zh-CN', { hour12: false })
+  return d.toLocaleString(getLocale(), { hour12: false })
 }
 
 /** 从某时刻到现在的时长,如 "3h12m"。 */

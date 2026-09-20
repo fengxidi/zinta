@@ -1,8 +1,10 @@
 <script setup>
 import { inject, onMounted, ref } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { api } from '../api.js'
 import { fmtBytes, fmtSince, fmtTime } from '../utils.js'
 
+const { t } = useI18n()
 const toast = inject('toast')
 const runners = ref([])
 const loading = ref(false)
@@ -28,9 +30,9 @@ onMounted(load)
 <template>
   <div class="card">
     <div class="card-hd">
-      <span>Runner 连接</span>
+      <span>{{ t('runners.title') }}</span>
       <span class="grow"></span>
-      <button class="btn sm" :disabled="loading" @click="load">刷新</button>
+      <button class="btn sm" :disabled="loading" @click="load">{{ t('common.refresh') }}</button>
     </div>
 
     <p v-if="err" class="card-bd" style="color: var(--err)">{{ err }}</p>
@@ -38,14 +40,14 @@ onMounted(load)
     <table class="tbl" v-if="runners.length">
       <thead>
         <tr>
-          <th>Runner</th>
-          <th>主机</th>
-          <th>连接时长</th>
-          <th>Turns</th>
-          <th>失败</th>
-          <th>收发流量</th>
-          <th>重连</th>
-          <th>认领 Agents</th>
+          <th>{{ t('runners.th.runner') }}</th>
+          <th>{{ t('runners.th.host') }}</th>
+          <th>{{ t('runners.th.connected') }}</th>
+          <th>{{ t('runners.th.turns') }}</th>
+          <th>{{ t('runners.th.failed') }}</th>
+          <th>{{ t('runners.th.traffic') }}</th>
+          <th>{{ t('runners.th.reconnects') }}</th>
+          <th>{{ t('runners.th.claimed') }}</th>
         </tr>
       </thead>
       <tbody>
@@ -69,6 +71,6 @@ onMounted(load)
         </tr>
       </tbody>
     </table>
-    <div v-else-if="!loading && !err" class="empty">当前没有在线的 runner</div>
+    <div v-else-if="!loading && !err" class="empty">{{ t('runners.noRunner') }}</div>
   </div>
 </template>

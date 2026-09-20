@@ -1,7 +1,9 @@
 <script setup>
 import { inject, onMounted, onUnmounted, ref } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { api } from '../api.js'
 
+const { t } = useI18n()
 const isAdmin = inject('isAdmin')
 
 const metrics = ref(null)
@@ -47,25 +49,25 @@ onUnmounted(() => clearInterval(timer))
 
 <template>
   <div class="row" style="justify-content: flex-end; margin-bottom: 12px">
-    <span class="muted" style="font-size: 12px">每 10 秒自动刷新</span>
-    <button class="btn sm" @click="load">刷新</button>
+    <span class="muted" style="font-size: 12px">{{ t('overview.autoRefresh') }}</span>
+    <button class="btn sm" @click="load">{{ t('common.refresh') }}</button>
   </div>
   <p v-if="err" style="color: var(--err)">{{ err }}</p>
 
   <div v-if="metrics" class="stat-grid">
-    <div class="stat"><div class="v">{{ metrics.runnersOnline }}</div><div class="k">在线 Runners</div></div>
-    <div class="stat"><div class="v ok">{{ metrics.agentsOnline }}</div><div class="k">在线 Agents</div></div>
-    <div class="stat"><div class="v">{{ metrics.turnsTotal }}</div><div class="k">Turn 总数</div></div>
+    <div class="stat"><div class="v">{{ metrics.runnersOnline }}</div><div class="k">{{ t('overview.onlineRunners') }}</div></div>
+    <div class="stat"><div class="v ok">{{ metrics.agentsOnline }}</div><div class="k">{{ t('overview.onlineAgents') }}</div></div>
+    <div class="stat"><div class="v">{{ metrics.turnsTotal }}</div><div class="k">{{ t('overview.turnsTotal') }}</div></div>
     <div class="stat">
       <div class="v" :class="{ err: metrics.turnsFailed > 0 }">{{ metrics.turnsFailed }}</div>
-      <div class="k">失败 Turns</div>
+      <div class="k">{{ t('overview.turnsFailed') }}</div>
     </div>
-    <div class="stat"><div class="v">{{ metrics.turnsActive }}</div><div class="k">进行中</div></div>
-    <div class="stat"><div class="v muted">{{ fmtUptime(metrics.uptimeSeconds) }}</div><div class="k">Hub 运行时长</div></div>
+    <div class="stat"><div class="v">{{ metrics.turnsActive }}</div><div class="k">{{ t('overview.active') }}</div></div>
+    <div class="stat"><div class="v muted">{{ fmtUptime(metrics.uptimeSeconds) }}</div><div class="k">{{ t('overview.uptime') }}</div></div>
   </div>
 
   <div v-if="stats" class="stat-grid">
-    <div class="stat"><div class="v">{{ stats.total }}</div><div class="k">可见 Agents</div></div>
+    <div class="stat"><div class="v">{{ stats.total }}</div><div class="k">{{ t('overview.visibleAgents') }}</div></div>
     <div class="stat"><div class="v ok">{{ stats.online }}</div><div class="k">online</div></div>
     <div class="stat"><div class="v muted">{{ stats.offline }}</div><div class="k">offline</div></div>
     <div v-if="stats.disabled" class="stat">
@@ -74,6 +76,6 @@ onUnmounted(() => clearInterval(timer))
   </div>
 
   <p v-if="!isAdmin" class="muted" style="font-size: 12.5px">
-    当前为普通用户 token:仅统计你的可见范围;Hub 级指标(runners/turns)需 admin token 登录。
+    {{ t('overview.userHint') }}
   </p>
 </template>
