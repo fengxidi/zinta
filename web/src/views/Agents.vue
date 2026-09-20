@@ -139,47 +139,94 @@ function goChat(agentId) {
   location.hash = '#/chat?agent=' + agentId
 }
 
-// ---- 编辑模型 ----
+// ---- 编辑 native config ----
 
-const editModelTarget = ref(null)
-const editModelValue = ref('')
-const editModelBusy = ref(false)
+const editCfgTarget = ref(null)
+const editCfgEntries = ref([])
+const editCfgBusy = ref(false)
 
 const MODEL_PRESETS = ['opus', 'sonnet', 'haiku', 'gpt-4o', 'gpt-4o-mini', 'claude-3-5-sonnet-20241022']
 
-function openEditModel(a) {
-  editModelTarget.value = a
-  editModelValue.value = a.conn?.native?.model || ''
+function openEditCfg(a) {
+  editCfgTarget.value = a
+  const native = a.conn?.native || {}
+  editCfgEntries.value = Object.entries(native).map(([key, val]) => ({
+    key,
+    value: Array.isArray(val) ? JSON.stringify(val) : String(val ?? ''),
+  }))
 }
 
-async function saveModel() {
-  if (!editModelTarget.value) return
-  editModelBusy.value = true
-  try {
-    const native = { ...(editModelTarget.value.conn?.native || {}) }
-    if (editModelValue.value.trim()) {
-      native.model = editModelValue.value.trim()
-    } else {
-      delete native.model
+function addCfgEntry() {
+  editCfgEntries.value.push({ key: '', value: '' })
+}
+
+function removeCfgEntry(idx) {
+  editCfgEntries.value.splice(idx, 1)
+}
+
+function buildNative() {
+  const native = {}
+  for (const e of editCfgEntries.value) {
+    const k = e.key.trim()
+    if (!k) continue
+    // 尝试解析为 JSON（数组等复合类型），否则保留原始字符串
+    let v = e.value
+    try {
+      const parsed = JSON.parse(v)
+      if (Array.isArray(parsed) || typeof parsed === 'object') {
+        v = parsed
+      }
+    } catch {
+      // keep as string
     }
-    const updated = await api(`/api/v1/agents/${editModelTarget.value.id}`, {
+    native[k] = v
+  }
+  return native
+}
+
+async function saveCfg() {
+  if (!editCfgTarget.value) return
+  editCfgBusy.value = true
+  try {
+    const native = buildNative()
+    const updated = await api(`/api/v1/agents/${editCfgTarget.value.id}`, {
       method: 'PATCH',
       body: { conn: { native } },
     })
-    // 更新本地列表
     const idx = agents.value.findIndex((x) => x.id === updated.id)
     if (idx >= 0) agents.value[idx] = updated
-    editModelTarget.value = null
-    toast(t('agents.modelSaved'), 'ok')
+    editCfgTarget.value = null
+    toast(t('agents.cfgSaved'), 'ok')
   } catch (e) {
     toast(e.message, 'err')
   } finally {
-    editModelBusy.value = false
+    editCfgBusy.value = false
   }
 }
 
-function modelLabel(a) {
-  return a.conn?.native?.model || '-'
+function applyModelPreset(model) {
+  const entry = editCfgEntries.value.find((e) => e.key === 'model')
+  if (entry) {
+    entry.value = model
+  } else {
+    editCfgEntries.value.push({ key: 'model', value: model })
+  }
+}
+
+function cfgSummary(a) {
+  const native = a.conn?.native
+  if (!native) return '-'
+  const keys = Object.keys(native)
+  if (!keys.length) return '-'
+  const parts = []
+  if (native.model) parts.push(`model=${native.model}`)
+  for (const k of keys) {
+    if (k === 'model') continue
+    const v = native[k]
+    const s = Array.isArray(v) ? `[${v.length}]` : String(v ?? '')
+    parts.push(`${k}=${s.length > 12 ? s.slice(0, 12) + '…' : s}`)
+  }
+  return parts.join(' ')
 }
 
 function isOwner(a) {
@@ -214,7 +261,7 @@ onMounted(() => load(''))
         <tr>
           <th>{{ t('agents.th.agent') }}</th>
           <th>{{ t('agents.th.type') }}</th>
-          <th>{{ t('agents.th.model') }}</th>
+          <th>{{ t('agents.th.config') }}</th>
           <th>{{ t('agents.th.status') }}</th>
           <th>{{ t('agents.th.visibility') }}</th>
           <th>{{ t('agents.th.lastCheck') }}</th>
@@ -228,21 +275,7 @@ onMounted(() => load(''))
             <span class="mono">{{ a.owner }}/{{ a.name }}</span>
           </td>
           <td><span class="badge">{{ a.type }}</span></td>
-          <td>
-            <span class="mono" style="font-size: 12px">{{ modelLabel(a) }}</span>
-            <button
-              v-if="isOwner(a)"
-              class="btn-icon-action"
-              style="margin-left: 4px; width: 22px; height: 22px"
-              :title="t('agents.editModel')"
-              @click="openEditModel(a)"
-            >
-              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/>
-                <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/>
-              </svg>
-            </button>
-          </td>
+          <td class="mono" style="font-size: 12px; max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap" :title="cfgSummary(a)">{{ cfgSummary(a) }}</td>
           <td>
             <span class="dot" :class="statusClass(a.status)"></span>{{ a.status }}
           </td>
@@ -256,6 +289,19 @@ onMounted(() => load(''))
           </td>
           <td class="muted">{{ truncate(a.description, 40) || '-' }}</td>
           <td>
+            <button
+              v-if="isOwner(a)"
+              class="btn sm"
+              style="margin-right: 4px"
+              :title="t('agents.editCfg')"
+              @click="openEditCfg(a)"
+            >
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align: -1px; margin-right: 3px">
+                <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/>
+                <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/>
+              </svg>
+              {{ t('agents.editCfg') }}
+            </button>
             <button
               class="btn-icon-action"
               :disabled="a.status !== 'online'"
@@ -317,35 +363,61 @@ onMounted(() => load(''))
     </div>
   </div>
 
-  <!-- 编辑模型弹窗 -->
-  <div v-if="editModelTarget" class="modal-mask" @click.self="editModelTarget = null">
-    <div class="modal" style="width: 400px">
-      <div class="modal-hd">{{ t('agents.editModelTitle', { name: editModelTarget.name }) }}</div>
+  <!-- 编辑配置弹窗 -->
+  <div v-if="editCfgTarget" class="modal-mask" @click.self="editCfgTarget = null">
+    <div class="modal" style="width: 520px">
+      <div class="modal-hd">{{ t('agents.editCfgTitle', { name: editCfgTarget.name }) }}</div>
       <p class="muted" style="font-size: 12.5px; margin: 4px 0 10px">
-        {{ t('agents.editModelHint') }}
+        {{ t('agents.editCfgHint') }}
       </p>
-      <div class="row" style="margin-bottom: 8px">
-        <input
-          v-model="editModelValue"
-          type="text"
-          :placeholder="t('agents.editModelPlaceholder')"
-          style="flex: 1"
-          @keyup.enter="saveModel"
-        />
+
+      <!-- 模型快捷选择 -->
+      <div style="margin-bottom: 10px">
+        <span class="muted" style="font-size: 12px">{{ t('agents.cfgPresets') }}</span>
+        <div style="display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px">
+          <button
+            v-for="m in MODEL_PRESETS"
+            :key="m"
+            class="btn sm"
+            :class="{ primary: editCfgEntries.some(e => e.key === 'model' && e.value === m) }"
+            @click="applyModelPreset(m)"
+          >{{ m }}</button>
+        </div>
       </div>
-      <div style="display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 12px">
-        <button
-          v-for="m in MODEL_PRESETS"
-          :key="m"
-          class="btn sm"
-          :class="{ primary: editModelValue === m }"
-          @click="editModelValue = m"
-        >{{ m }}</button>
-      </div>
-      <div class="row" style="justify-content: flex-end">
-        <button class="btn" @click="editModelTarget = null">{{ t('common.cancel') }}</button>
-        <button class="btn primary" :disabled="editModelBusy" @click="saveModel">
-          {{ editModelBusy ? t('common.loading') : t('common.confirm') }}
+
+      <!-- KV 编辑表格 -->
+      <table class="tbl" style="font-size: 13px">
+        <thead>
+          <tr>
+            <th style="width: 110px">{{ t('agents.cfgKey') }}</th>
+            <th>{{ t('agents.cfgValue') }}</th>
+            <th style="width: 40px"></th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-for="(e, i) in editCfgEntries" :key="i">
+            <td>
+              <input v-model="e.key" type="text" class="mono" style="font-size: 12.5px; padding: 4px 6px" placeholder="key" />
+            </td>
+            <td>
+              <input v-model="e.value" type="text" class="mono" style="font-size: 12.5px; padding: 4px 6px" placeholder="value" />
+            </td>
+            <td style="text-align: center">
+              <button class="btn-icon-action danger" style="width: 24px; height: 24px" @click="removeCfgEntry(i)" :title="t('common.remove')">
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>
+                </svg>
+              </button>
+            </td>
+          </tr>
+        </tbody>
+      </table>
+      <button class="btn sm" style="margin-top: 6px" @click="addCfgEntry">+ {{ t('agents.cfgAddRow') }}</button>
+
+      <div class="row" style="justify-content: flex-end; margin-top: 14px">
+        <button class="btn" @click="editCfgTarget = null">{{ t('common.cancel') }}</button>
+        <button class="btn primary" :disabled="editCfgBusy" @click="saveCfg">
+          {{ editCfgBusy ? t('common.loading') : t('common.confirm') }}
         </button>
       </div>
     </div>

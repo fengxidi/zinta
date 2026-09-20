@@ -79,6 +79,7 @@
       "agent": "Agent",
       "type": "类型",
       "model": "模型",
+      "config": "配置",
       "status": "状态",
       "visibility": "可见性",
       "lastCheck": "最近检查",
@@ -105,7 +106,15 @@
     "editModelTitle": "编辑模型 — {name}",
     "editModelHint": "模型名称将传给底层驱动(如 claude --model xxx)。留空则清除模型配置,使用驱动默认值。",
     "editModelPlaceholder": "模型名称,如 opus、sonnet、gpt-4o",
-    "modelSaved": "模型已更新"
+    "modelSaved": "模型已更新",
+    "editCfg": "编辑配置",
+    "editCfgTitle": "编辑配置 — {name}",
+    "editCfgHint": "编辑 agent 的 native config (conn.native)。值为 JSON 数组或对象时请使用 JSON 格式。留空 key 的行将被忽略。",
+    "cfgPresets": "模型快捷选择:",
+    "cfgKey": "Key",
+    "cfgValue": "Value",
+    "cfgAddRow": "添加行",
+    "cfgSaved": "配置已更新"
   },
   "runners": {
     "title": "Runner 连接",

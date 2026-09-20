@@ -852,3 +852,10 @@ label.fld {
   opacity: 0.35;
   cursor: not-allowed;
 }
+.btn-icon-action.danger {
+  color: var(--err);
+}
+.btn-icon-action.danger:hover {
+  background: rgba(220, 38, 38, 0.08);
+  color: var(--err);
+}
