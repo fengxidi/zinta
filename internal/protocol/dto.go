@@ -28,9 +28,10 @@ type APIKey struct {
 
 // Conn describes how the registry reaches the agent (design §3.1).
 type Conn struct {
-	Mode     string         `json:"mode"`               // ws-connector | http-direct
-	Native   map[string]any `json:"native,omitempty"`   // host-native config; owner-only
-	Endpoint string         `json:"endpoint,omitempty"` // required for http-direct
+	Mode          string         `json:"mode"`                    // ws-connector | http-direct
+	Native        map[string]any `json:"native,omitempty"`        // host-native config; owner-only
+	Endpoint      string         `json:"endpoint,omitempty"`      // required for http-direct
+	RunnerBinding string         `json:"runnerBinding,omitempty"` // bound runner-id; empty = any runner
 }
 
 // LastCheck is the most recent health-check outcome.

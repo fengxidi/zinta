@@ -673,6 +673,18 @@ func (m *MemStore) CreateTurn(_ context.Context, t protocol.Turn) error {
 	return nil
 }
 
+func (m *MemStore) MaxTurnSeq(_ context.Context, sessionID string) (int, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var max int
+	for _, t := range m.turns {
+		if t.SessionID == sessionID && t.Seq > max {
+			max = t.Seq
+		}
+	}
+	return max, nil
+}
+
 func (m *MemStore) MarkTurnStarted(_ context.Context, id string, at time.Time) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()

@@ -204,9 +204,14 @@ var migrations = []migration{{
 			CONSTRAINT fk_shares_user  FOREIGN KEY (user_id)  REFERENCES users(id)  ON DELETE CASCADE
 		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
 	},
+}, {
+	// v5: runner binding — binds an agent to a specific runner instance.
+	version: 5,
+	statements: []string{
+		`ALTER TABLE agents ADD COLUMN conn_runner_binding VARCHAR(32) NOT NULL DEFAULT ''`,
+	},
 }}
 
-// isDup reports whether err is a MySQL duplicate-key error (1062).
 func isDup(err error) bool {
 	var me *mysql.MySQLError
 	return errors.As(err, &me) && me.Number == 1062
@@ -533,7 +538,7 @@ func (m *MySQL) TouchAPIKey(ctx context.Context, id string, at time.Time) error 
 // ---- Agents ----
 
 const agentCols = `id, name, owner_id, type, description, visibility, conn_mode, conn_native,
-	endpoint, status, runner_id, last_check, created_at, updated_at`
+	endpoint, conn_runner_binding, status, runner_id, last_check, created_at, updated_at`
 
 func (m *MySQL) CreateAgent(ctx context.Context, a protocol.Agent) error {
 	native, err := marshalJSON(a.Conn.Native)
@@ -546,9 +551,9 @@ func (m *MySQL) CreateAgent(ctx context.Context, a protocol.Agent) error {
 	}
 	_, err = m.db.ExecContext(ctx,
 		`INSERT INTO agents(`+agentCols+`)
-		 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)`,
+		 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)`,
 		a.ID, a.Name, a.OwnerID, a.Type, a.Description, a.Visibility, a.Conn.Mode, native,
-		a.Conn.Endpoint, a.Status, lastCheck, a.CreatedAt, a.UpdatedAt)
+		a.Conn.Endpoint, a.Conn.RunnerBinding, a.Status, lastCheck, a.CreatedAt, a.UpdatedAt)
 	if isDup(err) {
 		return fmt.Errorf("%w: agent %q exists", protocol.ErrConflict, a.Name)
 	}
@@ -569,7 +574,8 @@ func (m *MySQL) scanAgent(row *sql.Row) (protocol.Agent, error) {
 	var native, lastCheck []byte
 	var runnerID sql.NullString
 	err := row.Scan(&a.ID, &a.Name, &a.OwnerID, &a.Type, &a.Description, &a.Visibility,
-		&a.Conn.Mode, &native, &a.Conn.Endpoint, &a.Status, &runnerID, &lastCheck, &a.CreatedAt, &a.UpdatedAt)
+		&a.Conn.Mode, &native, &a.Conn.Endpoint, &a.Conn.RunnerBinding,
+		&a.Status, &runnerID, &lastCheck, &a.CreatedAt, &a.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return protocol.Agent{}, fmt.Errorf("%w: agent", protocol.ErrNotFound)
 	}
@@ -646,7 +652,7 @@ func (m *MySQL) scanAgentRows(rows *sql.Rows) (protocol.Agent, error) {
 	var native, lastCheck []byte
 	var runnerID sql.NullString
 	err := rows.Scan(&a.ID, &a.Name, &a.OwnerID, &a.Type, &a.Description, &a.Visibility,
-		&a.Conn.Mode, &native, &a.Conn.Endpoint, &a.Status, &runnerID, &lastCheck, &a.CreatedAt, &a.UpdatedAt)
+		&a.Conn.Mode, &native, &a.Conn.Endpoint, &a.Conn.RunnerBinding, &a.Status, &runnerID, &lastCheck, &a.CreatedAt, &a.UpdatedAt)
 	if err != nil {
 		return protocol.Agent{}, err
 	}
@@ -697,9 +703,9 @@ func (m *MySQL) UpdateAgent(ctx context.Context, a protocol.Agent) error {
 	}
 	res, err := m.db.ExecContext(ctx,
 		`UPDATE agents SET name=?, type=?, description=?, visibility=?, conn_mode=?, conn_native=?,
-		 endpoint=?, status=?, runner_id=?, last_check=?, updated_at=? WHERE id=?`,
+		 endpoint=?, conn_runner_binding=?, status=?, runner_id=?, last_check=?, updated_at=? WHERE id=?`,
 		a.Name, a.Type, a.Description, a.Visibility, a.Conn.Mode, native,
-		a.Conn.Endpoint, a.Status, nullable(a.RunnerID), lastCheck, a.UpdatedAt, a.ID)
+		a.Conn.Endpoint, a.Conn.RunnerBinding, a.Status, nullable(a.RunnerID), lastCheck, a.UpdatedAt, a.ID)
 	if isDup(err) {
 		return fmt.Errorf("%w: agent %q exists", protocol.ErrConflict, a.Name)
 	}
@@ -929,6 +935,16 @@ func (m *MySQL) CreateTurn(ctx context.Context, t protocol.Turn) error {
 		 VALUES(?, ?, ?, ?, ?, NULL, 0, 0, ?, NULL, NULL)`,
 		t.ID, t.SessionID, t.Seq, t.PromptDigest, t.Status, t.CreatedAt)
 	return err
+}
+
+func (m *MySQL) MaxTurnSeq(ctx context.Context, sessionID string) (int, error) {
+	var n sql.NullInt64
+	err := m.db.QueryRowContext(ctx,
+		`SELECT MAX(seq) FROM turns WHERE session_id = ?`, sessionID).Scan(&n)
+	if err != nil {
+		return 0, err
+	}
+	return int(n.Int64), nil
 }
 
 func (m *MySQL) MarkTurnStarted(ctx context.Context, id string, at time.Time) error {

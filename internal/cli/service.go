@@ -294,6 +294,7 @@ func (a *app) hubAdminCmd() *cobra.Command {
 func (a *app) runnerCmd() *cobra.Command {
 	var (
 		hubURL      string
+		dataDir     string
 		keyFile     string
 		name        string
 		sock        string
@@ -304,15 +305,25 @@ func (a *app) runnerCmd() *cobra.Command {
 		Short: "Run the agent-host runner (connect agents to a hub)",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			// Resolve data directory: --data-dir > ~/.agent-runner.
+			// key-file and sock default to paths inside it.
+			stateDir := dataDir
+			if stateDir == "" {
+				home, err := os.UserHomeDir()
+				if err != nil {
+					return err
+				}
+				stateDir = filepath.Join(home, ".agent-runner")
+			}
+			if keyFile == "" {
+				keyFile = filepath.Join(stateDir, "key")
+			}
+			if sock == "" {
+				sock = filepath.Join(stateDir, "control.sock")
+			}
+
 			key := os.Getenv("AGENTCTL_RUNNER_KEY")
 			if key == "" {
-				if keyFile == "" {
-					home, err := os.UserHomeDir()
-					if err != nil {
-						return err
-					}
-					keyFile = filepath.Join(home, ".agent-runner", "key")
-				}
 				raw, err := os.ReadFile(keyFile)
 				if err != nil {
 					return fmt.Errorf("cannot read runner key (set --key-file or AGENTCTL_RUNNER_KEY): %w", err)
@@ -330,6 +341,7 @@ func (a *app) runnerCmd() *cobra.Command {
 				HubURL:      normalizeHubURL(hubURL),
 				Key:         key,
 				Name:        name,
+				StateDir:    stateDir,
 				SockPath:    sock,
 				ClaimFilter: claimFilter,
 				Logger:      slog.Default(),
@@ -342,9 +354,10 @@ func (a *app) runnerCmd() *cobra.Command {
 	}
 	f := cmd.Flags()
 	f.StringVar(&hubURL, "hub", "", "hub URL")
-	f.StringVar(&keyFile, "key-file", "", "runner key file (default ~/.agent-runner/key)")
+	f.StringVar(&dataDir, "data-dir", "", "state directory for key, socket and runner ID (default ~/.agent-runner)")
+	f.StringVar(&keyFile, "key-file", "", "runner key file (default <data-dir>/key)")
 	f.StringVar(&name, "name", "", "runner display name (default: hostname)")
-	f.StringVar(&sock, "sock", "", "local control socket (default ~/.agent-runner/control.sock)")
+	f.StringVar(&sock, "sock", "", "local control socket (default <data-dir>/control.sock)")
 	f.StringVar(&claimFilter, "claim-filter", "", "regex filter over agent names to claim")
 	return cmd
 }

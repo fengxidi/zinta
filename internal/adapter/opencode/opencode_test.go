@@ -1,0 +1,156 @@
+package opencode
+
+import (
+	"testing"
+
+	"agentregistry/internal/adapter"
+	"agentregistry/internal/protocol"
+)
+
+func TestParseLine(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name  string
+		line  string
+		kinds []protocol.EventKind
+		check func(t *testing.T, evs []protocol.Event)
+	}{
+		{
+			name:  "text event",
+			line:  `{"type":"text","timestamp":1767036064268,"sessionID":"ses_abc123","part":{"id":"prt_1","type":"text","text":"Hello world"}}`,
+			kinds: []protocol.EventKind{protocol.EventText},
+			check: func(t *testing.T, evs []protocol.Event) {
+				if evs[0].Text != "Hello world" {
+					t.Fatalf("text = %q", evs[0].Text)
+				}
+				if evs[0].SessionID != "ses_abc123" {
+					t.Fatalf("sessionId = %q", evs[0].SessionID)
+				}
+			},
+		},
+		{
+			name:  "tool_use event",
+			line:  `{"type":"tool_use","timestamp":1767036061199,"sessionID":"ses_abc123","part":{"id":"prt_2","callID":"r9bQ","tool":"bash","state":{"status":"completed"}}}`,
+			kinds: []protocol.EventKind{protocol.EventToolCall},
+			check: func(t *testing.T, evs []protocol.Event) {
+				if evs[0].ToolName != "bash" {
+					t.Fatalf("toolName = %q", evs[0].ToolName)
+				}
+			},
+		},
+		{
+			name:  "step_finish with reason stop (terminal)",
+			line:  `{"type":"step_finish","timestamp":1767036064273,"sessionID":"ses_abc123","part":{"id":"prt_3","type":"step-finish","reason":"stop","cost":0.001}}`,
+			kinds: []protocol.EventKind{protocol.EventResult},
+			check: func(t *testing.T, evs []protocol.Event) {
+				if evs[0].SessionID != "ses_abc123" {
+					t.Fatalf("sessionId = %q", evs[0].SessionID)
+				}
+			},
+		},
+		{
+			name:  "step_finish with reason tool-calls (ignored)",
+			line:  `{"type":"step_finish","timestamp":1767036061205,"sessionID":"ses_abc123","part":{"id":"prt_4","type":"step-finish","reason":"tool-calls"}}`,
+			kinds: nil,
+		},
+		{
+			name:  "step_start (ignored)",
+			line:  `{"type":"step_start","timestamp":1767036059338,"sessionID":"ses_abc123","part":{"id":"prt_5","type":"step-start"}}`,
+			kinds: nil,
+		},
+		{
+			name:  "error event with message",
+			line:  `{"type":"error","timestamp":1767036065000,"sessionID":"ses_abc123","error":{"name":"APIError","data":{"message":"Rate limit exceeded"}}}`,
+			kinds: []protocol.EventKind{protocol.EventError},
+			check: func(t *testing.T, evs []protocol.Event) {
+				if evs[0].Text != "Rate limit exceeded" {
+					t.Fatalf("error text = %q", evs[0].Text)
+				}
+				if evs[0].SessionID != "ses_abc123" {
+					t.Fatalf("sessionId = %q", evs[0].SessionID)
+				}
+			},
+		},
+		{
+			name:  "error event without message falls back to name",
+			line:  `{"type":"error","timestamp":1767036065000,"sessionID":"ses_abc123","error":{"name":"UnknownError"}}`,
+			kinds: []protocol.EventKind{protocol.EventError},
+			check: func(t *testing.T, evs []protocol.Event) {
+				if evs[0].Text != "UnknownError" {
+					t.Fatalf("error text = %q", evs[0].Text)
+				}
+			},
+		},
+		{
+			name:  "error event completely empty",
+			line:  `{"type":"error","timestamp":1767036065000,"sessionID":"ses_abc123"}`,
+			kinds: []protocol.EventKind{protocol.EventError},
+			check: func(t *testing.T, evs []protocol.Event) {
+				if evs[0].Text != "opencode reported an error" {
+					t.Fatalf("error text = %q", evs[0].Text)
+				}
+			},
+		},
+		{
+			name:  "tool_use without tool name (ignored)",
+			line:  `{"type":"tool_use","timestamp":1767036061199,"sessionID":"ses_abc123","part":{"id":"prt_6","callID":"x"}}`,
+			kinds: nil,
+		},
+		{
+			name:  "text event with empty text (ignored)",
+			line:  `{"type":"text","timestamp":1767036064268,"sessionID":"ses_abc123","part":{"id":"prt_7","type":"text","text":""}}`,
+			kinds: nil,
+		},
+		{
+			name:  "garbage input",
+			line:  `not json at all`,
+			kinds: nil,
+		},
+		{
+			name:  "unknown type (ignored)",
+			line:  `{"type":"something_else","timestamp":0,"sessionID":"ses_x"}`,
+			kinds: nil,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			evs := parseLine([]byte(tc.line))
+			if len(evs) != len(tc.kinds) {
+				t.Fatalf("got %d events, want %d: %+v", len(evs), len(tc.kinds), evs)
+			}
+			for i, kind := range tc.kinds {
+				if evs[i].Type != kind {
+					t.Fatalf("event %d type = %s, want %s", i, evs[i].Type, kind)
+				}
+			}
+			if tc.check != nil {
+				tc.check(t, evs)
+			}
+		})
+	}
+}
+
+func TestValidateRejectsShellMeta(t *testing.T) {
+	t.Parallel()
+	d := &driver{}
+	if err := d.Validate(mapConfig(map[string]any{"binary": "opencode; rm -rf /"})); err == nil {
+		t.Fatal("expected shell metacharacters to be rejected")
+	}
+	if err := d.Validate(mapConfig(map[string]any{"binary": "opencode", "args": []any{"a", "b"}})); err != nil {
+		t.Fatalf("plain args rejected: %v", err)
+	}
+	if err := d.Validate(mapConfig(map[string]any{"args": make([]any, 33)})); err == nil {
+		t.Fatal("expected >32 args to be rejected")
+	}
+	if err := d.Validate(mapConfig(map[string]any{"args": []any{"safe", 123}})); err == nil {
+		t.Fatal("expected non-string args to be rejected")
+	}
+	if err := d.Validate(mapConfig(map[string]any{"args": []any{"hello;world"}})); err == nil {
+		t.Fatal("expected shell meta in args to be rejected")
+	}
+}
+
+func mapConfig(raw map[string]any) adapter.Config {
+	return adapter.Config{Raw: raw}
+}

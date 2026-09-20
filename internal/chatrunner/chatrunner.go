@@ -100,10 +100,16 @@ func (s *Service) Start(ctx context.Context, req Request) (*Stream, error) {
 	s.busy[session.ID] = true
 	s.mu.Unlock()
 
+	maxSeq, err := s.st.MaxTurnSeq(ctx, session.ID)
+	if err != nil {
+		s.unlockSession(session.ID)
+		return nil, fmt.Errorf("store: max turn seq: %w", err)
+	}
+
 	turn := protocol.Turn{
 		ID:           protocol.NewID("tn"),
 		SessionID:    session.ID,
-		Seq:          session.Turns + 1,
+		Seq:          maxSeq + 1,
 		PromptDigest: digest(req.Prompt),
 		Status:       protocol.TurnQueued,
 		CreatedAt:    protocol.Now(),

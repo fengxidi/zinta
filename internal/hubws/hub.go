@@ -311,6 +311,13 @@ func (h *Hub) claim(ctx context.Context, c *conn, claims []protocol.Claim) ([]pr
 				Reason: fmt.Sprintf("type mismatch: record=%s claim=%s", ag.Type, cl.Type)})
 			continue
 		}
+		// Runner binding: if the agent is bound to a specific runner,
+		// only that runner may claim it.
+		if ag.Conn.RunnerBinding != "" && ag.Conn.RunnerBinding != c.runnerIDOf() {
+			failed = append(failed, protocol.FailedClaim{AgentName: cl.AgentName,
+				Reason: fmt.Sprintf("bound to runner %s", ag.Conn.RunnerBinding)})
+			continue
+		}
 
 		h.mu.Lock()
 		if old := h.agentConn[ag.ID]; old != nil && old != c {

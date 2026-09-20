@@ -14,13 +14,17 @@ import (
 	"agentregistry/internal/runner"
 )
 
-// runnerSockPath returns the default local control socket path.
-func runnerSockPath() string {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return ""
+// runnerSockPath returns the control socket path for the given runner
+// directory (default ~/.agent-runner).
+func runnerSockPath(runnerDir string) string {
+	if runnerDir == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return ""
+		}
+		runnerDir = filepath.Join(home, ".agent-runner")
 	}
-	return filepath.Join(home, ".agent-runner", "control.sock")
+	return filepath.Join(runnerDir, "control.sock")
 }
 
 // parseConfigValue decodes JSON literals (numbers, booleans, arrays, objects)
@@ -50,6 +54,7 @@ func (a *app) registerCmd() *cobra.Command {
 	var (
 		typ, visibility, desc, mode, endpoint string
 		configs                               []string
+		runnerDir                             string
 	)
 	cmd := &cobra.Command{
 		Use:   "register <name>",
@@ -78,7 +83,7 @@ func (a *app) registerCmd() *cobra.Command {
 			}
 
 			// ① Local pre-flight through the runner control socket (§7.3).
-			sock := runnerSockPath()
+			sock := runnerSockPath(runnerDir)
 			sockAvailable := false
 			if sock != "" {
 				if _, err := os.Stat(sock); err == nil {
@@ -101,6 +106,18 @@ func (a *app) registerCmd() *cobra.Command {
 				}
 			}
 
+			// ①b Runner binding: read or mint runner-id from the data dir
+			// so only this runner instance can claim the agent.
+			var runnerBinding string
+			if runnerDir != "" && mode == protocol.ConnModeWS {
+				id, err := runner.GetRunnerID(runnerDir)
+				if err != nil {
+					return fmt.Errorf("cannot read runner id: %w", err)
+				}
+				runnerBinding = id
+				fmt.Fprintf(os.Stderr, "[bound to runner %s]\n", id)
+			}
+
 			// ② Create the record.
 			agent, err := c.CreateAgent(cmd.Context(), client.CreateAgentRequest{
 				Name:        name,
@@ -108,9 +125,10 @@ func (a *app) registerCmd() *cobra.Command {
 				Description: desc,
 				Visibility:  visibility,
 				Conn: protocol.Conn{
-					Mode:     mode,
-					Native:   native,
-					Endpoint: endpoint,
+					Mode:          mode,
+					Native:        native,
+					Endpoint:      endpoint,
+					RunnerBinding: runnerBinding,
 				},
 			})
 			if err != nil {
@@ -134,6 +152,7 @@ func (a *app) registerCmd() *cobra.Command {
 	f.StringVar(&mode, "mode", "", "ws-connector (default) or http-direct")
 	f.StringVar(&endpoint, "endpoint", "", "endpoint URL (http-direct only)")
 	f.StringArrayVar(&configs, "config", nil, "driver config as key=value (repeatable), e.g. --config binary=claude")
+	f.StringVar(&runnerDir, "runner-dir", "", "runner state directory for control socket (default ~/.agent-runner)")
 	_ = cmd.MarkFlagRequired("type")
 	return cmd
 }

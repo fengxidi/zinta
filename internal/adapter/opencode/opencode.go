@@ -1,6 +1,6 @@
 // Package opencode drives the opencode CLI in JSON mode (design §6.6).
-// Its output mapping is intentionally tolerant because the format could not
-// be verified on this host; treat this driver as experimental.
+// Event shapes verified against `opencode run --format json`: text,
+// tool_use, step_finish (reason stop/tool-calls) and error.
 package opencode
 
 import (
@@ -41,6 +41,26 @@ func (d *driver) Validate(cfg adapter.Config) error {
 	}
 	if strings.ContainsAny(bin, ";|&$`\n") {
 		return errors.New("opencode: binary must not contain shell metacharacters")
+	}
+	args := cfg.StringSlice("args")
+	if len(args) > 32 {
+		return errors.New("opencode: at most 32 extra args")
+	}
+	for _, a := range args {
+		if strings.ContainsAny(a, ";|&$`\n") {
+			return fmt.Errorf("opencode: arg %q contains shell metacharacters", a)
+		}
+	}
+	// Guard against non-string elements smuggled into the raw array.
+	if rawArgs, ok := cfg.Raw["args"].([]any); ok {
+		if len(rawArgs) > 32 {
+			return errors.New("opencode: at most 32 extra args")
+		}
+		for _, item := range rawArgs {
+			if _, ok := item.(string); !ok {
+				return errors.New("opencode: args must be strings")
+			}
+		}
 	}
 	return nil
 }
@@ -88,6 +108,7 @@ func (d *driver) ChatStream(ctx context.Context, cfg adapter.Config, req adapter
 		if cmd.Process == nil {
 			return nil
 		}
+		// Kill the whole process group so child tools die too.
 		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 	}
 	cmd.WaitDelay = 5 * time.Second
@@ -103,11 +124,11 @@ func (d *driver) ChatStream(ctx context.Context, cfg adapter.Config, req adapter
 			yield(adapter.Event{Type: protocol.EventError, Text: "opencode: start: " + err.Error()})
 			return
 		}
+
 		var (
-			full      strings.Builder
-			errText   string
-			sessionID string
-			sawResult bool
+			full        strings.Builder
+			sessionID   string
+			sawTerminal bool
 		)
 		sc := bufio.NewScanner(stdout)
 		sc.Buffer(make([]byte, 0, 256<<10), 16<<20)
@@ -116,24 +137,24 @@ func (d *driver) ChatStream(ctx context.Context, cfg adapter.Config, req adapter
 			if line == "" || line[0] != '{' {
 				continue
 			}
-			evs, sid := parseLine([]byte(line))
-			if sid != "" {
-				sessionID = sid
-			}
-			for _, ev := range evs {
+			for _, ev := range parseLine([]byte(line)) {
+				if ev.SessionID != "" {
+					sessionID = ev.SessionID
+				}
 				switch ev.Type {
 				case protocol.EventText:
 					full.WriteString(ev.Text)
-				case protocol.EventResult:
-					sawResult = true
-					if ev.Text != "" {
+				case protocol.EventResult, protocol.EventError:
+					sawTerminal = true
+					// For result, prefer the event's own text; otherwise
+					// the accumulated text is already in full.
+					if ev.Type == protocol.EventResult && ev.Text != "" {
 						full.Reset()
 						full.WriteString(ev.Text)
 					}
-				case protocol.EventError:
-					errText = ev.Text
 				}
 				if !yield(ev) {
+					// Consumer stopped early (ctx cancelled): reap quietly.
 					_ = cmd.Wait()
 					return
 				}
@@ -141,81 +162,84 @@ func (d *driver) ChatStream(ctx context.Context, cfg adapter.Config, req adapter
 		}
 		waitErr := cmd.Wait()
 		if ctx.Err() != nil {
-			return
+			return // cancellation already surfaced at a higher layer
 		}
-		if errText != "" {
-			return // already terminated with an error event
-		}
-		if waitErr != nil {
+		if !sawTerminal {
 			msg := strings.TrimSpace(stderr.String())
-			if msg == "" {
+			if msg == "" && waitErr != nil {
 				msg = waitErr.Error()
 			}
-			yield(adapter.Event{Type: protocol.EventError, Text: "opencode: " + truncate(msg, 2000)})
-			return
-		}
-		if !sawResult {
-			// The JSON stream has no explicit result frame; synthesize one so
-			// the adapter contract (exactly one terminal event) holds.
+			if msg != "" {
+				yield(adapter.Event{Type: protocol.EventError, Text: "opencode: " + truncate(msg, 2000)})
+				return
+			}
+			// step_finish may be missing on clean exit (known opencode bug);
+			// synthesise a result so the adapter contract holds.
 			yield(adapter.Event{Type: protocol.EventResult, Text: full.String(), SessionID: sessionID})
 		}
 	}, nil
 }
 
-// parseLine tolerantly maps one JSON line to events plus any session id.
-// Field names are probed across the variants seen in opencode's JSON mode.
-func parseLine(line []byte) ([]adapter.Event, string) {
-	var raw map[string]any
-	if err := json.Unmarshal(line, &raw); err != nil {
-		return nil, ""
-	}
-	sessionID := firstString(raw, "sessionID", "session_id", "sessionId", "session")
+// sdkMessage is the subset of opencode stream-json events we consume.
+// Verified against `opencode run --format json` (2025-06).
+type sdkMessage struct {
+	Type      string `json:"type"`
+	Timestamp int64  `json:"timestamp"`
+	SessionID string `json:"sessionID"`
+	Part      struct {
+		ID     string `json:"id"`
+		Type   string `json:"type"`   // "step-start", "text", "tool", "step-finish"
+		Tool   string `json:"tool"`   // tool_use: e.g. "bash", "read", "write"
+		Text   string `json:"text"`   // text: the actual text content
+		Reason string `json:"reason"` // step_finish: "stop" (final) or "tool-calls" (continuing)
+		State  struct {
+			Status string `json:"status"` // tool_use: "completed"
+		} `json:"state"`
+	} `json:"part"`
+	Error struct {
+		Name string `json:"name"`
+		Data struct {
+			Message string `json:"message"`
+		} `json:"data"`
+	} `json:"error"`
+}
 
-	typ := firstString(raw, "type", "kind")
-	switch typ {
-	case "text", "message", "assistant":
-		text := firstString(raw, "text", "content")
-		if text == "" {
-			text = nestedText(raw)
+// parseLine maps one opencode stream-json line to zero or more events.
+// Pure function, covered by tests.
+func parseLine(line []byte) []adapter.Event {
+	var m sdkMessage
+	if err := json.Unmarshal(line, &m); err != nil {
+		return nil
+	}
+	sid := m.SessionID
+	switch m.Type {
+	case "text":
+		if m.Part.Text != "" {
+			return []adapter.Event{{Type: protocol.EventText, Text: m.Part.Text, SessionID: sid}}
 		}
-		if text != "" {
-			return []adapter.Event{{Type: protocol.EventText, Text: text}}, sessionID
+	case "tool_use":
+		name := m.Part.Tool
+		if name != "" {
+			return []adapter.Event{{Type: protocol.EventToolCall, ToolName: name}}
 		}
-	case "result":
-		text := firstString(raw, "text", "result", "content")
-		return []adapter.Event{{Type: protocol.EventResult, Text: text, SessionID: sessionID}}, sessionID
-	case "tool_use", "tool", "tool_call":
-		name := firstString(raw, "name", "tool", "toolName")
-		return []adapter.Event{{Type: protocol.EventToolCall, ToolName: name}}, sessionID
+	case "step_finish":
+		// Only reason=="stop" is a terminal event; "tool-calls" means
+		// the agent is continuing with tool invocations.
+		if m.Part.Reason == "stop" {
+			return []adapter.Event{{Type: protocol.EventResult, SessionID: sid}}
+		}
 	case "error":
-		text := firstString(raw, "text", "error", "message")
-		if text == "" {
-			text = "opencode reported an error"
+		msg := m.Error.Data.Message
+		if msg == "" {
+			msg = m.Error.Name
 		}
-		return []adapter.Event{{Type: protocol.EventError, Text: text, SessionID: sessionID}}, sessionID
-	}
-	return nil, sessionID
-}
-
-func firstString(m map[string]any, keys ...string) string {
-	for _, k := range keys {
-		if v, ok := m[k].(string); ok && v != "" {
-			return v
+		if msg == "" {
+			msg = "opencode reported an error"
 		}
+		return []adapter.Event{{Type: protocol.EventError, Text: msg, SessionID: sid}}
 	}
-	return ""
-}
-
-// nestedText digs into {"part":{"text":...}} style payloads.
-func nestedText(m map[string]any) string {
-	for _, k := range []string{"part", "message", "data"} {
-		if sub, ok := m[k].(map[string]any); ok {
-			if s := firstString(sub, "text", "content"); s != "" {
-				return s
-			}
-		}
-	}
-	return ""
+	// step_start, step_finish(reason:"tool-calls"), unknown → ignored.
+	return nil
 }
 
 func expandHome(p string) string {

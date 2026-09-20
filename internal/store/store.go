@@ -72,6 +72,7 @@ type Store interface {
 
 	// Turns
 	CreateTurn(ctx context.Context, t protocol.Turn) error
+	MaxTurnSeq(ctx context.Context, sessionID string) (int, error)
 	MarkTurnStarted(ctx context.Context, id string, at time.Time) error
 	FinishTurn(ctx context.Context, id, status, errMsg string, events, textLen int, at time.Time) error
 

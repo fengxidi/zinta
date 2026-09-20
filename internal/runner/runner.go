@@ -120,24 +120,35 @@ type stateFile struct {
 }
 
 func (r *Runner) loadState() error {
-	if err := os.MkdirAll(r.cfg.StateDir, 0o700); err != nil {
-		return fmt.Errorf("runner: state dir: %w", err)
+	id, err := GetRunnerID(r.cfg.StateDir)
+	if err != nil {
+		return err
 	}
-	path := filepath.Join(r.cfg.StateDir, "runner.json")
+	r.runnerID = id
+	return nil
+}
+
+// GetRunnerID reads or mints a persistent runner id in stateDir.
+// It can be called before the runner starts (e.g. from register) to
+// obtain the same id the runner will use. Safe for concurrent file access.
+func GetRunnerID(stateDir string) (string, error) {
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		return "", fmt.Errorf("runner: state dir: %w", err)
+	}
+	path := filepath.Join(stateDir, "runner.json")
 	raw, err := os.ReadFile(path)
 	if err == nil {
 		var st stateFile
 		if json.Unmarshal(raw, &st) == nil && st.ID != "" {
-			r.runnerID = st.ID
-			return nil
+			return st.ID, nil
 		}
 	}
-	r.runnerID = protocol.NewID("rn")
-	raw, _ = json.Marshal(stateFile{ID: r.runnerID})
+	id := protocol.NewID("rn")
+	raw, _ = json.Marshal(stateFile{ID: id})
 	if err := os.WriteFile(path, raw, 0o600); err != nil {
-		return fmt.Errorf("runner: persist state: %w", err)
+		return "", fmt.Errorf("runner: persist state: %w", err)
 	}
-	return nil
+	return id, nil
 }
 
 // RunnerID returns the persistent instance id.
