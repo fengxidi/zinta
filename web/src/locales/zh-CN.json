@@ -78,6 +78,7 @@
     "th": {
       "agent": "Agent",
       "type": "类型",
+      "model": "模型",
       "status": "状态",
       "visibility": "可见性",
       "lastCheck": "最近检查",
@@ -99,7 +100,12 @@
     "shareOnlyOwner": "仅 agent 的 owner 可管理分享",
     "shareRemoved": "已移除 {name}",
     "errForbidden": "无权限:该操作仅 agent 的 owner 可执行",
-    "errOffline": "agent 离线,无法检查"
+    "errOffline": "agent 离线,无法检查",
+    "editModel": "编辑模型",
+    "editModelTitle": "编辑模型 — {name}",
+    "editModelHint": "模型名称将传给底层驱动(如 claude --model xxx)。留空则清除模型配置,使用驱动默认值。",
+    "editModelPlaceholder": "模型名称,如 opus、sonnet、gpt-4o",
+    "modelSaved": "模型已更新"
   },
   "runners": {
     "title": "Runner 连接",

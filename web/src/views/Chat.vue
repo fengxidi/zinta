@@ -127,9 +127,6 @@ async function send() {
           }
           break
       }
-      if (ev.sessionId && !activeSessionId.value) {
-        activeSessionId.value = ev.sessionId
-      }
     })
 
     assistantMsg.status = endFrame.status === 'done' ? 'done' : 'error'

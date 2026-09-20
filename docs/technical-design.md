@@ -839,7 +839,7 @@ agent-registry/
 
 | 项                      | 影响                                  | 缓解                                   | 计划                      |
 | ----------------------- | ------------------------------------- | -------------------------------------- | ------------------------- |
-| opencode adapter 未实测 | 环境配置问题(旧 config 键);功能未验证 | 标记为 `experimental`;文档注明         | 待 opencode 修复后补测    |
+| opencode adapter 已适配 | 事件格式已验证(step_finish/tool_use/text/error);parseLine + Validate 测试覆盖 | 已去除 experimental 标注;文档已更新 | — |
 | 对话全文不持久化        | 无法回溯历史对话;排障依赖日志         | turn 摘要 + audit log 足够短期排障     | v2 引入全文存储 + TTL     |
 | 单点 Hub                | 无高可用;宕机即全停                   | 单机足够小规模(50 runner);DB 用 mysqldump/主从备份 | v3 引入集群               |
 | Web UI(已交付)         | v0.1 起内置 /ui 管理面板(Vue3 嵌入二进制,见 [frontend-design.md](frontend-design.md)) | 覆盖 agents/runners/审计/用户/凭证管理 | 已交付                    |
@@ -900,7 +900,7 @@ agent-registry/
 
 **交付物**:
 
-- adapter:opencode driver(待环境修复后实测) + http driver(直连模式)
+- adapter:opencode driver(JSON 事件流解析已验证) + http driver(直连模式)
 - hubapi:TLS 支持(`--tls-cert/--tls-key`) + 文档
 - cli:discover 增强(过滤、排序、表格美化)
 - perf:压测脚本(50 runner、100 并发 turn) + 首包延迟报告
@@ -908,7 +908,7 @@ agent-registry/
 
 **验收标准**:
 
-1. opencode adapter 实测通过(或标记 experimental)
+1. opencode adapter 实测通过(JSON 事件格式已验证,测试覆盖)
 2. http adapter 联调通过(openclaw 或 mock HTTP server)
 3. TLS 启用后,runner dial wss:// 正常;明文 http 仅 demo 模式
 4. 压测通过:50 runner 并发、100 turn 并发、首包延迟 < 真实 claude 首包 + 50ms

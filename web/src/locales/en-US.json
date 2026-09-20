@@ -78,6 +78,7 @@
     "th": {
       "agent": "Agent",
       "type": "Type",
+      "model": "Model",
       "status": "Status",
       "visibility": "Visibility",
       "lastCheck": "Last Check",
@@ -99,7 +100,12 @@
     "shareOnlyOwner": "Only agent owner can manage shares",
     "shareRemoved": "Removed {name}",
     "errForbidden": "Forbidden: only agent owner can perform this action",
-    "errOffline": "Agent offline, cannot check"
+    "errOffline": "Agent offline, cannot check",
+    "editModel": "Edit model",
+    "editModelTitle": "Edit Model — {name}",
+    "editModelHint": "Model name is passed to the underlying driver (e.g. claude --model xxx). Leave empty to clear and use driver default.",
+    "editModelPlaceholder": "Model name, e.g. opus, sonnet, gpt-4o",
+    "modelSaved": "Model updated"
   },
   "runners": {
     "title": "Runner Connections",

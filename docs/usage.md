@@ -101,11 +101,13 @@ REPL 内命令:
 
 ```bash
 agentctl register <name> --type <t> [--visibility private|public] [--desc "..."] \
-    [--mode ws-connector|http-direct] [--endpoint <url>] [--config k=v]...
+    [--mode ws-connector|http-direct] [--endpoint <url>] [--config k=v]... \
+    [--runner-dir <path>]
 agentctl unregister <name> [--force]
 ```
 
 - `--config` 可重复;值支持 JSON 字面量(数组/数字/布尔),如 `--config args='["--flag"]'`、`--config delayMs=5`。
+- `--runner-dir` 指定目标 runner 的状态目录(默认 `~/.agent-runner`),用于定位 `control.sock` 做本地预检和触发认领。同一台主机运行多个 runner 时必须指定(见 §9)。
 - 注册流程:① 若本机 runner 在运行,经 `control.sock` 做 **Validate+Detect 预检**(失败直接报错,不产生记录);② 创建记录(初始 `offline`);③ 通知本机 runner 立即认领(通常 <1s 变 `online`)。
 - runner 未运行时提示 `[runner not running; local detect skipped]`,记录保持 offline,runner 启动后自动认领。
 - 注销时若存在活跃会话需 `--force`(级联删除会话与 turn 记录)。
@@ -167,7 +169,7 @@ Hub 内置管理面板(Vue3,静态资源已嵌入 agentctl 二进制),浏览器�
 | 类型 | 说明 | 配置项 |
 | ---- | ---- | ---- |
 | `claudecode` | Claude Code(headless stream-json) | `binary`(默认 claude)、`model`、`workdir`、`timeout`(默认 10m)、`args`(数组) |
-| `opencode` | opencode CLI(**experimental**) | `binary`(默认 opencode)、`model`、`workdir`、`timeout`、`args` |
+| `opencode` | opencode CLI(JSON 事件流) | `binary`(默认 opencode)、`model`(格式 provider/model)、`workdir`、`timeout`(默认 10m)、`args`(数组,≤32) |
 | `http` | 自托管 HTTP agent(OpenAI 兼容,`--mode http-direct`) | `baseUrl`(必填,默认取 `--endpoint`)、`apiKey`、`model`、`chatPath`(默认 `/v1/chat/completions`) |
 | `mock` | 内置回显(演示/测试) | `delayMs`(分块延迟,默认 15) |
 
@@ -177,6 +179,11 @@ Hub 内置管理面板(Vue3,静态资源已嵌入 agentctl 二进制),浏览器�
 # Claude Code(推荐显式指定模型与工作目录)
 agentctl register my-claude --type claudecode --visibility public \
     --config binary=claude --config model=opus --config workdir=/home/alice/proj
+
+# opencode CLI
+agentctl register my-opencode --type opencode --visibility public \
+    --config binary=opencode --config model=anthropic/claude-sonnet-4-20250514 \
+    --config workdir=/home/alice/proj
 
 # 自托管 HTTP agent(直连,无 runner)
 agentctl register cluster-llm --type http --mode http-direct \
@@ -189,6 +196,7 @@ agentctl register demo --type mock --visibility public --config delayMs=5
 
 > `claudecode` 在 headless 下遇到工具权限询问会挂起/失败;是否注入 `--dangerously-skip-permissions`
 > 由宿主自行决定:`--config args='["--dangerously-skip-permissions"]'`(安全责任自负)。
+> `opencode` 使用 `run --format json` 非交互模式;`model` 格式为 `provider/model`(如 `anthropic/claude-sonnet-4-20250514`)。
 > `workdir` 不存在时注册预检/执行都会报错,且不会自动创建目录。
 
 ## 7. 脚本化使用
@@ -230,7 +238,65 @@ fi
 | MCP 工具没出现 | 确认 `claude mcp add` 用的 URL 以 `/mcp` 结尾且 token 有效 |
 | 登录页没有 SSO/GitHub 按钮 | hub 未配置对应 provider(Secret 中留空);按 [deployment.md](deployment.md) §4.7 填入凭据并触发滚动更新 |
 
-## 9. 相关文档
+## 9. 同一台主机运行多个 Runner
+
+同一台主机可以运行多个 runner 实例,每个 runner 管理不同的 agent 集合。关键是通过 `--data-dir` 为每个 runner 指定独立的**状态目录**,避免争抢 `control.sock` 和 runner ID。
+
+**目录结构示例:**
+
+```
+~/runners/
+├── claude-runner/
+│   ├── key                 # runner key
+│   ├── control.sock        # 本地控制套接字
+│   └── runner.json         # 持久化 runner ID
+└── opencode-runner/
+    ├── key
+    ├── control.sock
+    └── runner.json
+```
+
+**操作步骤:**
+
+```bash
+# 1. 为每个 runner 准备独立目录和 key
+mkdir -p ~/runners/claude-runner ~/runners/opencode-runner
+agentctl --hub http://hub:7788 hub admin runner-key alice --data-dir ~/.agent-hub
+# 将输出的 runner key 分别写入各自的 key 文件
+printf '%s' 'agt_runner_xxx' > ~/runners/claude-runner/key
+printf '%s' 'agt_runner_xxx' > ~/runners/opencode-runner/key
+
+# 2. 分别启动两个 runner(各自独立进程)
+agentctl runner --hub http://hub:7788 --data-dir ~/runners/claude-runner --name my-claude-runner &
+agentctl runner --hub http://hub:7788 --data-dir ~/runners/opencode-runner --name my-opencode-runner &
+
+# 3. 注册 agent 时指定 --runner-dir,告知 CLI 该 agent 归属哪个 runner
+agentctl register my-claude --type claudecode --visibility public \
+    --config binary=claude --config model=opus --config workdir=/home/alice/proj \
+    --runner-dir ~/runners/claude-runner
+
+agentctl register my-opencode --type opencode --visibility public \
+    --config binary=opencode --config model=anthropic/claude-sonnet-4-20250514 \
+    --config workdir=/home/alice/proj \
+    --runner-dir ~/runners/opencode-runner
+```
+
+**Runner 绑定机制:**
+
+当 `register` 指定 `--runner-dir` 时,会自动将该 agent **绑定**到对应 runner 的 ID(从 `<runner-dir>/runner.json` 读取或预生成)。绑定后:
+
+- **Hub 仅允许匹配的 runner 认领该 agent**,其他 runner(即使使用同一个 runner key)会被拒绝并显示 `bound to runner rn-xxx`。
+- **顺序无关**:runner 不需要先启动。若 `runner.json` 不存在,register 会自动预生成 runner-id,后续 runner 启动时读取同一个 ID。
+- 不指定 `--runner-dir` 时,agent 不绑定任何 runner,任意 runner 均可认领(向后兼容)。
+
+**其他注意事项:**
+
+- 每个 runner 的 `--data-dir` 必须不同,否则 `control.sock` 和 `runner-id` 会冲突。
+- `register` 的 `--runner-dir` 必须与目标 runner 的 `--data-dir` 一致,否则预检和认领无法触发。
+- 每个 runner 可以用 `--claim-filter` 进一步限制它认领哪些 agent(正则匹配 agent 名称)。
+- 同一用户下的多个 runner 共享同一个 runner key(同一个 runner scope 账户),Hub 通过 runner binding 区分哪个 agent 归属哪个 runner。
+
+## 10. 相关文档
 
 - 部署与运维:[deployment.md](deployment.md)
 - 登录认证设计:[github-auth-design.md](github-auth-design.md) / [oidc-auth-design.md](oidc-auth-design.md)

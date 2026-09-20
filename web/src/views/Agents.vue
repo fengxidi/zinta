@@ -139,6 +139,53 @@ function goChat(agentId) {
   location.hash = '#/chat?agent=' + agentId
 }
 
+// ---- 编辑模型 ----
+
+const editModelTarget = ref(null)
+const editModelValue = ref('')
+const editModelBusy = ref(false)
+
+const MODEL_PRESETS = ['opus', 'sonnet', 'haiku', 'gpt-4o', 'gpt-4o-mini', 'claude-3-5-sonnet-20241022']
+
+function openEditModel(a) {
+  editModelTarget.value = a
+  editModelValue.value = a.conn?.native?.model || ''
+}
+
+async function saveModel() {
+  if (!editModelTarget.value) return
+  editModelBusy.value = true
+  try {
+    const native = { ...(editModelTarget.value.conn?.native || {}) }
+    if (editModelValue.value.trim()) {
+      native.model = editModelValue.value.trim()
+    } else {
+      delete native.model
+    }
+    const updated = await api(`/api/v1/agents/${editModelTarget.value.id}`, {
+      method: 'PATCH',
+      body: { conn: { native } },
+    })
+    // 更新本地列表
+    const idx = agents.value.findIndex((x) => x.id === updated.id)
+    if (idx >= 0) agents.value[idx] = updated
+    editModelTarget.value = null
+    toast(t('agents.modelSaved'), 'ok')
+  } catch (e) {
+    toast(e.message, 'err')
+  } finally {
+    editModelBusy.value = false
+  }
+}
+
+function modelLabel(a) {
+  return a.conn?.native?.model || '-'
+}
+
+function isOwner(a) {
+  return !!a.conn?.native || !!a.conn?.endpoint
+}
+
 onMounted(() => load(''))
 </script>
 
@@ -167,11 +214,12 @@ onMounted(() => load(''))
         <tr>
           <th>{{ t('agents.th.agent') }}</th>
           <th>{{ t('agents.th.type') }}</th>
+          <th>{{ t('agents.th.model') }}</th>
           <th>{{ t('agents.th.status') }}</th>
           <th>{{ t('agents.th.visibility') }}</th>
           <th>{{ t('agents.th.lastCheck') }}</th>
           <th>{{ t('agents.th.desc') }}</th>
-          <th style="width: 250px">{{ t('agents.th.actions') }}</th>
+          <th style="width: 280px">{{ t('agents.th.actions') }}</th>
         </tr>
       </thead>
       <tbody>
@@ -180,6 +228,21 @@ onMounted(() => load(''))
             <span class="mono">{{ a.owner }}/{{ a.name }}</span>
           </td>
           <td><span class="badge">{{ a.type }}</span></td>
+          <td>
+            <span class="mono" style="font-size: 12px">{{ modelLabel(a) }}</span>
+            <button
+              v-if="isOwner(a)"
+              class="btn-icon-action"
+              style="margin-left: 4px; width: 22px; height: 22px"
+              :title="t('agents.editModel')"
+              @click="openEditModel(a)"
+            >
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/>
+                <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/>
+              </svg>
+            </button>
+          </td>
           <td>
             <span class="dot" :class="statusClass(a.status)"></span>{{ a.status }}
           </td>
@@ -250,6 +313,40 @@ onMounted(() => load(''))
       <div v-else class="empty" style="padding: 10px 0">{{ t('agents.shareEmpty') }}</div>
       <div class="row" style="justify-content: flex-end; margin-top: 12px">
         <button class="btn" @click="shareTarget = null">{{ t('common.close') }}</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 编辑模型弹窗 -->
+  <div v-if="editModelTarget" class="modal-mask" @click.self="editModelTarget = null">
+    <div class="modal" style="width: 400px">
+      <div class="modal-hd">{{ t('agents.editModelTitle', { name: editModelTarget.name }) }}</div>
+      <p class="muted" style="font-size: 12.5px; margin: 4px 0 10px">
+        {{ t('agents.editModelHint') }}
+      </p>
+      <div class="row" style="margin-bottom: 8px">
+        <input
+          v-model="editModelValue"
+          type="text"
+          :placeholder="t('agents.editModelPlaceholder')"
+          style="flex: 1"
+          @keyup.enter="saveModel"
+        />
+      </div>
+      <div style="display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 12px">
+        <button
+          v-for="m in MODEL_PRESETS"
+          :key="m"
+          class="btn sm"
+          :class="{ primary: editModelValue === m }"
+          @click="editModelValue = m"
+        >{{ m }}</button>
+      </div>
+      <div class="row" style="justify-content: flex-end">
+        <button class="btn" @click="editModelTarget = null">{{ t('common.cancel') }}</button>
+        <button class="btn primary" :disabled="editModelBusy" @click="saveModel">
+          {{ editModelBusy ? t('common.loading') : t('common.confirm') }}
+        </button>
       </div>
     </div>
   </div>
