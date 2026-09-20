@@ -15,6 +15,7 @@ import Runners from './views/Runners.vue'
 import Audit from './views/Audit.vue'
 import Users from './views/Users.vue'
 import Keys from './views/Keys.vue'
+import Chat from './views/Chat.vue'
 
 const authed = ref(!!getToken())
 const isAdmin = ref(false)
@@ -30,11 +31,12 @@ const VIEWS = {
   audit: { title: '审计', component: Audit, admin: true },
   users: { title: '用户', component: Users, admin: true },
   keys: { title: '凭证', component: Keys, admin: false },
+  chat: { title: '对话', component: Chat, admin: false, hidden: true },
 }
 
 function currentView() {
-  const v = location.hash.replace(/^#\/?/, '')
-  return VIEWS[v] ? v : 'overview'
+  const raw = location.hash.replace(/^#\/?/, '').split('?')[0]
+  return VIEWS[raw] ? raw : 'overview'
 }
 
 const view = ref(currentView())
@@ -48,9 +50,11 @@ onUnmounted(() => window.removeEventListener('hashchange', onHash))
 const navItems = computed(() =>
   Object.entries(VIEWS)
     .filter(([, v]) => !v.admin || isAdmin.value)
+    .filter(([, v]) => !v.hidden)
     .map(([key, v]) => ({ key, ...v })),
 )
 const current = computed(() => VIEWS[view.value])
+const isFullScreen = computed(() => current.value && current.value.hidden)
 const currentComponent = computed(() => {
   const v = VIEWS[view.value]
   // 普通用户直接访问 admin 视图时回退概览
@@ -144,6 +148,14 @@ onMounted(async () => {
   </div>
 
   <!-- 已登录:主布局 -->
+  <div v-else-if="isFullScreen" class="shell-full">
+    <main class="content-full">
+      <component :is="currentComponent" />
+    </main>
+    <div class="toasts">
+      <div v-for="t in toasts" :key="t.id" class="toast" :class="t.kind">{{ t.message }}</div>
+    </div>
+  </div>
   <div v-else class="shell">
     <aside class="sidebar">
       <div class="brand">Agent Registry<small>管理面板</small></div>

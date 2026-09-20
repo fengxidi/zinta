@@ -94,3 +94,78 @@ export async function detectAdmin() {
     return false
   }
 }
+
+/**
+ * 向 chat 端点发送消息并逐行读取 NDJSON 流式响应。
+ * @param {string} path - API 路径,如 /api/v1/agents/{id}/messages
+ * @param {object} body - 请求体 {prompt, sessionId?}
+ * @param {function} onEvent - 每收到一个事件时调用(event) => void
+ * @returns {Promise<object>} end frame 对象 {type:'end', turnId, sessionId, status, error?}
+ */
+export async function streamMessage(path, body, onEvent) {
+  const headers = {
+    Authorization: 'Bearer ' + getToken(),
+    'Content-Type': 'application/json',
+    Accept: 'application/x-ndjson',
+  }
+
+  let res
+  try {
+    res = await fetch(path, { method: 'POST', headers, body: JSON.stringify(body) })
+  } catch (e) {
+    throw new ApiError('network_error', '无法连接 Hub: ' + e.message, 0)
+  }
+
+  if (res.status === 401) {
+    if (onUnauthorized) onUnauthorized()
+    throw new ApiError('unauthorized', '凭证无效或已失效,请重新登录', 401)
+  }
+  if (!res.ok) {
+    const text = await res.text()
+    let data = null
+    try { data = JSON.parse(text) } catch { data = null }
+    const code = (data && data.error && data.error.code) || 'http_' + res.status
+    const message = (data && data.error && data.error.message) || res.statusText
+    throw new ApiError(code, message, res.status)
+  }
+
+  const reader = res.body.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ''
+  let endFrame = null
+
+  while (true) {
+    const { done, value } = await reader.read()
+    if (done) break
+    buffer += decoder.decode(value, { stream: true })
+
+    const lines = buffer.split('\n')
+    buffer = lines.pop() // 保留未完成的行
+
+    for (const line of lines) {
+      const trimmed = line.trim()
+      if (!trimmed) continue
+      let obj
+      try { obj = JSON.parse(trimmed) } catch { continue }
+      if (obj.type === 'end') {
+        endFrame = obj
+      } else if (onEvent) {
+        onEvent(obj)
+      }
+    }
+  }
+
+  // 处理 buffer 中剩余内容
+  if (buffer.trim()) {
+    try {
+      const obj = JSON.parse(buffer.trim())
+      if (obj.type === 'end') endFrame = obj
+      else if (onEvent) onEvent(obj)
+    } catch { /* ignore */ }
+  }
+
+  if (!endFrame) {
+    throw new ApiError('stream_error', '流式响应未正常结束', 0)
+  }
+  return endFrame
+}

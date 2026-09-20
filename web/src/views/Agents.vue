@@ -133,6 +133,10 @@ function friendly(e) {
   return e.message
 }
 
+function goChat(agentId) {
+  location.hash = '#/chat?agent=' + agentId
+}
+
 onMounted(() => load(''))
 </script>
 
@@ -165,7 +169,7 @@ onMounted(() => load(''))
           <th>可见性</th>
           <th>最近检查</th>
           <th>描述</th>
-          <th style="width: 200px">操作</th>
+          <th style="width: 250px">操作</th>
         </tr>
       </thead>
       <tbody>
@@ -187,9 +191,19 @@ onMounted(() => load(''))
           </td>
           <td class="muted">{{ truncate(a.description, 40) || '-' }}</td>
           <td>
-            <button class="btn sm" @click="checkAgent(a)">检查</button>
-            <button class="btn sm" style="margin-left: 6px" @click="openShare(a)">分享</button>
-            <button class="btn sm danger" style="margin-left: 6px" @click="removeAgent(a)">删除</button>
+            <button
+              class="btn-icon-action"
+              :disabled="a.status !== 'online'"
+              :title="a.status === 'online' ? '与 Agent 对话' : 'Agent 离线,无法对话'"
+              @click="goChat(a.id)"
+            >
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
+              </svg>
+            </button>
+            <button class="btn sm" style="margin-left: 4px" @click="checkAgent(a)">检查</button>
+            <button class="btn sm" style="margin-left: 4px" @click="openShare(a)">分享</button>
+            <button class="btn sm danger" style="margin-left: 4px" @click="removeAgent(a)">删除</button>
           </td>
         </tr>
       </tbody>

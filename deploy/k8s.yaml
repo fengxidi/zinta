@@ -54,8 +54,8 @@ stringData:
   # GitHub 登录(可选;支持 OAuth App 或 GitHub App):凭据填入即启用,留空则关闭(端点不存在):
   #   App 侧 Callback URL = http(s)://agent-hub.corp.pony.ai/api/v1/auth/github/callback
   #   (scheme 须与实际访问面板的方式一致;GitHub App 请在设置页填写 Callback URL)
-  github-client-id: "CHANGE_ME"
-  github-client-secret: "CHANGE_ME"
+  github-client-id: "$"
+  github-client-secret: ""
   # ── OIDC/SSO 登录(可选,Keycloak 等)───────────────────────
   # issuer 形如 https://sso.corp.pony.ai/realms/<realm>;与 client-id 同时非空才启用:
   #   Keycloak 侧:Client authentication = ON;Valid redirect URIs 填
