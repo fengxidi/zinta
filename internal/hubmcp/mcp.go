@@ -87,10 +87,14 @@ func (h *handlers) listAgents(ctx context.Context, _ *mcp.CallToolRequest, in li
 		return nil, listAgentsOut{}, err
 	}
 	out := listAgentsOut{Agents: []agentBrief{}}
+	names := map[string]string{}
 	for _, a := range page.Items {
 		name := a.Name
-		if ou, err := h.st.UserByID(ctx, a.OwnerID); err == nil {
+		if cached, ok := names[a.OwnerID]; ok {
+			name = cached + "/" + a.Name
+		} else if ou, err := h.st.UserByID(ctx, a.OwnerID); err == nil {
 			name = ou.Name + "/" + a.Name
+			names[a.OwnerID] = ou.Name
 		}
 		out.Agents = append(out.Agents, agentBrief{
 			ID: a.ID, Name: name, Type: a.Type, Status: a.Status, Description: a.Description,

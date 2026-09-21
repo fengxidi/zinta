@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
+	"strings"
 	"time"
 
 	"agentregistry/internal/protocol"
@@ -692,6 +694,68 @@ func (m *MySQL) CountAgentsByOwner(ctx context.Context, ownerID string) (int, er
 	return n, err
 }
 
+func (m *MySQL) CountAgentsByStatus(ctx context.Context, status string) (int, error) {
+	var n int
+	err := m.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM agents WHERE status = ?`, status).Scan(&n)
+	return n, err
+}
+
+func (m *MySQL) BatchCountAgentsByOwner(ctx context.Context, ownerIDs []string) (map[string]int, error) {
+	if len(ownerIDs) == 0 {
+		return map[string]int{}, nil
+	}
+	placeholders := make([]string, len(ownerIDs))
+	args := make([]any, len(ownerIDs))
+	for i, id := range ownerIDs {
+		placeholders[i] = "?"
+		args[i] = id
+	}
+	q := `SELECT owner_id, COUNT(*) FROM agents WHERE owner_id IN (` + strings.Join(placeholders, ",") + `) GROUP BY owner_id`
+	rows, err := m.db.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make(map[string]int, len(ownerIDs))
+	for rows.Next() {
+		var id string
+		var n int
+		if err := rows.Scan(&id, &n); err != nil {
+			return nil, err
+		}
+		out[id] = n
+	}
+	return out, rows.Err()
+}
+
+func (m *MySQL) BatchCountAPIKeysByUser(ctx context.Context, userIDs []string) (map[string]int, error) {
+	if len(userIDs) == 0 {
+		return map[string]int{}, nil
+	}
+	placeholders := make([]string, len(userIDs))
+	args := make([]any, len(userIDs))
+	for i, id := range userIDs {
+		placeholders[i] = "?"
+		args[i] = id
+	}
+	q := `SELECT user_id, COUNT(*) FROM api_keys WHERE user_id IN (` + strings.Join(placeholders, ",") + `) GROUP BY user_id`
+	rows, err := m.db.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make(map[string]int, len(userIDs))
+	for rows.Next() {
+		var id string
+		var n int
+		if err := rows.Scan(&id, &n); err != nil {
+			return nil, err
+		}
+		out[id] = n
+	}
+	return out, rows.Err()
+}
+
 func (m *MySQL) UpdateAgent(ctx context.Context, a protocol.Agent) error {
 	native, err := marshalJSON(a.Conn.Native)
 	if err != nil {
@@ -982,8 +1046,12 @@ func (m *MySQL) ListAudit(ctx context.Context, limit int, cursor string) (protoc
 	q := `SELECT id, at, user_id, action, target, ip, meta FROM audit_log`
 	var args []any
 	if cursor != "" {
+		cur, err := strconv.ParseInt(cursor, 10, 64)
+		if err != nil {
+			return protocol.Page[protocol.AuditEntry]{}, fmt.Errorf("%w: invalid cursor", protocol.ErrBadRequest)
+		}
 		q += ` WHERE id < ?`
-		args = append(args, cursor)
+		args = append(args, cur)
 	}
 	limit = ClampLimit(limit)
 	q += ` ORDER BY id DESC LIMIT ?`

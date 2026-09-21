@@ -163,6 +163,7 @@ func (r *Runner) Run(ctx context.Context) error {
 	go r.serveControl(ctx)
 
 	backoff := time.Second
+	rng := rand.New(rand.NewSource(time.Now().UnixNano()))
 	for {
 		err := r.connectAndServe(ctx)
 		switch {
@@ -174,7 +175,7 @@ func (r *Runner) Run(ctx context.Context) error {
 		if err != nil {
 			r.log.Warn("runner: disconnected, reconnecting", "err", err, "backoff", backoff)
 		}
-		jitter := time.Duration(rand.Int63n(int64(backoff) / 5))
+		jitter := time.Duration(rng.Int63n(int64(backoff) / 5))
 		select {
 		case <-ctx.Done():
 			return nil
@@ -283,9 +284,15 @@ func (r *Runner) connectAndServe(ctx context.Context) error {
 		ws.Close()
 	}()
 	// Unblock the read loop when the process context is cancelled.
+	done := make(chan struct{})
+	defer close(done)
 	go func() {
-		<-ctx.Done()
-		ws.Close()
+		select {
+		case <-ctx.Done():
+			ws.Close()
+		case <-done:
+			return
+		}
 	}()
 
 	if err := c.send(protocol.Frame{

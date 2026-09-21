@@ -47,7 +47,8 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 }
 
 // writeErr maps err to a wire error response. Internal errors keep details in
-// the log, not the response.
+// the log, not the response. For non-internal errors, only the sentinel
+// message is exposed to prevent leaking storage internals.
 func (s *Server) writeErr(w http.ResponseWriter, r *http.Request, err error) {
 	code := protocol.CodeOf(err)
 	if code == protocol.CodeInternal {
@@ -59,10 +60,16 @@ func (s *Server) writeErr(w http.ResponseWriter, r *http.Request, err error) {
 		return
 	}
 	msg := err.Error()
-	// Unwrap to the sentinel's own message when it is a bare wrap.
+	// Prefer the sentinel message when available; strip underlying storage errors.
 	var typed protocol.Error
 	if errors.As(err, &typed) && typed.Message != "" {
 		msg = typed.Message
+	} else if unwrapped := errors.Unwrap(err); unwrapped != nil {
+		// Has a wrapping layer: use the outer sentinel, not the inner storage error.
+		var inner protocol.Error
+		if errors.As(unwrapped, &inner) && inner.Message != "" {
+			msg = inner.Message
+		}
 	}
 	writeJSON(w, statusFor(code), protocol.ErrorResp{Error: protocol.Error{Code: code, Message: msg}})
 }

@@ -1,8 +1,10 @@
 package hubapi
 
 import (
+	"context"
 	"log/slog"
 	"net/http"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -26,6 +28,7 @@ type Server struct {
 
 	adminToken       string
 	maxAgentsPerUser int
+	externalURL      string
 	debug            bool
 
 	limiter   *RateLimiter
@@ -45,6 +48,10 @@ type Options struct {
 	// RateLimiter lets the caller share one limiter with e.g. the MCP layer.
 	// When nil a fresh limiter is created from RateLimitPerMin.
 	RateLimiter *RateLimiter
+	// ExternalURL is the hub's trusted public URL (e.g. https://hub.corp.example).
+	// When set, it overrides Host-header-based URL derivation to prevent
+	// Host-header injection in OAuth callbacks.
+	ExternalURL string
 	Debug       bool
 	Logger      *slog.Logger
 	MCPHandler  http.Handler
@@ -78,6 +85,7 @@ func New(st store.Store, hub *hubws.Hub, chat *chatrunner.Service, opts Options)
 		log:              log,
 		adminToken:       opts.AdminToken,
 		maxAgentsPerUser: opts.MaxAgentsPerUser,
+		externalURL:      strings.TrimSuffix(opts.ExternalURL, "/"),
 		debug:            opts.Debug,
 		limiter:          rateLimiter,
 		startedAt:        protocol.Now(),
@@ -197,11 +205,19 @@ func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) countOnlineAgents(r *http.Request) int64 {
-	page, err := s.st.ListAgents(r.Context(), store.AgentFilter{
-		ViewerID: "", Status: protocol.StatusOnline, Limit: store.MaxLimit,
-	})
+	n, err := s.st.CountAgentsByStatus(r.Context(), protocol.StatusOnline)
 	if err != nil {
 		return 0
 	}
-	return int64(len(page.Items))
+	return int64(n)
+}
+
+// audit writes an audit entry, logging failures at error level.
+func (s *Server) audit(e protocol.AuditEntry) {
+	if err := s.st.AppendAudit(context.Background(), e); err != nil {
+		s.log.Error("audit log write failed",
+			slog.String("action", e.Action),
+			slog.String("target", e.Target),
+			slog.String("err", err.Error()))
+	}
 }

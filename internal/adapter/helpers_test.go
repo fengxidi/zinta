@@ -1,0 +1,70 @@
+package adapter
+
+import (
+	"os"
+	"strings"
+	"testing"
+)
+
+func TestExpandHome(t *testing.T) {
+	t.Parallel()
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Skip("no home dir:", err)
+	}
+
+	cases := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{"tilde slash", "~/foo", home + "/foo"},
+		{"tilde only", "~", "~"},           // no slash → unchanged
+		{"absolute", "/tmp/x", "/tmp/x"},   // no tilde
+		{"relative", "foo/bar", "foo/bar"}, // no tilde
+		{"empty", "", ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := ExpandHome(tc.in)
+			if got != tc.want {
+				t.Fatalf("ExpandHome(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestTruncate(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		s    string
+		n    int
+		want string
+	}{
+		{"short", "hello", 10, "hello"},
+		{"exact", "hello", 5, "hello"},
+		{"truncated", "hello world", 5, "hello…"},
+		{"empty", "", 5, ""},
+		{"zero limit", "abc", 0, "…"},
+		{"unicode", "héllo", 3, "hé…"}, // h(1)+é(2)=3 bytes
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := Truncate(tc.s, tc.n)
+			if got != tc.want {
+				t.Fatalf("Truncate(%q, %d) = %q, want %q", tc.s, tc.n, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestTruncateNoEllipsisWhenShort(t *testing.T) {
+	t.Parallel()
+	got := Truncate("ab", 5)
+	if strings.Contains(got, "…") {
+		t.Fatalf("short string should not have ellipsis: %q", got)
+	}
+}

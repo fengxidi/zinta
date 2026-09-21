@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"strconv"
 
 	"agentregistry/internal/adapter"
 	"agentregistry/internal/auth"
@@ -141,10 +142,17 @@ func (s *Server) handleCreateAgent(w http.ResponseWriter, r *http.Request) {
 		UpdatedAt:   now,
 	}
 	if err := s.st.CreateAgent(r.Context(), agent); err != nil {
+		// Re-check quota on conflict: a concurrent create may have exceeded the limit.
+		if errors.Is(err, protocol.ErrConflict) {
+			if cnt, cerr := s.st.CountAgentsByOwner(r.Context(), u.ID); cerr == nil && cnt >= s.maxAgentsPerUser {
+				s.writeErr(w, r, fmt.Errorf("%w: agent quota (%d) reached", protocol.ErrQuotaExceeded, s.maxAgentsPerUser))
+				return
+			}
+		}
 		s.writeErr(w, r, err)
 		return
 	}
-	_ = s.st.AppendAudit(r.Context(), protocol.AuditEntry{
+	s.audit(protocol.AuditEntry{
 		At: now, UserID: u.ID, Action: protocol.AuditRegister, Target: agent.ID, IP: clientIP(r),
 		Meta: map[string]any{"name": agent.Name, "type": agent.Type, "visibility": agent.Visibility},
 	})
@@ -310,7 +318,7 @@ func (s *Server) handleDeleteAgent(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, r, err)
 		return
 	}
-	_ = s.st.AppendAudit(r.Context(), protocol.AuditEntry{
+	s.audit(protocol.AuditEntry{
 		At: protocol.Now(), UserID: u.ID, Action: protocol.AuditUnregister, Target: agent.ID, IP: clientIP(r),
 		Meta: map[string]any{"name": agent.Name, "force": force},
 	})
@@ -357,17 +365,11 @@ func (s *Server) liveCheck(r *http.Request, agent protocol.Agent) (bool, string)
 	return s.hub.Check(r.Context(), agent)
 }
 
-// atoiOr parses s, falling back to def.
+// atoiOr parses s using strconv.Atoi, falling back to def.
 func atoiOr(s string, def int) int {
-	n := 0
-	for _, c := range s {
-		if c < '0' || c > '9' {
-			return def
-		}
-		n = n*10 + int(c-'0')
-		if n > 1_000_000 {
-			return def
-		}
+	n, err := strconv.Atoi(s)
+	if err != nil || n < 0 || n > 1_000_000 {
+		return def
 	}
 	return n
 }

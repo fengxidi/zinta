@@ -439,6 +439,48 @@ func (m *MemStore) CountAgentsByOwner(_ context.Context, ownerID string) (int, e
 	return n, nil
 }
 
+func (m *MemStore) CountAgentsByStatus(_ context.Context, status string) (int, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	n := 0
+	for _, a := range m.agents {
+		if a.Status == status {
+			n++
+		}
+	}
+	return n, nil
+}
+
+func (m *MemStore) BatchCountAgentsByOwner(_ context.Context, ownerIDs []string) (map[string]int, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make(map[string]int, len(ownerIDs))
+	for _, id := range ownerIDs {
+		out[id] = 0
+	}
+	for _, a := range m.agents {
+		if _, ok := out[a.OwnerID]; ok {
+			out[a.OwnerID]++
+		}
+	}
+	return out, nil
+}
+
+func (m *MemStore) BatchCountAPIKeysByUser(_ context.Context, userIDs []string) (map[string]int, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make(map[string]int, len(userIDs))
+	for _, id := range userIDs {
+		out[id] = 0
+	}
+	for _, k := range m.keys {
+		if _, ok := out[k.UserID]; ok {
+			out[k.UserID]++
+		}
+	}
+	return out, nil
+}
+
 func (m *MemStore) UpdateAgent(_ context.Context, a protocol.Agent) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -674,8 +716,8 @@ func (m *MemStore) CreateTurn(_ context.Context, t protocol.Turn) error {
 }
 
 func (m *MemStore) MaxTurnSeq(_ context.Context, sessionID string) (int, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m.mu.RLock()
+	defer m.mu.RUnlock()
 	var max int
 	for _, t := range m.turns {
 		if t.SessionID == sessionID && t.Seq > max {

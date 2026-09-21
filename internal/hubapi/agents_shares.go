@@ -55,7 +55,7 @@ func (s *Server) handleAddShare(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, r, err)
 		return
 	}
-	_ = s.st.AppendAudit(r.Context(), protocol.AuditEntry{
+	s.audit(protocol.AuditEntry{
 		At: protocol.Now(), UserID: u.ID, Action: protocol.AuditShareAdded, Target: agent.ID, IP: clientIP(r),
 		Meta: map[string]any{"agent": agent.Name, "sharedWith": target.Name},
 	})
@@ -83,7 +83,7 @@ func (s *Server) handleRemoveShare(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, r, err)
 		return
 	}
-	_ = s.st.AppendAudit(r.Context(), protocol.AuditEntry{
+	s.audit(protocol.AuditEntry{
 		At: protocol.Now(), UserID: u.ID, Action: protocol.AuditShareRemoved, Target: agent.ID, IP: clientIP(r),
 		Meta: map[string]any{"agent": agent.Name, "removedUser": target.Name},
 	})

@@ -81,7 +81,7 @@ func (d *driver) Detect(ctx context.Context, cfg adapter.Config) (adapter.Detect
 		return adapter.DetectInfo{}, fmt.Errorf("claudecode: %s not found on PATH", bin)
 	}
 	if wd := cfg.String("workdir", ""); wd != "" {
-		if st, err := os.Stat(expandHome(wd)); err != nil || !st.IsDir() {
+		if st, err := os.Stat(adapter.ExpandHome(wd)); err != nil || !st.IsDir() {
 			return adapter.DetectInfo{}, fmt.Errorf("claudecode: workdir %s is not a directory", wd)
 		}
 	}
@@ -98,7 +98,7 @@ func (d *driver) Detect(ctx context.Context, cfg adapter.Config) (adapter.Detect
 // ChatStream runs one headless turn.
 func (d *driver) ChatStream(ctx context.Context, cfg adapter.Config, req adapter.ChatRequest) (iter.Seq[adapter.Event], error) {
 	bin := cfg.String("binary", "claude")
-	workdir := expandHome(cfg.String("workdir", ""))
+	workdir := adapter.ExpandHome(cfg.String("workdir", ""))
 	if workdir != "" {
 		if st, err := os.Stat(workdir); err != nil || !st.IsDir() {
 			return nil, fmt.Errorf("claudecode: workdir %s is not a directory", workdir)
@@ -176,7 +176,7 @@ func (d *driver) ChatStream(ctx context.Context, cfg adapter.Config, req adapter
 			if msg == "" {
 				msg = "claude exited without a result"
 			}
-			yield(adapter.Event{Type: protocol.EventError, Text: "claudecode: " + truncate(msg, 2000)})
+			yield(adapter.Event{Type: protocol.EventError, Text: "claudecode: " + adapter.Truncate(msg, 2000)})
 		}
 	}, nil
 }
@@ -232,20 +232,4 @@ func parseLine(line []byte) []adapter.Event {
 	default:
 		return nil // system / user / stream_event frames are irrelevant here
 	}
-}
-
-func expandHome(p string) string {
-	if strings.HasPrefix(p, "~/") {
-		if home, err := os.UserHomeDir(); err == nil {
-			return home + p[1:]
-		}
-	}
-	return p
-}
-
-func truncate(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	return s[:n] + "…"
 }

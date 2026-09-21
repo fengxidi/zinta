@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"iter"
 	"net/http"
 	"net/url"
@@ -133,8 +134,9 @@ func (d *driver) ChatStream(ctx context.Context, cfg adapter.Config, req adapter
 			return
 		}
 
+		const maxStreamBytes = 64 << 20 // 64 MB safety limit
 		var full strings.Builder
-		sc := bufio.NewScanner(resp.Body)
+		sc := bufio.NewScanner(io.LimitReader(resp.Body, maxStreamBytes))
 		sc.Buffer(make([]byte, 0, 64<<10), 4<<20)
 		for sc.Scan() {
 			line := strings.TrimSpace(sc.Text())

@@ -6,6 +6,7 @@ package chatrunner
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sync"
@@ -123,7 +124,6 @@ func (s *Service) Start(ctx context.Context, req Request) (*Stream, error) {
 		Target: req.Agent.ID, IP: req.IP,
 		Meta: map[string]any{"sessionId": session.ID, "turnId": turn.ID, "agent": req.Agent.Name},
 	})
-
 	timeout := agentTimeout(req.Agent)
 	tctx, cancel := context.WithTimeout(ctx, timeout)
 
@@ -235,12 +235,12 @@ func (s *Service) consume(ctx context.Context, cancel context.CancelFunc, req Re
 	status := protocol.TurnDone
 	end := protocol.EndDone
 	switch {
-	case ctx.Err() == context.Canceled:
+	case errors.Is(ctx.Err(), context.Canceled):
 		status, end = protocol.TurnCanceled, protocol.EndCanceled
 		if errMsg == "" {
 			errMsg = "canceled"
 		}
-	case ctx.Err() == context.DeadlineExceeded:
+	case errors.Is(ctx.Err(), context.DeadlineExceeded):
 		status, end = protocol.TurnError, protocol.EndTimeout
 		if errMsg == "" {
 			errMsg = "turn timed out"
@@ -260,7 +260,7 @@ func (s *Service) consume(ctx context.Context, cancel context.CancelFunc, req Re
 			s.log.Warn("chatrunner: record session", "session", session.ID, "err", err)
 		}
 	} else {
-		_ = s.st.AppendAudit(bg, protocol.AuditEntry{
+		s.st.AppendAudit(bg, protocol.AuditEntry{
 			At: now, UserID: req.User.ID, Action: protocol.AuditTurnError,
 			Target: req.Agent.ID,
 			Meta:   map[string]any{"turnId": turn.ID, "status": status, "error": errMsg},

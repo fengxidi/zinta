@@ -224,12 +224,28 @@ func (p *oidcProvider) validateIDToken(raw, expectedIssuer, nonce string) (*idTo
 	return claims, nil
 }
 
-// parseJWTClaims decodes the payload of a JWT (no signature verification,
-// see validateIDToken for the rationale).
+// parseJWTClaims decodes the header and payload of a JWT. The header's alg
+// claim is checked to reject "none" and symmetric "HS*" algorithms which
+// could be used for confusion attacks; full signature verification remains
+// the responsibility of the TLS-protected token endpoint (see validateIDToken).
 func parseJWTClaims(raw string) (*idTokenClaims, error) {
 	parts := strings.Split(raw, ".")
 	if len(parts) != 3 {
 		return nil, errors.New("not a JWT")
+	}
+	// Check the algorithm header to prevent alg=none and HS* attacks.
+	headerBytes, err := base64.RawURLEncoding.DecodeString(parts[0])
+	if err != nil {
+		return nil, fmt.Errorf("bad JWT header: %w", err)
+	}
+	var header struct {
+		Alg string `json:"alg"`
+	}
+	if err := json.Unmarshal(headerBytes, &header); err != nil {
+		return nil, fmt.Errorf("bad JWT header: %w", err)
+	}
+	if header.Alg == "none" || strings.HasPrefix(header.Alg, "HS") {
+		return nil, fmt.Errorf("unsupported JWT algorithm: %s", header.Alg)
 	}
 	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
 	if err != nil {

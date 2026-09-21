@@ -404,9 +404,17 @@ func (h *Hub) detach(c *conn) {
 	if id != "" && h.conns[id] == c {
 		delete(h.conns, id)
 	}
+	var orphanedAgents []string
 	for aid, cc := range h.agentConn {
 		if cc == c {
 			delete(h.agentConn, aid)
+			orphanedAgents = append(orphanedAgents, aid)
+		}
+	}
+	// Clean up per-agent semaphores for agents no longer served by any runner.
+	for _, aid := range orphanedAgents {
+		if h.agentConn[aid] == nil {
+			delete(h.sem, aid)
 		}
 	}
 	var dropWaiters []*waiter

@@ -50,6 +50,12 @@ type Store interface {
 	ListAgents(ctx context.Context, f AgentFilter) (protocol.Page[protocol.Agent], error)
 	ListOwnAgents(ctx context.Context, ownerID string) ([]protocol.Agent, error)
 	CountAgentsByOwner(ctx context.Context, ownerID string) (int, error)
+	// CountAgentsByStatus returns the number of agents with a given status.
+	CountAgentsByStatus(ctx context.Context, status string) (int, error)
+	// BatchCountAgentsByOwner returns agent counts for multiple owners at once.
+	BatchCountAgentsByOwner(ctx context.Context, ownerIDs []string) (map[string]int, error)
+	// BatchCountAPIKeysByUser returns API key counts for multiple users at once.
+	BatchCountAPIKeysByUser(ctx context.Context, userIDs []string) (map[string]int, error)
 	UpdateAgent(ctx context.Context, a protocol.Agent) error
 	UpdateAgentStatus(ctx context.Context, id, status, runnerID string, at time.Time) error
 	DeleteAgent(ctx context.Context, id string) error

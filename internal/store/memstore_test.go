@@ -159,6 +159,103 @@ func TestMemStoreSessionsTurnsAndDelete(t *testing.T) {
 	}
 }
 
+func TestMemStoreCountAgentsByStatus(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := NewMem()
+
+	for _, ag := range []protocol.Agent{
+		newTestAgent("ag-1", "a1", "u-1", protocol.VisibilityPublic),
+		newTestAgent("ag-2", "a2", "u-1", protocol.VisibilityPrivate),
+		newTestAgent("ag-3", "a3", "u-2", protocol.VisibilityPublic),
+	} {
+		if err := st.CreateAgent(ctx, ag); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = st.UpdateAgentStatus(ctx, "ag-1", protocol.StatusOnline, "rn-1", protocol.Now())
+	_ = st.UpdateAgentStatus(ctx, "ag-2", protocol.StatusOnline, "rn-1", protocol.Now())
+
+	n, err := st.CountAgentsByStatus(ctx, protocol.StatusOnline)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 2 {
+		t.Fatalf("online = %d, want 2", n)
+	}
+	n, err = st.CountAgentsByStatus(ctx, protocol.StatusOffline)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 1 {
+		t.Fatalf("offline = %d, want 1", n)
+	}
+}
+
+func TestMemStoreBatchCountAgentsByOwner(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := NewMem()
+
+	for _, ag := range []protocol.Agent{
+		newTestAgent("ag-1", "a1", "u-alice", protocol.VisibilityPublic),
+		newTestAgent("ag-2", "a2", "u-alice", protocol.VisibilityPrivate),
+		newTestAgent("ag-3", "a3", "u-bob", protocol.VisibilityPublic),
+	} {
+		if err := st.CreateAgent(ctx, ag); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	counts, err := st.BatchCountAgentsByOwner(ctx, []string{"u-alice", "u-bob", "u-nobody"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if counts["u-alice"] != 2 {
+		t.Fatalf("alice = %d, want 2", counts["u-alice"])
+	}
+	if counts["u-bob"] != 1 {
+		t.Fatalf("bob = %d, want 1", counts["u-bob"])
+	}
+	if counts["u-nobody"] != 0 {
+		t.Fatalf("nobody = %d, want 0", counts["u-nobody"])
+	}
+}
+
+func TestMemStoreBatchCountAPIKeysByUser(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := NewMem()
+
+	_ = st.CreateUser(ctx, protocol.User{ID: "u-1", Name: "alice"})
+	_ = st.CreateUser(ctx, protocol.User{ID: "u-2", Name: "bob"})
+
+	for i, uid := range []string{"u-1", "u-1", "u-2"} {
+		k := protocol.APIKey{
+			ID: protocol.NewID("k"), UserID: uid, Name: "key",
+			TokenHash: "h" + string(rune('0'+i)), Scope: protocol.ScopeUser,
+			CreatedAt: protocol.Now(),
+		}
+		if err := st.CreateAPIKey(ctx, k); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	counts, err := st.BatchCountAPIKeysByUser(ctx, []string{"u-1", "u-2", "u-3"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if counts["u-1"] != 2 {
+		t.Fatalf("alice keys = %d, want 2", counts["u-1"])
+	}
+	if counts["u-2"] != 1 {
+		t.Fatalf("bob keys = %d, want 1", counts["u-2"])
+	}
+	if counts["u-3"] != 0 {
+		t.Fatalf("unknown keys = %d, want 0", counts["u-3"])
+	}
+}
+
 func TestMemStoreAudit(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

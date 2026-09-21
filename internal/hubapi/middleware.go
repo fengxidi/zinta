@@ -2,6 +2,7 @@ package hubapi
 
 import (
 	"bufio"
+	"crypto/subtle"
 	"errors"
 	"log/slog"
 	"net"
@@ -99,7 +100,7 @@ func (s *Server) authenticate(r *http.Request) (protocol.User, string, bool, err
 	if !ok {
 		return protocol.User{}, "", false, protocol.ErrUnauthorized
 	}
-	if s.adminToken != "" && raw == s.adminToken {
+	if s.adminToken != "" && subtle.ConstantTimeCompare([]byte(raw), []byte(s.adminToken)) == 1 {
 		return protocol.User{ID: "u-admin", Name: "admin", IsAdmin: true}, protocol.ScopeUser, true, nil
 	}
 	if !auth.LooksLikeToken(raw) {
@@ -119,7 +120,9 @@ func (s *Server) authenticate(r *http.Request) (protocol.User, string, bool, err
 		return protocol.User{}, "", false, protocol.ErrUnauthorized
 	}
 	// last_used_at is best-effort and deliberately not on the hot path.
-	_ = s.st.TouchAPIKey(r.Context(), key.ID, protocol.Now())
+	if err := s.st.TouchAPIKey(r.Context(), key.ID, protocol.Now()); err != nil {
+		s.log.Warn("touch api key failed", slog.String("keyId", key.ID), slog.String("err", err.Error()))
+	}
 	return u, key.Scope, false, nil
 }
 
@@ -167,7 +170,7 @@ func (s *Server) authAdmin(next http.HandlerFunc) http.Handler {
 }
 
 func (s *Server) auditAuthFail(r *http.Request, reason string) {
-	_ = s.st.AppendAudit(r.Context(), protocol.AuditEntry{
+	s.audit(protocol.AuditEntry{
 		At: protocol.Now(), Action: protocol.AuditAuthFail, Target: r.URL.Path,
 		IP: clientIP(r), Meta: map[string]any{"reason": reason},
 	})

@@ -46,7 +46,7 @@ func (s *Server) handleCreateKey(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, r, err)
 		return
 	}
-	_ = s.st.AppendAudit(r.Context(), protocol.AuditEntry{
+	s.audit(protocol.AuditEntry{
 		At: protocol.Now(), UserID: u.ID, Action: protocol.AuditKeyCreated, Target: key.ID,
 		IP: clientIP(r), Meta: map[string]any{"name": key.Name},
 	})
@@ -72,7 +72,7 @@ func (s *Server) handleDeleteKey(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, r, err)
 		return
 	}
-	_ = s.st.AppendAudit(r.Context(), protocol.AuditEntry{
+	s.audit(protocol.AuditEntry{
 		At: protocol.Now(), UserID: u.ID, Action: protocol.AuditKeyDeleted, Target: id, IP: clientIP(r),
 	})
 	w.WriteHeader(http.StatusNoContent)

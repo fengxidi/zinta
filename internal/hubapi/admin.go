@@ -56,7 +56,7 @@ func (s *Server) handleAdminCreateUser(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, r, err)
 		return
 	}
-	_ = s.st.AppendAudit(r.Context(), protocol.AuditEntry{
+	s.audit(protocol.AuditEntry{
 		At: protocol.Now(), UserID: "u-admin", Action: protocol.AuditKeyCreated, Target: key.ID,
 		Meta: map[string]any{"user": user.Name},
 	})
@@ -105,7 +105,7 @@ func (s *Server) handleAdminCreateRunnerKey(w http.ResponseWriter, r *http.Reque
 		s.writeErr(w, r, err)
 		return
 	}
-	_ = s.st.AppendAudit(r.Context(), protocol.AuditEntry{
+	s.audit(protocol.AuditEntry{
 		At: protocol.Now(), UserID: "u-admin", Action: protocol.AuditKeyCreated, Target: key.ID,
 		Meta: map[string]any{"user": user.Name, "scope": protocol.ScopeRunner},
 	})
@@ -143,6 +143,10 @@ func (s *Server) handleAdminMetrics(w http.ResponseWriter, r *http.Request) {
 	})
 	if err == nil {
 		m.AgentsOnline = len(page.Items)
+	}
+	// Use CountAgentsByStatus for accurate count when available.
+	if n, err := s.st.CountAgentsByStatus(r.Context(), protocol.StatusOnline); err == nil {
+		m.AgentsOnline = n
 	}
 	writeJSON(w, http.StatusOK, m)
 }
@@ -196,10 +200,28 @@ func (s *Server) handleAdminListUsers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	views := make([]protocol.AdminUserView, 0, len(page.Items))
-	for _, u := range page.Items {
-		agents, _ := s.st.CountAgentsByOwner(r.Context(), u.ID)
-		keys, _ := s.st.CountAPIKeysByUser(r.Context(), u.ID)
-		views = append(views, protocol.AdminUserView{User: u, AgentCount: agents, KeyCount: keys})
+	if len(page.Items) > 0 {
+		ownerIDs := make([]string, len(page.Items))
+		for i, u := range page.Items {
+			ownerIDs[i] = u.ID
+		}
+		agentCounts, err := s.st.BatchCountAgentsByOwner(r.Context(), ownerIDs)
+		if err != nil {
+			s.log.Warn("batch count agents failed", "err", err)
+			agentCounts = map[string]int{}
+		}
+		keyCounts, err := s.st.BatchCountAPIKeysByUser(r.Context(), ownerIDs)
+		if err != nil {
+			s.log.Warn("batch count keys failed", "err", err)
+			keyCounts = map[string]int{}
+		}
+		for _, u := range page.Items {
+			views = append(views, protocol.AdminUserView{
+				User:       u,
+				AgentCount: agentCounts[u.ID],
+				KeyCount:   keyCounts[u.ID],
+			})
+		}
 	}
 	writeJSON(w, http.StatusOK, protocol.Page[protocol.AdminUserView]{Items: views, NextCursor: page.NextCursor})
 }
@@ -229,7 +251,7 @@ func (s *Server) handleAdminUpdateUser(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, r, err)
 		return
 	}
-	_ = s.st.AppendAudit(r.Context(), protocol.AuditEntry{
+	s.audit(protocol.AuditEntry{
 		At: protocol.Now(), UserID: "u-admin", Action: protocol.AuditUserDisabled, Target: id,
 		Meta: map[string]any{"user": user.Name, "disabled": *req.Disabled},
 	})
@@ -260,7 +282,7 @@ func (s *Server) handleAdminDeleteUser(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, r, err)
 		return
 	}
-	_ = s.st.AppendAudit(r.Context(), protocol.AuditEntry{
+	s.audit(protocol.AuditEntry{
 		At: protocol.Now(), UserID: "u-admin", Action: protocol.AuditUserDeleted, Target: id,
 		Meta: map[string]any{"user": user.Name, "agents": owned, "force": force},
 	})
@@ -303,7 +325,7 @@ func (s *Server) handleAdminDeleteKey(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, r, err)
 		return
 	}
-	_ = s.st.AppendAudit(r.Context(), protocol.AuditEntry{
+	s.audit(protocol.AuditEntry{
 		At: protocol.Now(), UserID: "u-admin", Action: protocol.AuditKeyDeleted, Target: id,
 		Meta: map[string]any{"by": "admin"},
 	})

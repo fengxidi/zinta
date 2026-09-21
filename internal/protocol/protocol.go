@@ -5,8 +5,8 @@ package protocol
 
 import (
 	"crypto/rand"
+	"encoding/base64"
 	"fmt"
-	"math/big"
 	"time"
 )
 
@@ -77,14 +77,15 @@ func Now() time.Time {
 	return time.Now().UTC().Truncate(time.Millisecond)
 }
 
-// NewID returns a random base62 identifier such as "ag-k3f9d2x1ab7".
+// NewID returns a random identifier such as "ag-k3f9d2x1ab7c".
 // The prefix names the entity kind (u, k, ag, cs, tn, rn, ...).
+// The random suffix is a fixed-length 12-character base64url string.
 func NewID(prefix string) string {
-	var b [8]byte
+	var b [9]byte
 	if _, err := rand.Read(b[:]); err != nil {
 		// crypto/rand never fails on supported platforms; crashing loudly
 		// beats emitting guessable IDs.
 		panic(fmt.Sprintf("protocol: crypto/rand: %v", err))
 	}
-	return prefix + "-" + new(big.Int).SetBytes(b[:]).Text(62)
+	return prefix + "-" + base64.RawURLEncoding.EncodeToString(b[:])
 }

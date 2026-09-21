@@ -84,7 +84,7 @@ func (d *driver) Detect(ctx context.Context, cfg adapter.Config) (adapter.Detect
 // ChatStream runs `opencode run --format json ...`.
 func (d *driver) ChatStream(ctx context.Context, cfg adapter.Config, req adapter.ChatRequest) (iter.Seq[adapter.Event], error) {
 	bin := cfg.String("binary", "opencode")
-	workdir := expandHome(cfg.String("workdir", ""))
+	workdir := adapter.ExpandHome(cfg.String("workdir", ""))
 	if workdir != "" {
 		if st, err := os.Stat(workdir); err != nil || !st.IsDir() {
 			return nil, fmt.Errorf("opencode: workdir %s is not a directory", workdir)
@@ -170,7 +170,7 @@ func (d *driver) ChatStream(ctx context.Context, cfg adapter.Config, req adapter
 				msg = waitErr.Error()
 			}
 			if msg != "" {
-				yield(adapter.Event{Type: protocol.EventError, Text: "opencode: " + truncate(msg, 2000)})
+				yield(adapter.Event{Type: protocol.EventError, Text: "opencode: " + adapter.Truncate(msg, 2000)})
 				return
 			}
 			// step_finish may be missing on clean exit (known opencode bug);
@@ -240,20 +240,4 @@ func parseLine(line []byte) []adapter.Event {
 	}
 	// step_start, step_finish(reason:"tool-calls"), unknown → ignored.
 	return nil
-}
-
-func expandHome(p string) string {
-	if strings.HasPrefix(p, "~/") {
-		if home, err := os.UserHomeDir(); err == nil {
-			return home + p[1:]
-		}
-	}
-	return p
-}
-
-func truncate(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	return s[:n] + "…"
 }

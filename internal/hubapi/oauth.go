@@ -102,7 +102,7 @@ func (s *Server) handleOAuthLogin(prov oauthProvider) http.HandlerFunc {
 		}
 		g.mu.Unlock()
 
-		u, err := prov.AuthorizeURL(r.Context(), state, nonce, s256Challenge(verifier), redirectURI(r, prov.Name()))
+		u, err := prov.AuthorizeURL(r.Context(), state, nonce, s256Challenge(verifier), s.redirectURI(r, prov.Name()))
 		if err != nil {
 			s.log.Warn("hubapi: oauth authorize url", "provider", prov.Name(), "err", err)
 			redirectLoginError(w, r, "provider_unavailable")
@@ -136,7 +136,7 @@ func (s *Server) handleOAuthCallback(prov oauthProvider) http.HandlerFunc {
 
 		ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 		defer cancel()
-		ident, err := prov.FetchIdentity(ctx, code, ps.codeVerifier, ps.nonce, redirectURI(r, prov.Name()))
+		ident, err := prov.FetchIdentity(ctx, code, ps.codeVerifier, ps.nonce, s.redirectURI(r, prov.Name()))
 		if err != nil {
 			errCode := "exchange_failed"
 			if errors.Is(err, errIDTokenInvalid) {
@@ -165,7 +165,7 @@ func (s *Server) handleOAuthCallback(prov oauthProvider) http.HandlerFunc {
 			redirectLoginError(w, r, "account_disabled")
 			return
 		}
-		_ = s.st.AppendAudit(r.Context(), protocol.AuditEntry{
+		s.audit(protocol.AuditEntry{
 			At: protocol.Now(), UserID: user.ID, Action: protocol.AuditOAuthLogin,
 			Target: user.ID, IP: clientIP(r),
 			Meta: map[string]any{"provider": prov.Name(), "login": ident.Login, "subject": ident.Subject},
@@ -225,7 +225,7 @@ func (s *Server) handleExchange(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, r, err)
 		return
 	}
-	_ = s.st.AppendAudit(r.Context(), protocol.AuditEntry{
+	s.audit(protocol.AuditEntry{
 		At: protocol.Now(), UserID: user.ID, Action: protocol.AuditKeyCreated, Target: key.ID,
 		IP: clientIP(r), Meta: map[string]any{"name": key.Name, "via": "oauth"},
 	})
@@ -304,9 +304,13 @@ func (s *Server) lookupOAuthUser(ctx context.Context, provider string, id oauthI
 
 // ---- helpers ----
 
-// externalBaseURL reconstructs the hub's public URL from the request,
-// honouring the reverse proxy's X-Forwarded-Proto.
-func externalBaseURL(r *http.Request) string {
+// externalBaseURL returns the hub's public URL. When ExternalURL is configured
+// it takes precedence to prevent Host-header injection; otherwise it falls back
+// to the request's TLS info and Host.
+func (s *Server) externalBaseURL(r *http.Request) string {
+	if s.externalURL != "" {
+		return s.externalURL
+	}
 	scheme := "http"
 	if r.TLS != nil {
 		scheme = "https"
@@ -317,8 +321,8 @@ func externalBaseURL(r *http.Request) string {
 	return scheme + "://" + r.Host
 }
 
-func redirectURI(r *http.Request, provider string) string {
-	return externalBaseURL(r) + "/api/v1/auth/" + provider + "/callback"
+func (s *Server) redirectURI(r *http.Request, provider string) string {
+	return s.externalBaseURL(r) + "/api/v1/auth/" + provider + "/callback"
 }
 
 func randomHex(n int) string {
