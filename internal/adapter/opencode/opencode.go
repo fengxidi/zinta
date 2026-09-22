@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"iter"
 	"os"
 	"os/exec"
@@ -81,7 +82,9 @@ func (d *driver) Detect(ctx context.Context, cfg adapter.Config) (adapter.Detect
 	return adapter.DetectInfo{Version: version, Detail: version + " at " + path}, nil
 }
 
-// ChatStream runs `opencode run --format json ...`.
+// ChatStream runs the configured binary in streaming mode.
+// When binary is "opencode" (default), uses `--format json` for structured output.
+// Otherwise falls back to plain text mode (stdout capture).
 func (d *driver) ChatStream(ctx context.Context, cfg adapter.Config, req adapter.ChatRequest) (iter.Seq[adapter.Event], error) {
 	bin := cfg.String("binary", "opencode")
 	workdir := adapter.ExpandHome(cfg.String("workdir", ""))
@@ -91,15 +94,8 @@ func (d *driver) ChatStream(ctx context.Context, cfg adapter.Config, req adapter
 		}
 	}
 
-	args := []string{"run", "--format", "json"}
-	if model := cfg.String("model", ""); model != "" {
-		args = append(args, "--model", model)
-	}
-	if req.NativeSessionID != "" {
-		args = append(args, "--session", req.NativeSessionID)
-	}
-	args = append(args, cfg.StringSlice("args")...)
-	args = append(args, req.Prompt)
+	isOpencode := bin == "opencode"
+	args := d.buildArgs(cfg, req, isOpencode)
 
 	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Dir = workdir
@@ -119,6 +115,34 @@ func (d *driver) ChatStream(ctx context.Context, cfg adapter.Config, req adapter
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
 
+	if isOpencode {
+		return d.streamJSON(ctx, cmd, stdout, &stderr), nil
+	}
+	return d.streamPlain(ctx, cmd, stdout, &stderr), nil
+}
+
+// buildArgs constructs CLI arguments based on whether we're running
+// the native opencode binary or a generic CLI in plain-text mode.
+func (d *driver) buildArgs(cfg adapter.Config, req adapter.ChatRequest, isOpencode bool) []string {
+	var args []string
+	if isOpencode {
+		args = []string{"run", "--format", "json"}
+	} else {
+		args = []string{"-p"}
+	}
+	if model := cfg.String("model", ""); model != "" {
+		args = append(args, "--model", model)
+	}
+	if req.NativeSessionID != "" && isOpencode {
+		args = append(args, "--session", req.NativeSessionID)
+	}
+	args = append(args, cfg.StringSlice("args")...)
+	args = append(args, req.Prompt)
+	return args
+}
+
+// streamJSON parses opencode's native JSON streaming output.
+func (d *driver) streamJSON(ctx context.Context, cmd *exec.Cmd, stdout io.Reader, stderr *strings.Builder) iter.Seq[adapter.Event] {
 	return func(yield func(adapter.Event) bool) {
 		if err := cmd.Start(); err != nil {
 			yield(adapter.Event{Type: protocol.EventError, Text: "opencode: start: " + err.Error()})
@@ -146,15 +170,12 @@ func (d *driver) ChatStream(ctx context.Context, cfg adapter.Config, req adapter
 					full.WriteString(ev.Text)
 				case protocol.EventResult, protocol.EventError:
 					sawTerminal = true
-					// For result, prefer the event's own text; otherwise
-					// the accumulated text is already in full.
 					if ev.Type == protocol.EventResult && ev.Text != "" {
 						full.Reset()
 						full.WriteString(ev.Text)
 					}
 				}
 				if !yield(ev) {
-					// Consumer stopped early (ctx cancelled): reap quietly.
 					_ = cmd.Wait()
 					return
 				}
@@ -162,7 +183,7 @@ func (d *driver) ChatStream(ctx context.Context, cfg adapter.Config, req adapter
 		}
 		waitErr := cmd.Wait()
 		if ctx.Err() != nil {
-			return // cancellation already surfaced at a higher layer
+			return
 		}
 		if !sawTerminal {
 			msg := strings.TrimSpace(stderr.String())
@@ -173,11 +194,48 @@ func (d *driver) ChatStream(ctx context.Context, cfg adapter.Config, req adapter
 				yield(adapter.Event{Type: protocol.EventError, Text: "opencode: " + adapter.Truncate(msg, 2000)})
 				return
 			}
-			// step_finish may be missing on clean exit (known opencode bug);
-			// synthesise a result so the adapter contract holds.
 			yield(adapter.Event{Type: protocol.EventResult, Text: full.String(), SessionID: sessionID})
 		}
-	}, nil
+	}
+}
+
+// streamPlain captures plain-text stdout from a non-opencode binary.
+// It reads all output and emits it as a single result on exit.
+func (d *driver) streamPlain(ctx context.Context, cmd *exec.Cmd, stdout io.Reader, stderr *strings.Builder) iter.Seq[adapter.Event] {
+	return func(yield func(adapter.Event) bool) {
+		if err := cmd.Start(); err != nil {
+			yield(adapter.Event{Type: protocol.EventError, Text: "opencode: start: " + err.Error()})
+			return
+		}
+
+		var full strings.Builder
+		sc := bufio.NewScanner(stdout)
+		sc.Buffer(make([]byte, 0, 256<<10), 16<<20)
+		for sc.Scan() {
+			line := sc.Text()
+			if line != "" {
+				full.WriteString(line)
+				full.WriteByte('\n')
+				if !yield(adapter.Event{Type: protocol.EventText, Text: line + "\n"}) {
+					_ = cmd.Wait()
+					return
+				}
+			}
+		}
+		waitErr := cmd.Wait()
+		if ctx.Err() != nil {
+			return
+		}
+		if waitErr != nil {
+			msg := strings.TrimSpace(stderr.String())
+			if msg == "" {
+				msg = waitErr.Error()
+			}
+			yield(adapter.Event{Type: protocol.EventError, Text: adapter.Truncate(msg, 2000)})
+			return
+		}
+		yield(adapter.Event{Type: protocol.EventResult, Text: full.String()})
+	}
 }
 
 // sdkMessage is the subset of opencode stream-json events we consume.
