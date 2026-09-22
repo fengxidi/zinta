@@ -379,6 +379,15 @@ func (r *Runner) cancelTurn(reqID string) {
 
 // execTurn runs one turn through the local adapter and streams events back.
 func (r *Runner) execTurn(ctx context.Context, c *wsConn, f protocol.Frame) {
+	// Recover from adapter panics so the runner stays alive.
+	defer func() {
+		if rv := recover(); rv != nil {
+			msg := fmt.Sprintf("adapter panic: %v", rv)
+			_ = c.send(protocol.Frame{Type: protocol.FrameEnd, RequestID: f.RequestID,
+				Kind: protocol.EndKindError, Message: msg})
+		}
+	}()
+
 	// Serial execution per runner (design §7.2 backpressure).
 	r.turnMu.Lock()
 	defer r.turnMu.Unlock()
