@@ -53,12 +53,32 @@ export function truncate(s, n = 60) {
   return s.length > n ? s.slice(0, n) + '…' : s
 }
 
-/** 复制到剪贴板,失败时降级为选中展示(返回是否成功)。 */
+/** 复制到剪贴板,失败时降级为 execCommand(返回是否成功)。 */
 export async function copyText(text) {
   try {
     await navigator.clipboard.writeText(text)
     return true
   } catch {
-    return false
+    // Fallback for non-HTTPS contexts
+    return fallbackCopy(text)
   }
+}
+
+function fallbackCopy(text) {
+  const ta = document.createElement('textarea')
+  ta.value = text
+  ta.style.position = 'fixed'
+  ta.style.left = '-9999px'
+  ta.style.top = '-9999px'
+  document.body.appendChild(ta)
+  ta.focus()
+  ta.select()
+  let ok = false
+  try {
+    ok = document.execCommand('copy')
+  } catch {
+    // ignore
+  }
+  document.body.removeChild(ta)
+  return ok
 }
