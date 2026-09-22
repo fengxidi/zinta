@@ -125,6 +125,9 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /api/v1/agents/{id}/shares", s.authUser(s.handleListShares))
 	mux.Handle("PUT /api/v1/agents/{id}/shares/{username}", s.authUser(s.handleAddShare))
 	mux.Handle("DELETE /api/v1/agents/{id}/shares/{username}", s.authUser(s.handleRemoveShare))
+	mux.Handle("PUT /api/v1/agents/{id}/share-link", s.authUser(s.handleGenerateShareLink))
+	mux.Handle("DELETE /api/v1/agents/{id}/share-link", s.authUser(s.handleDeleteShareLink))
+	mux.Handle("POST /api/v1/shares/{token}/accept", s.authUser(s.handleAcceptShare))
 
 	// Sessions.
 	mux.Handle("POST /api/v1/sessions", s.authUser(s.handleCreateSession))
@@ -157,6 +160,7 @@ func (s *Server) Handler() http.Handler {
 	// External login (OAuth/OIDC): each provider's endpoints are mounted only
 	// when configured (unmounted => 404); /providers is always available.
 	mux.HandleFunc("GET /api/v1/auth/providers", s.handleAuthProviders)
+	mux.Handle("GET /api/v1/auth/me", s.authUser(s.handleMe))
 	if s.oauth != nil {
 		if p, ok := s.oauth.providers["github"]; ok {
 			mux.HandleFunc("GET /api/v1/auth/github/login", s.handleOAuthLogin(p))

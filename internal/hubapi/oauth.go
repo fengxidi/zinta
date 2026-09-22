@@ -247,6 +247,15 @@ func (s *Server) handleAuthProviders(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, resp)
 }
 
+// handleMe implements GET /api/v1/auth/me: returns the current user's info.
+func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
+	u := userOf(r)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"id":   u.ID,
+		"name": u.Name,
+	})
+}
+
 // ---- user mapping ----
 
 // upsertOAuthUser maps an external identity to a local account: lookup by
