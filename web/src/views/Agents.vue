@@ -1,11 +1,13 @@
 <script setup>
 import { computed, inject, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { api } from '../api.js'
-import { fmtSince, fmtTime, statusClass, truncate } from '../utils.js'
+import { api, generateShareLink, deleteShareLink } from '../api.js'
+import { fmtSince, fmtTime, statusClass, truncate, copyText } from '../utils.js'
 
 const { t } = useI18n()
 const toast = inject('toast')
+const currentUser = inject('userName')
+const currentUserId = inject('userId')
 
 const agents = ref([])
 const loading = ref(false)
@@ -83,11 +85,14 @@ const shareTarget = ref(null)
 const shareList = ref([])
 const shareInput = ref('')
 const shareBusy = ref(false)
+const shareLinkToken = ref('')
+const shareLinkBusy = ref(false)
 
 async function openShare(a) {
   shareTarget.value = a
   shareInput.value = ''
   shareList.value = []
+  shareLinkToken.value = a.shareToken || ''
   try {
     const res = await api(`/api/v1/agents/${a.id}/shares`)
     shareList.value = res.shares || []
@@ -95,6 +100,45 @@ async function openShare(a) {
     toast(e.code === 'forbidden' ? t('agents.shareOnlyOwner') : e.message, 'err')
     shareTarget.value = null
   }
+}
+
+async function genShareLink() {
+  if (!shareTarget.value) return
+  shareLinkBusy.value = true
+  try {
+    const token = await generateShareLink(shareTarget.value.id)
+    shareLinkToken.value = token
+    shareTarget.value.shareToken = token
+    toast(t('agents.shareLinkGenerated'), 'ok')
+  } catch (e) {
+    toast(e.message, 'err')
+  } finally {
+    shareLinkBusy.value = false
+  }
+}
+
+async function removeShareLink() {
+  if (!shareTarget.value) return
+  shareLinkBusy.value = true
+  try {
+    await deleteShareLink(shareTarget.value.id)
+    shareLinkToken.value = ''
+    shareTarget.value.shareToken = ''
+    toast(t('agents.shareLinkRemoved'), 'ok')
+  } catch (e) {
+    toast(e.message, 'err')
+  } finally {
+    shareLinkBusy.value = false
+  }
+}
+
+function shareLinkUrl() {
+  return `${location.origin}/ui/?share=${shareLinkToken.value}`
+}
+
+async function copyShareLink() {
+  const ok = await copyText(shareLinkUrl())
+  toast(ok ? t('common.copied') : t('common.copyFailed'), ok ? 'ok' : 'err')
 }
 
 async function addShare() {
@@ -230,6 +274,10 @@ function cfgSummary(a) {
 }
 
 function isOwner(a) {
+  return a.ownerId === currentUserId.value
+}
+
+function hasEditableCfg(a) {
   return !!a.conn?.native || !!a.conn?.endpoint
 }
 
@@ -290,7 +338,7 @@ onMounted(() => load(''))
           <td class="muted">{{ truncate(a.description, 40) || '-' }}</td>
           <td>
             <button
-              v-if="isOwner(a)"
+              v-if="isOwner(a) && hasEditableCfg(a)"
               class="btn sm"
               style="margin-right: 4px"
               :title="t('agents.editCfg')"
@@ -312,9 +360,11 @@ onMounted(() => load(''))
                 <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
               </svg>
             </button>
-            <button class="btn sm" style="margin-left: 4px" @click="checkAgent(a)">{{ t('agents.check') }}</button>
-            <button class="btn sm" style="margin-left: 4px" @click="openShare(a)">{{ t('agents.share') }}</button>
-            <button class="btn sm danger" style="margin-left: 4px" @click="removeAgent(a)">{{ t('common.delete') }}</button>
+            <template v-if="isOwner(a)">
+              <button class="btn sm" style="margin-left: 4px" @click="checkAgent(a)">{{ t('agents.check') }}</button>
+              <button v-if="a.visibility !== 'public'" class="btn sm" style="margin-left: 4px" @click="openShare(a)">{{ t('agents.share') }}</button>
+              <button class="btn sm danger" style="margin-left: 4px" @click="removeAgent(a)">{{ t('common.delete') }}</button>
+            </template>
           </td>
         </tr>
       </tbody>
@@ -338,6 +388,20 @@ onMounted(() => load(''))
         <input v-model="shareInput" type="text" :placeholder="t('agents.sharePlaceholder')" style="flex: 1" @keyup.enter="addShare" />
         <button class="btn primary" :disabled="shareBusy" @click="addShare">{{ t('common.add') }}</button>
       </div>
+
+      <!-- Share Link Section -->
+      <div style="margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border)">
+        <div class="muted" style="font-size: 12.5px; margin-bottom: 6px">{{ t('agents.shareLinkTitle') }}</div>
+        <div v-if="shareLinkToken" class="row" style="gap: 6px">
+          <input :value="shareLinkUrl()" readonly style="flex: 1; font-size: 12px" @click="$event.target.select()" />
+          <button class="btn sm" @click="copyShareLink">{{ t('common.copy') }}</button>
+          <button class="btn sm danger" :disabled="shareLinkBusy" @click="removeShareLink">{{ t('common.remove') }}</button>
+        </div>
+        <div v-else>
+          <button class="btn sm primary" :disabled="shareLinkBusy" @click="genShareLink">{{ t('agents.shareLinkGenerate') }}</button>
+        </div>
+      </div>
+
       <table class="tbl" v-if="shareList.length" style="margin-top: 10px">
         <thead>
           <tr>

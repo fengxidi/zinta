@@ -87,6 +87,11 @@ export async function verifyToken(token) {
   }
 }
 
+/** Fetch the current user's info. */
+export async function fetchMe() {
+  return api('/api/v1/auth/me')
+}
+
 /** 探测当前 token 是否具备 admin 能力。 */
 export async function detectAdmin() {
   try {
@@ -170,4 +175,20 @@ export async function streamMessage(path, body, onEvent) {
     throw new ApiError('stream_error', t('api.streamError'), 0)
   }
   return endFrame
+}
+
+/** Generate or regenerate a share link token for an agent. */
+export async function generateShareLink(agentId) {
+  const data = await api(`/api/v1/agents/${agentId}/share-link`, { method: 'PUT' })
+  return data.shareToken
+}
+
+/** Remove the share link token for an agent. */
+export async function deleteShareLink(agentId) {
+  await api(`/api/v1/agents/${agentId}/share-link`, { method: 'DELETE' })
+}
+
+/** Accept a share via token (from a share link). */
+export async function acceptShare(token) {
+  return api(`/api/v1/shares/${token}/accept`, { method: 'POST' })
 }

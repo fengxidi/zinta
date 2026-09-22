@@ -3,8 +3,10 @@ import { computed, onMounted, onUnmounted, provide, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
   api,
+  acceptShare,
   clearToken,
   detectAdmin,
+  fetchMe,
   getToken,
   setToken,
   setUnauthorizedHandler,
@@ -26,6 +28,7 @@ const isAdmin = ref(false)
 const adminChecked = ref(false)
 const hubHost = location.host
 const userName = ref(localStorage.getItem('agent_registry_user') || '')
+const userId = ref(localStorage.getItem('agent_registry_user_id') || '')
 
 /* ---------- hash 路由(VIEWS 必须先于 view 初始化声明,避免 TDZ) ---------- */
 const VIEWS = {
@@ -87,6 +90,8 @@ function toast(message, kind = '') {
 }
 provide('toast', toast)
 provide('isAdmin', isAdmin)
+provide('userName', userName)
+provide('userId', userId)
 
 /* ---------- 登录 / 登出 ---------- */
 async function afterLogin() {
@@ -94,16 +99,31 @@ async function afterLogin() {
   adminChecked.value = false
   isAdmin.value = await detectAdmin()
   adminChecked.value = true
+  await loadUserName()
   if (!VIEWS[view.value] || (VIEWS[view.value].admin && !isAdmin.value)) {
     location.hash = '#/overview'
     view.value = 'overview'
   }
 }
 
+async function loadUserName() {
+  try {
+    const me = await fetchMe()
+    userName.value = me.name || ''
+    userId.value = me.id || ''
+    if (userName.value) localStorage.setItem('agent_registry_user', userName.value)
+    if (userId.value) localStorage.setItem('agent_registry_user_id', userId.value)
+  } catch {
+    // best effort
+  }
+}
+
 function logout() {
   clearToken()
   localStorage.removeItem('agent_registry_user')
+  localStorage.removeItem('agent_registry_user_id')
   userName.value = ''
+  userId.value = ''
   authed.value = false
   isAdmin.value = false
   adminChecked.value = false
@@ -146,8 +166,27 @@ onMounted(async () => {
   if (authed.value) {
     isAdmin.value = await detectAdmin()
     adminChecked.value = true
+    await loadUserName()
+    await handleShareAccept()
   }
 })
+
+// 处理 ?share={token} 参数：自动接受分享邀请
+async function handleShareAccept() {
+  const params = new URLSearchParams(location.search)
+  const token = params.get('share')
+  if (!token) return
+  try {
+    const res = await acceptShare(token)
+    toast(t('agents.shareAccepted', { name: res.agentName }), 'ok')
+  } catch (e) {
+    toast(e.message || t('agents.shareAcceptFailed'), 'err')
+  }
+  // 清除 URL 中的 share 参数并跳转至 agents 页面
+  location.search = ''
+  location.hash = '#/agents'
+  view.value = 'agents'
+}
 </script>
 
 <template>
