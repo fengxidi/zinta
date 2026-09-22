@@ -51,6 +51,7 @@ type Agent struct {
 	Description string     `json:"description"`
 	Visibility  string     `json:"visibility"` // private | public
 	Conn        Conn       `json:"conn"`
+	ShareToken  string     `json:"shareToken,omitempty"`
 	Status      string     `json:"status"` // online | offline | disabled
 	RunnerID    string     `json:"runnerId,omitempty"`
 	LastCheck   *LastCheck `json:"lastCheck,omitempty"`

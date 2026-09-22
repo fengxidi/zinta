@@ -602,6 +602,17 @@ func (m *MemStore) sharedWithLocked(agentID, userID string) bool {
 	return ok
 }
 
+func (m *MemStore) AgentByShareToken(_ context.Context, token string) (protocol.Agent, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for _, a := range m.agents {
+		if a.ShareToken != "" && a.ShareToken == token {
+			return a, nil
+		}
+	}
+	return protocol.Agent{}, fmt.Errorf("%w: agent", protocol.ErrNotFound)
+}
+
 // ---- Sessions ----
 
 func (m *MemStore) CreateSession(_ context.Context, s protocol.Session) error {

@@ -212,6 +212,13 @@ var migrations = []migration{{
 	statements: []string{
 		`ALTER TABLE agents ADD COLUMN conn_runner_binding VARCHAR(32) NOT NULL DEFAULT ''`,
 	},
+}, {
+	// v6: share token — per-agent invite link token.
+	version: 6,
+	statements: []string{
+		`ALTER TABLE agents ADD COLUMN share_token VARCHAR(48) NULL DEFAULT NULL`,
+		`CREATE UNIQUE INDEX idx_agents_share_token ON agents(share_token)`,
+	},
 }}
 
 func isDup(err error) bool {
@@ -540,7 +547,7 @@ func (m *MySQL) TouchAPIKey(ctx context.Context, id string, at time.Time) error 
 // ---- Agents ----
 
 const agentCols = `id, name, owner_id, type, description, visibility, conn_mode, conn_native,
-	endpoint, conn_runner_binding, status, runner_id, last_check, created_at, updated_at`
+	endpoint, conn_runner_binding, share_token, status, runner_id, last_check, created_at, updated_at`
 
 func (m *MySQL) CreateAgent(ctx context.Context, a protocol.Agent) error {
 	native, err := marshalJSON(a.Conn.Native)
@@ -553,9 +560,9 @@ func (m *MySQL) CreateAgent(ctx context.Context, a protocol.Agent) error {
 	}
 	_, err = m.db.ExecContext(ctx,
 		`INSERT INTO agents(`+agentCols+`)
-		 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)`,
+		 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)`,
 		a.ID, a.Name, a.OwnerID, a.Type, a.Description, a.Visibility, a.Conn.Mode, native,
-		a.Conn.Endpoint, a.Conn.RunnerBinding, a.Status, lastCheck, a.CreatedAt, a.UpdatedAt)
+		a.Conn.Endpoint, a.Conn.RunnerBinding, nullable(a.ShareToken), a.Status, lastCheck, a.CreatedAt, a.UpdatedAt)
 	if isDup(err) {
 		return fmt.Errorf("%w: agent %q exists", protocol.ErrConflict, a.Name)
 	}
@@ -574,9 +581,9 @@ func (m *MySQL) AgentByName(ctx context.Context, ownerID, name string) (protocol
 func (m *MySQL) scanAgent(row *sql.Row) (protocol.Agent, error) {
 	var a protocol.Agent
 	var native, lastCheck []byte
-	var runnerID sql.NullString
+	var runnerID, shareToken sql.NullString
 	err := row.Scan(&a.ID, &a.Name, &a.OwnerID, &a.Type, &a.Description, &a.Visibility,
-		&a.Conn.Mode, &native, &a.Conn.Endpoint, &a.Conn.RunnerBinding,
+		&a.Conn.Mode, &native, &a.Conn.Endpoint, &a.Conn.RunnerBinding, &shareToken,
 		&a.Status, &runnerID, &lastCheck, &a.CreatedAt, &a.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return protocol.Agent{}, fmt.Errorf("%w: agent", protocol.ErrNotFound)
@@ -592,6 +599,9 @@ func (m *MySQL) scanAgent(row *sql.Row) (protocol.Agent, error) {
 	}
 	if runnerID.Valid {
 		a.RunnerID = runnerID.String
+	}
+	if shareToken.Valid {
+		a.ShareToken = shareToken.String
 	}
 	return a, nil
 }
@@ -652,9 +662,9 @@ func (m *MySQL) ListAgents(ctx context.Context, f AgentFilter) (protocol.Page[pr
 func (m *MySQL) scanAgentRows(rows *sql.Rows) (protocol.Agent, error) {
 	var a protocol.Agent
 	var native, lastCheck []byte
-	var runnerID sql.NullString
+	var runnerID, shareToken sql.NullString
 	err := rows.Scan(&a.ID, &a.Name, &a.OwnerID, &a.Type, &a.Description, &a.Visibility,
-		&a.Conn.Mode, &native, &a.Conn.Endpoint, &a.Conn.RunnerBinding, &a.Status, &runnerID, &lastCheck, &a.CreatedAt, &a.UpdatedAt)
+		&a.Conn.Mode, &native, &a.Conn.Endpoint, &a.Conn.RunnerBinding, &shareToken, &a.Status, &runnerID, &lastCheck, &a.CreatedAt, &a.UpdatedAt)
 	if err != nil {
 		return protocol.Agent{}, err
 	}
@@ -666,6 +676,9 @@ func (m *MySQL) scanAgentRows(rows *sql.Rows) (protocol.Agent, error) {
 	}
 	if runnerID.Valid {
 		a.RunnerID = runnerID.String
+	}
+	if shareToken.Valid {
+		a.ShareToken = shareToken.String
 	}
 	return a, nil
 }
@@ -767,9 +780,9 @@ func (m *MySQL) UpdateAgent(ctx context.Context, a protocol.Agent) error {
 	}
 	res, err := m.db.ExecContext(ctx,
 		`UPDATE agents SET name=?, type=?, description=?, visibility=?, conn_mode=?, conn_native=?,
-		 endpoint=?, conn_runner_binding=?, status=?, runner_id=?, last_check=?, updated_at=? WHERE id=?`,
+		 endpoint=?, conn_runner_binding=?, share_token=?, status=?, runner_id=?, last_check=?, updated_at=? WHERE id=?`,
 		a.Name, a.Type, a.Description, a.Visibility, a.Conn.Mode, native,
-		a.Conn.Endpoint, a.Conn.RunnerBinding, a.Status, nullable(a.RunnerID), lastCheck, a.UpdatedAt, a.ID)
+		a.Conn.Endpoint, a.Conn.RunnerBinding, nullable(a.ShareToken), a.Status, nullable(a.RunnerID), lastCheck, a.UpdatedAt, a.ID)
 	if isDup(err) {
 		return fmt.Errorf("%w: agent %q exists", protocol.ErrConflict, a.Name)
 	}
@@ -888,6 +901,11 @@ func (m *MySQL) IsAgentSharedWith(ctx context.Context, agentID, userID string) (
 		`SELECT COUNT(*) FROM agent_shares WHERE agent_id = ? AND user_id = ?`,
 		agentID, userID).Scan(&n)
 	return n > 0, err
+}
+
+func (m *MySQL) AgentByShareToken(ctx context.Context, token string) (protocol.Agent, error) {
+	return m.scanAgent(m.db.QueryRowContext(ctx,
+		`SELECT `+agentCols+` FROM agents WHERE share_token = ? AND share_token IS NOT NULL`, token))
 }
 
 // ---- Sessions ----

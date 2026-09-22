@@ -65,6 +65,7 @@ type Store interface {
 	RemoveAgentShare(ctx context.Context, agentID, userID string) error
 	ListAgentShares(ctx context.Context, agentID string) ([]protocol.AgentShare, error)
 	IsAgentSharedWith(ctx context.Context, agentID, userID string) (bool, error)
+	AgentByShareToken(ctx context.Context, token string) (protocol.Agent, error)
 
 	// Sessions
 	CreateSession(ctx context.Context, s protocol.Session) error
