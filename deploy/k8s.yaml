@@ -103,7 +103,7 @@ spec:
         runAsGroup: 1000
       containers:
         - name: hub
-          image: agent-hub:v0.6.1   # TODO: 替换为你推送的 tag
+          image: agent-hub:v0.7.0   # TODO: 替换为你推送的 tag
           imagePullPolicy: IfNotPresent
           args:
             - hub
