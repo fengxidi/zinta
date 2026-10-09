@@ -16,7 +16,7 @@ LDFLAGS := -s -w -X agentregistry/internal/protocol.Version=$(VERSION)
 
 .DEFAULT_GOAL := help
 
-.PHONY: help build test race vet fmt fmt-check lint tidy ci clean docker docker-hub docker-push docker-web docker-web-push docker-web-run push web-install web-build web-dev
+.PHONY: help build test race vet fmt fmt-check lint tidy ci clean docker docker-hub docker-push docker-web docker-web-push docker-web-run push web-install web-build web-dev genquery
 
 help: ## 显示本帮助
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z_-]+:.*## / {printf "  \033[36m%-16s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -48,6 +48,9 @@ tidy: ## go mod tidy
 	$(GO) mod tidy
 
 ci: fmt-check vet test ## CI 入口:格式 + 静态检查 + 测试
+
+genquery: ## 生成 GORM Gen 类型安全查询代码
+	$(GO) run ./cmd/genquery
 
 # ---- 前端(web/ 构建产物输出到 internal/hubui/static,由 Go embed)----
 

@@ -190,6 +190,7 @@
     "myTitle": "我的 API Keys",
     "namePlaceholder": "key 名称,如 laptop / ci",
     "createBtn": "创建 key",
+    "createRunnerBtn": "创建 Runner Key",
     "creating": "创建中…",
     "inputRequired": "请输入 key 名称(用途备注)",
     "created": "API key 创建成功",

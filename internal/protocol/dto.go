@@ -4,34 +4,38 @@ import "time"
 
 // User is a registry account.
 type User struct {
-	ID          string    `json:"id"`
-	Name        string    `json:"name"`
-	IsAdmin     bool      `json:"isAdmin"`
-	IsDisabled  bool      `json:"isDisabled,omitempty"` // disabled accounts cannot authenticate
-	GitHubID    int64     `json:"githubId,omitempty"`   // 0 = not linked to GitHub
-	GitHubLogin string    `json:"githubLogin,omitempty"`
-	OIDCIssuer  string    `json:"oidcIssuer,omitempty"`
-	OIDCSubject string    `json:"oidcSubject,omitempty"`
-	CreatedAt   time.Time `json:"createdAt"`
+	ID          string    `gorm:"primaryKey;size:32" json:"id"`
+	Name        string    `gorm:"uniqueIndex:uk_users_name;size:64;not null" json:"name"`
+	IsAdmin     bool      `gorm:"default:false;not null" json:"isAdmin"`
+	IsDisabled  bool      `gorm:"default:false;not null" json:"isDisabled,omitempty"`
+	GitHubID    int64     `gorm:"uniqueIndex:uk_users_github;default:0" json:"githubId,omitempty"`
+	GitHubLogin string    `gorm:"size:64" json:"githubLogin,omitempty"`
+	OIDCIssuer  string    `gorm:"size:256" json:"oidcIssuer,omitempty"`
+	OIDCSubject string    `gorm:"size:256" json:"oidcSubject,omitempty"`
+	CreatedAt   time.Time `gorm:"not null" json:"createdAt"`
 }
+
+func (User) TableName() string { return "users" }
 
 // APIKey is a bearer credential. TokenHash never leaves the store.
 type APIKey struct {
-	ID         string     `json:"id"`
-	UserID     string     `json:"userId"`
-	Name       string     `json:"name"`
-	TokenHash  string     `json:"-"`
-	Scope      string     `json:"scope"` // user | runner
-	CreatedAt  time.Time  `json:"createdAt"`
+	ID         string     `gorm:"primaryKey;size:32" json:"id"`
+	UserID     string     `gorm:"size:32;not null;index:idx_keys_user" json:"userId"`
+	Name       string     `gorm:"size:64;not null" json:"name"`
+	TokenHash  string     `gorm:"uniqueIndex;size:64;not null" json:"-"`
+	Scope      string     `gorm:"size:16;not null;default:'user'" json:"scope"`
+	CreatedAt  time.Time  `gorm:"not null" json:"createdAt"`
 	LastUsedAt *time.Time `json:"lastUsedAt,omitempty"`
 }
 
+func (APIKey) TableName() string { return "api_keys" }
+
 // Conn describes how the registry reaches the agent (design §3.1).
 type Conn struct {
-	Mode          string         `json:"mode"`                    // ws-connector | http-direct
-	Native        map[string]any `json:"native,omitempty"`        // host-native config; owner-only
-	Endpoint      string         `json:"endpoint,omitempty"`      // required for http-direct
-	RunnerBinding string         `json:"runnerBinding,omitempty"` // bound runner-id; empty = any runner
+	Mode          string         `json:"mode"`
+	Native        map[string]any `json:"native,omitempty"`
+	Endpoint      string         `json:"endpoint,omitempty"`
+	RunnerBinding string         `json:"runnerBinding,omitempty"`
 }
 
 // LastCheck is the most recent health-check outcome.
@@ -43,21 +47,23 @@ type LastCheck struct {
 
 // Agent is a registration record.
 type Agent struct {
-	ID          string     `json:"id"`
-	Name        string     `json:"name"` // unique per owner
-	OwnerID     string     `json:"ownerId"`
-	OwnerName   string     `json:"owner,omitempty"` // display helper, filled by the hub
-	Type        string     `json:"type"`
-	Description string     `json:"description"`
-	Visibility  string     `json:"visibility"` // private | public
-	Conn        Conn       `json:"conn"`
-	ShareToken  string     `json:"shareToken,omitempty"`
-	Status      string     `json:"status"` // online | offline | disabled
-	RunnerID    string     `json:"runnerId,omitempty"`
-	LastCheck   *LastCheck `json:"lastCheck,omitempty"`
-	CreatedAt   time.Time  `json:"createdAt"`
-	UpdatedAt   time.Time  `json:"updatedAt"`
+	ID          string     `gorm:"primaryKey;size:32" json:"id"`
+	Name        string     `gorm:"size:64;not null;uniqueIndex:uk_agents_owner_name" json:"name"`
+	OwnerID     string     `gorm:"size:32;not null;uniqueIndex:uk_agents_owner_name" json:"ownerId"`
+	OwnerName   string     `gorm:"-" json:"owner,omitempty"` // display helper, filled by the hub
+	Type        string     `gorm:"size:32;not null" json:"type"`
+	Description string     `gorm:"size:512;not null;default:''" json:"description"`
+	Visibility  string     `gorm:"size:16;not null;default:'private';index:idx_agents_list" json:"visibility"`
+	Conn        Conn       `gorm:"serializer:json" json:"conn"`
+	ShareToken  string     `gorm:"uniqueIndex:idx_agents_share_token;size:48" json:"shareToken,omitempty"`
+	Status      string     `gorm:"size:16;not null;default:'offline';index:idx_agents_list" json:"status"`
+	RunnerID    string     `gorm:"size:32" json:"runnerId,omitempty"`
+	LastCheck   *LastCheck `gorm:"serializer:json" json:"lastCheck,omitempty"`
+	CreatedAt   time.Time  `gorm:"not null" json:"createdAt"`
+	UpdatedAt   time.Time  `gorm:"not null" json:"updatedAt"`
 }
+
+func (Agent) TableName() string { return "agents" }
 
 // FQName renders "owner/name", the user-facing reference of an agent.
 func (a Agent) FQName() string { return a.OwnerName + "/" + a.Name }
@@ -70,47 +76,54 @@ func (a Agent) Sanitized() Agent {
 		a.Conn.Endpoint = ""
 	}
 	a.RunnerID = ""
+	a.ShareToken = "" // non-owner must not see invite tokens
 	return a
 }
 
 // Session is a multi-turn conversation with one agent.
 type Session struct {
-	ID              string    `json:"id"`
-	AgentID         string    `json:"agentId"`
-	UserID          string    `json:"userId"`
-	NativeSessionID string    `json:"nativeSessionId,omitempty"` // adapter-reported id
-	Status          string    `json:"status"`                    // active | closed
-	Title           string    `json:"title"`
-	Turns           int       `json:"turns"`
-	CreatedAt       time.Time `json:"createdAt"`
-	UpdatedAt       time.Time `json:"updatedAt"`
+	ID              string    `gorm:"primaryKey;size:32" json:"id"`
+	AgentID         string    `gorm:"size:32;not null;index:idx_sessions_list" json:"agentId"`
+	UserID          string    `gorm:"size:32;not null;index:idx_sessions_list" json:"userId"`
+	NativeSessionID string    `gorm:"size:191;not null;default:''" json:"nativeSessionId,omitempty"`
+	Status          string    `gorm:"size:16;not null;default:'active'" json:"status"`
+	Title           string    `gorm:"size:256;not null;default:''" json:"title"`
+	Turns           int       `gorm:"not null;default:0" json:"turns"`
+	CreatedAt       time.Time `gorm:"not null" json:"createdAt"`
+	UpdatedAt       time.Time `gorm:"not null" json:"updatedAt"`
 }
+
+func (Session) TableName() string { return "sessions" }
 
 // Turn is one "prompt -> full answer" execution unit.
 type Turn struct {
-	ID           string     `json:"id"`
-	SessionID    string     `json:"sessionId"`
-	Seq          int        `json:"seq"`
-	PromptDigest string     `json:"promptDigest"` // first 512 bytes of the prompt
-	Status       string     `json:"status"`       // queued | streaming | done | error | canceled
-	Error        string     `json:"error,omitempty"`
-	EventsCount  int        `json:"eventsCount"`
-	TextLen      int        `json:"textLen"`
-	CreatedAt    time.Time  `json:"createdAt"`
+	ID           string     `gorm:"primaryKey;size:32" json:"id"`
+	SessionID    string     `gorm:"size:32;not null;index:idx_turns_session" json:"sessionId"`
+	Seq          int        `gorm:"not null" json:"seq"`
+	PromptDigest string     `gorm:"size:512;not null" json:"promptDigest"`
+	Status       string     `gorm:"size:16;not null" json:"status"`
+	Error        string     `gorm:"size:1024" json:"error,omitempty"`
+	EventsCount  int        `gorm:"not null;default:0" json:"eventsCount"`
+	TextLen      int        `gorm:"not null;default:0" json:"textLen"`
+	CreatedAt    time.Time  `gorm:"not null" json:"createdAt"`
 	StartedAt    *time.Time `json:"startedAt,omitempty"`
 	FinishedAt   *time.Time `json:"finishedAt,omitempty"`
 }
 
+func (Turn) TableName() string { return "turns" }
+
 // AuditEntry is one append-only audit record (design §15.3).
 type AuditEntry struct {
-	ID     int64          `json:"id"`
-	At     time.Time      `json:"at"`
-	UserID string         `json:"userId,omitempty"`
-	Action string         `json:"action"`
-	Target string         `json:"target,omitempty"`
-	IP     string         `json:"ip,omitempty"`
-	Meta   map[string]any `json:"meta,omitempty"`
+	ID     int64          `gorm:"primaryKey;autoIncrement" json:"id"`
+	At     time.Time      `gorm:"not null" json:"at"`
+	UserID string         `gorm:"size:32" json:"userId,omitempty"`
+	Action string         `gorm:"size:32;not null" json:"action"`
+	Target string         `gorm:"size:64" json:"target,omitempty"`
+	IP     string         `gorm:"size:64" json:"ip,omitempty"`
+	Meta   map[string]any `gorm:"serializer:json" json:"meta,omitempty"`
 }
+
+func (AuditEntry) TableName() string { return "audit_log" }
 
 // Audit action names.
 const (
@@ -129,8 +142,16 @@ const (
 	AuditUserDeleted  = "user_deleted"
 )
 
-// AgentShare grants one user access to a private agent
-// (design: user-sharing-design.md).
+// AgentShareRecord is the DB row for agent_shares (join table).
+type AgentShareRecord struct {
+	AgentID   string    `gorm:"primaryKey;size:32" json:"agentId"`
+	UserID    string    `gorm:"primaryKey;size:32" json:"userId"`
+	CreatedAt time.Time `gorm:"not null" json:"createdAt"`
+}
+
+func (AgentShareRecord) TableName() string { return "agent_shares" }
+
+// AgentShare is the API-facing view (with user name resolved).
 type AgentShare struct {
 	UserID    string    `json:"userId"`
 	UserName  string    `json:"userName"`

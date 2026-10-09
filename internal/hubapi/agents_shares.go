@@ -188,6 +188,8 @@ func (s *Server) handleAcceptShare(w http.ResponseWriter, r *http.Request) {
 
 func generateShareToken() string {
 	b := make([]byte, 16)
-	_, _ = rand.Read(b)
+	if _, err := rand.Read(b); err != nil {
+		panic(fmt.Sprintf("hubapi: crypto/rand: %v", err))
+	}
 	return "sh_" + hex.EncodeToString(b)
 }

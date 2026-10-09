@@ -119,11 +119,13 @@ func (s *Service) Start(ctx context.Context, req Request) (*Stream, error) {
 		s.unlockSession(session.ID)
 		return nil, fmt.Errorf("store: create turn: %w", err)
 	}
-	_ = s.st.AppendAudit(ctx, protocol.AuditEntry{
+	if err := s.st.AppendAudit(ctx, protocol.AuditEntry{
 		At: protocol.Now(), UserID: req.User.ID, Action: protocol.AuditChat,
 		Target: req.Agent.ID, IP: req.IP,
 		Meta: map[string]any{"sessionId": session.ID, "turnId": turn.ID, "agent": req.Agent.Name},
-	})
+	}); err != nil {
+		s.log.Warn("chatrunner: audit write failed", "turn", turn.ID, "err", err)
+	}
 	timeout := agentTimeout(req.Agent)
 	tctx, cancel := context.WithTimeout(ctx, timeout)
 
@@ -163,11 +165,12 @@ func (s *Service) dispatch(ctx context.Context, req Request, session protocol.Se
 
 // dispatchHTTP runs a http-direct agent in the hub process (design §6.5).
 func (s *Service) dispatchHTTP(ctx context.Context, req Request, session protocol.Session) (<-chan protocol.Event, error) {
-	drv, err := adapter.Open(req.Agent.Type, adapter.Config{Raw: req.Agent.Conn.Native})
+	cfg := adapter.Config{Raw: req.Agent.Conn.Native}
+	drv, err := adapter.Open(req.Agent.Type, cfg)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", protocol.ErrAdapter, err)
 	}
-	seq, err := drv.ChatStream(ctx, adapter.Config{Raw: req.Agent.Conn.Native}, adapter.ChatRequest{
+	seq, err := drv.ChatStream(ctx, cfg, adapter.ChatRequest{
 		Prompt:          req.Prompt,
 		NativeSessionID: session.NativeSessionID,
 	})

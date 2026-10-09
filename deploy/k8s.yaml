@@ -49,7 +49,7 @@ stringData:
   # DSN 按【最后一个 @】切分:直接写 user:password@tcp(...),密码中的 @ 无需转义;
   # 若密码以 @ 结尾,分隔符前会出现相邻的 @@(属正常现象),而不是多写一个 @。
   # 建议使用专用账号(仅授权目标库):CREATE USER 'agentctl'@'%' IDENTIFIED BY '<密码>'; GRANT ALL ON `hub-test`.* TO 'agentctl'@'%';
-  mysql-dsn: "root:CHANGE_ME@tcp(mysql.hub-test.svc.cluster.local:3306)/hub-test?parseTime=true&loc=UTC&charset=utf8mb4"
+  mysql-dsn: "root:CHANGE_ME@tcp(mysql.obi.svc.cluster.local:3306)/hub-test?parseTime=true&loc=UTC&charset=utf8mb4"
   # ── GitHub 登录(可选)──────────────────────────────────────
   # GitHub 登录(可选;支持 OAuth App 或 GitHub App):凭据填入即启用,留空则关闭(端点不存在):
   #   App 侧 Callback URL = http(s)://agent-hub.corp.pony.ai/api/v1/auth/github/callback
@@ -103,7 +103,7 @@ spec:
         runAsGroup: 1000
       containers:
         - name: hub
-          image: agent-hub:v0.1.1   # TODO: 替换为你推送的 tag
+          image: agent-hub:v0.6.1   # TODO: 替换为你推送的 tag
           imagePullPolicy: IfNotPresent
           args:
             - hub

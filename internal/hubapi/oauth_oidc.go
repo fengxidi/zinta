@@ -64,7 +64,7 @@ func (p *oidcProvider) discover(ctx context.Context) (*oidcEndpoints, error) {
 		return nil, err
 	}
 	req.Header.Set("Accept", "application/json")
-	resp, err := ghClient.Do(req)
+	resp, err := oauthHTTPClient.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("oidc: discovery: %w", err)
 	}
@@ -127,7 +127,7 @@ func (p *oidcProvider) FetchIdentity(ctx context.Context, code, codeVerifier, no
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
-	resp, err := ghClient.Do(req)
+	resp, err := oauthHTTPClient.Do(req)
 	if err != nil {
 		return oauthIdentity{}, fmt.Errorf("oidc: token endpoint: %w", err)
 	}

@@ -146,10 +146,14 @@ func (s *Server) authUser(next http.HandlerFunc) http.Handler {
 // authRunner guards the runner channel endpoints.
 func (s *Server) authRunner(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		u, _, _, err := s.authenticate(r)
+		u, scope, isAdmin, err := s.authenticate(r)
 		if err != nil {
 			s.auditAuthFail(r, "invalid runner token")
 			s.writeErr(w, r, protocol.ErrUnauthorized)
+			return
+		}
+		if scope != protocol.ScopeRunner && !isAdmin {
+			s.writeErr(w, r, protocol.ErrForbidden)
 			return
 		}
 		next.ServeHTTP(w, r.WithContext(auth.WithUser(r.Context(), u)))

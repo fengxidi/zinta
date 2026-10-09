@@ -9,7 +9,8 @@ import (
 )
 
 type createKeyRequest struct {
-	Name string `json:"name"`
+	Name  string `json:"name"`
+	Scope string `json:"scope,omitempty"` // "user" (default) or "runner"
 }
 
 type createKeyResponse struct {
@@ -33,13 +34,17 @@ func (s *Server) handleCreateKey(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, r, fmt.Errorf("%w: key name is required (max 64 bytes)", protocol.ErrBadRequest))
 		return
 	}
+	scope := protocol.ScopeUser
+	if req.Scope == protocol.ScopeRunner {
+		scope = protocol.ScopeRunner
+	}
 	plain, hash := auth.NewToken()
 	key := protocol.APIKey{
 		ID:        protocol.NewID("k"),
 		UserID:    u.ID,
 		Name:      req.Name,
 		TokenHash: hash,
-		Scope:     protocol.ScopeUser,
+		Scope:     scope,
 		CreatedAt: protocol.Now(),
 	}
 	if err := s.st.CreateAPIKey(r.Context(), key); err != nil {

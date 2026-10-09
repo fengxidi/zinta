@@ -83,6 +83,18 @@ func (m *MemStore) UserByID(_ context.Context, id string) (protocol.User, error)
 	return u, nil
 }
 
+func (m *MemStore) UsersByIDs(_ context.Context, ids []string) (map[string]protocol.User, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make(map[string]protocol.User, len(ids))
+	for _, id := range ids {
+		if u, ok := m.users[id]; ok {
+			out[id] = u
+		}
+	}
+	return out, nil
+}
+
 func (m *MemStore) UserByGitHubID(_ context.Context, githubID int64) (protocol.User, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -512,6 +524,33 @@ func (m *MemStore) UpdateAgentStatus(_ context.Context, id, status, runnerID str
 	a.UpdatedAt = at
 	m.agents[id] = a
 	return nil
+}
+
+func (m *MemStore) ResetAllOnlineAgents(_ context.Context) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := protocol.Now()
+	for id, a := range m.agents {
+		if a.Status == protocol.StatusOnline {
+			a.Status = protocol.StatusOffline
+			a.RunnerID = ""
+			a.UpdatedAt = now
+			m.agents[id] = a
+		}
+	}
+	return nil
+}
+
+func (m *MemStore) ListOnlineAgentIDs(_ context.Context) ([]string, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	var ids []string
+	for id, a := range m.agents {
+		if a.Status == protocol.StatusOnline {
+			ids = append(ids, id)
+		}
+	}
+	return ids, nil
 }
 
 func (m *MemStore) DeleteAgent(_ context.Context, id string) error {

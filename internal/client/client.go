@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -29,8 +30,11 @@ func (e *APIError) Error() string {
 
 // IsCode reports whether the error carries the given wire code.
 func IsCode(err error, code string) bool {
-	ae, ok := err.(*APIError)
-	return ok && ae.Code == code
+	var ae *APIError
+	if errors.As(err, &ae) {
+		return ae.Code == code
+	}
+	return false
 }
 
 // Client talks to one hub.
@@ -60,7 +64,7 @@ func (c *Client) Health(ctx context.Context) error {
 		return err
 	}
 	defer resp.Body.Close()
-	io.Copy(io.Discard, resp.Body)
+	_, _ = io.Copy(io.Discard, resp.Body)
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("hub health check failed: %s", resp.Status)
 	}

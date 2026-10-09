@@ -72,6 +72,59 @@ func New(st store.Store, log *slog.Logger, queueSize int) *Hub {
 	}
 }
 
+// Start launches the periodic reconciliation goroutine that detects agents
+// marked "online" in the database but no longer connected to this hub.
+// The goroutine stops when ctx is cancelled.
+func (h *Hub) Start(ctx context.Context) {
+	go h.reconcileLoop(ctx)
+}
+
+func (h *Hub) reconcileLoop(ctx context.Context) {
+	ticker := time.NewTicker(30 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			h.reconcileAgentStatus(ctx)
+		}
+	}
+}
+
+func (h *Hub) reconcileAgentStatus(ctx context.Context) {
+	// Get all agent IDs that the DB thinks are online.
+	dbOnline, err := h.st.ListOnlineAgentIDs(ctx)
+	if err != nil {
+		h.log.Warn("hubws: reconcile: list online agents failed", "err", err)
+		return
+	}
+	if len(dbOnline) == 0 {
+		return
+	}
+
+	// Snapshot the in-memory connected agent IDs.
+	h.mu.Lock()
+	connected := make(map[string]bool, len(h.agentConn))
+	for aid := range h.agentConn {
+		connected[aid] = true
+	}
+	h.mu.Unlock()
+
+	// Mark any DB-online agent that has no live connection as offline.
+	now := protocol.Now()
+	for _, aid := range dbOnline {
+		if connected[aid] {
+			continue
+		}
+		if err := h.st.UpdateAgentStatus(ctx, aid, protocol.StatusOffline, "", now); err != nil {
+			h.log.Warn("hubws: reconcile: mark offline failed", "agent", aid, "err", err)
+		} else {
+			h.log.Info("hubws: reconcile: marked stale agent offline", "agent", aid)
+		}
+	}
+}
+
 // RunnerMetrics is the per-connection runtime view (design §7.2.4).
 type RunnerMetrics struct {
 	RunnerID      string    `json:"runnerId"`

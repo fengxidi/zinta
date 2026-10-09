@@ -76,6 +76,11 @@ func (a *app) hubCmd() *cobra.Command {
 			}
 			defer st.Close()
 
+			// Reset stale online statuses from a previous crash.
+			if err := st.ResetAllOnlineAgents(ctx); err != nil {
+				return fmt.Errorf("reset online agents: %w", err)
+			}
+
 			log := slog.Default()
 			hub := hubws.New(st, log, turnQueue)
 			chatr := chatrunner.New(st, hub, log)
@@ -104,6 +109,8 @@ func (a *app) hubCmd() *cobra.Command {
 			}
 			ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 			defer stop()
+
+			hub.Start(ctx) // periodic agent status reconciliation
 
 			errCh := make(chan error, 1)
 			go func() {

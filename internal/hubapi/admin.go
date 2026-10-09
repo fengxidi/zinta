@@ -119,14 +119,13 @@ func (s *Server) handleAdminRunners(w http.ResponseWriter, r *http.Request) {
 
 // HubMetrics is the aggregated hub view (design §15.2).
 type HubMetrics struct {
-	UptimeSeconds  int64     `json:"uptimeSeconds"`
-	RunnersOnline  int       `json:"runnersOnline"`
-	AgentsOnline   int       `json:"agentsOnline"`
-	TurnsTotal     int64     `json:"turnsTotal"`
-	TurnsFailed    int64     `json:"turnsFailed"`
-	TurnsActive    int64     `json:"turnsActive"`
-	ActiveSessions int64     `json:"activeSessions"`
-	LastErrorAt    time.Time `json:"-"`
+	UptimeSeconds int64     `json:"uptimeSeconds"`
+	RunnersOnline int       `json:"runnersOnline"`
+	AgentsOnline  int       `json:"agentsOnline"`
+	TurnsTotal    int64     `json:"turnsTotal"`
+	TurnsFailed   int64     `json:"turnsFailed"`
+	TurnsActive   int64     `json:"turnsActive"`
+	LastErrorAt   time.Time `json:"-"`
 }
 
 // handleAdminMetrics implements GET /api/v1/admin/metrics.
@@ -138,13 +137,6 @@ func (s *Server) handleAdminMetrics(w http.ResponseWriter, r *http.Request) {
 		TurnsFailed:   s.turnsFailed.Load(),
 		TurnsActive:   s.turnsActive.Load(),
 	}
-	page, err := s.st.ListAgents(r.Context(), store.AgentFilter{
-		ViewerID: "", Status: protocol.StatusOnline, Limit: store.MaxLimit,
-	})
-	if err == nil {
-		m.AgentsOnline = len(page.Items)
-	}
-	// Use CountAgentsByStatus for accurate count when available.
 	if n, err := s.st.CountAgentsByStatus(r.Context(), protocol.StatusOnline); err == nil {
 		m.AgentsOnline = n
 	}

@@ -195,19 +195,30 @@ func (s *Server) handleListAgents(w http.ResponseWriter, r *http.Request) {
 
 // decorateAgents fills owner names and strips owner-only fields for others.
 func (s *Server) decorateAgents(r *http.Request, agents []protocol.Agent, viewer protocol.User) {
+	// Collect unique owner IDs that need name resolution.
+	needNames := map[string]bool{}
+	for _, a := range agents {
+		if a.OwnerID != viewer.ID && a.OwnerName == "" {
+			needNames[a.OwnerID] = true
+		}
+	}
 	names := map[string]string{}
+	if len(needNames) > 0 {
+		ids := make([]string, 0, len(needNames))
+		for id := range needNames {
+			ids = append(ids, id)
+		}
+		if users, err := s.st.UsersByIDs(r.Context(), ids); err == nil {
+			for id, u := range users {
+				names[id] = u.Name
+			}
+		}
+	}
 	for i := range agents {
 		a := &agents[i]
 		if a.OwnerID == viewer.ID {
 			a.OwnerName = viewer.Name
-		} else {
-			name, ok := names[a.OwnerID]
-			if !ok {
-				if ou, err := s.st.UserByID(r.Context(), a.OwnerID); err == nil {
-					name = ou.Name
-				}
-				names[a.OwnerID] = name
-			}
+		} else if name, ok := names[a.OwnerID]; ok {
 			a.OwnerName = name
 		}
 		if a.OwnerID != viewer.ID {

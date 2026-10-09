@@ -23,7 +23,7 @@ type GitHubOAuth struct {
 	APIBase string
 }
 
-var ghClient = &http.Client{Timeout: 15 * time.Second}
+var oauthHTTPClient = &http.Client{Timeout: 15 * time.Second}
 
 // githubProvider implements oauthProvider for github.com.
 type githubProvider struct {
@@ -90,7 +90,7 @@ func (p *githubProvider) exchangeCode(ctx context.Context, code, redirectURI str
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
-	resp, err := ghClient.Do(req)
+	resp, err := oauthHTTPClient.Do(req)
 	if err != nil {
 		return "", err
 	}
@@ -118,7 +118,7 @@ func (p *githubProvider) fetchUser(ctx context.Context, token string) (ghUser, e
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Accept", "application/vnd.github+json")
-	resp, err := ghClient.Do(req)
+	resp, err := oauthHTTPClient.Do(req)
 	if err != nil {
 		return ghUser{}, err
 	}

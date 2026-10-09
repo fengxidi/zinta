@@ -45,10 +45,13 @@ func TestTruncate(t *testing.T) {
 	}{
 		{"short", "hello", 10, "hello"},
 		{"exact", "hello", 5, "hello"},
-		{"truncated", "hello world", 5, "hello…"},
+		{"truncated", "hello world", 5, "hello\u2026"},
 		{"empty", "", 5, ""},
-		{"zero limit", "abc", 0, "…"},
-		{"unicode", "héllo", 3, "hé…"}, // h(1)+é(2)=3 bytes
+		{"zero limit", "abc", 0, "\u2026"},
+		{"unicode boundary", "h\u00e9llo", 3, "h\u00e9\u2026"},      // h(1)+é(2)=3 bytes, clean boundary
+		{"unicode split", "a\u00e9bc", 2, "a\u2026"},                // s[:2] splits é mid-byte, rolls back to "a"
+		{"3-byte char boundary", "\u4e16\u754c", 3, "\u4e16\u2026"}, // 世(3 bytes), clean boundary
+		{"3-byte char mid", "\u4e16\u754c", 4, "\u4e16\u2026"},      // s[:4]=世+1byte, rolls back to "世"
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

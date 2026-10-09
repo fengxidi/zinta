@@ -19,6 +19,8 @@ type Store interface {
 	CreateUser(ctx context.Context, u protocol.User) error
 	UserByName(ctx context.Context, name string) (protocol.User, error)
 	UserByID(ctx context.Context, id string) (protocol.User, error)
+	// UsersByIDs returns multiple users in one query (missing IDs are omitted).
+	UsersByIDs(ctx context.Context, ids []string) (map[string]protocol.User, error)
 	// UserByGitHubID finds an OAuth-linked account (design: github-auth-design.md).
 	UserByGitHubID(ctx context.Context, githubID int64) (protocol.User, error)
 	// UserByOIDC finds an OIDC-linked account (design: oidc-auth-design.md).
@@ -58,6 +60,11 @@ type Store interface {
 	BatchCountAPIKeysByUser(ctx context.Context, userIDs []string) (map[string]int, error)
 	UpdateAgent(ctx context.Context, a protocol.Agent) error
 	UpdateAgentStatus(ctx context.Context, id, status, runnerID string, at time.Time) error
+	// ResetAllOnlineAgents sets all online agents to offline. Called on hub
+	// startup to clear stale statuses from a previous crash.
+	ResetAllOnlineAgents(ctx context.Context) error
+	// ListOnlineAgentIDs returns the IDs of all agents currently marked online.
+	ListOnlineAgentIDs(ctx context.Context) ([]string, error)
 	DeleteAgent(ctx context.Context, id string) error
 
 	// Agent shares (design: user-sharing-design.md §3)

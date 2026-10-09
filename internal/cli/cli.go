@@ -36,19 +36,19 @@ func Execute() {
 		Short:         "Agent registry CLI: register agents, discover them, chat across machines",
 		SilenceUsage:  true,
 		SilenceErrors: true,
+		PersistentPreRun: func(cmd *cobra.Command, args []string) {
+			level := slog.LevelInfo
+			if a.debug {
+				level = slog.LevelDebug
+			}
+			slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level})))
+		},
 	}
 	pf := root.PersistentFlags()
 	pf.StringVar(&a.hubURL, "hub", "", "hub URL (default: from ~/.agentctl/config.json)")
 	pf.StringVar(&a.token, "token", "", "API token (default: from config or AGENTCTL_TOKEN)")
 	pf.BoolVar(&a.jsonOut, "json", false, "machine-readable JSON output")
 	pf.BoolVar(&a.debug, "debug", false, "debug logging")
-
-	// Configure process-wide logging before any command runs.
-	level := slog.LevelInfo
-	if a.debug {
-		level = slog.LevelDebug
-	}
-	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level})))
 
 	root.AddCommand(
 		a.loginCmd(),

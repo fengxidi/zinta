@@ -163,7 +163,6 @@ func (r *Runner) Run(ctx context.Context) error {
 	go r.serveControl(ctx)
 
 	backoff := time.Second
-	rng := rand.New(rand.NewSource(time.Now().UnixNano()))
 	for {
 		err := r.connectAndServe(ctx)
 		switch {
@@ -175,7 +174,7 @@ func (r *Runner) Run(ctx context.Context) error {
 		if err != nil {
 			r.log.Warn("runner: disconnected, reconnecting", "err", err, "backoff", backoff)
 		}
-		jitter := time.Duration(rng.Int63n(int64(backoff) / 5))
+		jitter := time.Duration(rand.Int63n(int64(backoff) / 5))
 		select {
 		case <-ctx.Done():
 			return nil

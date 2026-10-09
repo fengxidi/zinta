@@ -35,6 +35,14 @@ async function load() {
 }
 
 async function createKey() {
+  await doCreateKey('')
+}
+
+async function createRunnerKey() {
+  await doCreateKey('runner')
+}
+
+async function doCreateKey(scope) {
   const name = newName.value.trim()
   if (!name) {
     toast(t('keys.inputRequired'), 'err')
@@ -42,7 +50,9 @@ async function createKey() {
   }
   creating.value = true
   try {
-    const res = await api('/api/v1/api-keys', { method: 'POST', body: { name } })
+    const body = { name }
+    if (scope) body.scope = scope
+    const res = await api('/api/v1/api-keys', { method: 'POST', body })
     createdToken.value = res.token
     newName.value = ''
     toast(t('keys.created'), 'ok')
@@ -112,6 +122,9 @@ onMounted(() => {
         <input v-model="newName" type="text" :placeholder="t('keys.namePlaceholder')" @keyup.enter="createKey" />
         <button class="btn primary" :disabled="creating" @click="createKey">
           {{ creating ? t('keys.creating') : t('keys.createBtn') }}
+        </button>
+        <button class="btn" :disabled="creating" @click="createRunnerKey" title="Runner-scoped key for agent host">
+          {{ t('keys.createRunnerBtn') }}
         </button>
       </div>
 

@@ -190,6 +190,7 @@
     "myTitle": "My API Keys",
     "namePlaceholder": "Key name, e.g. laptop / ci",
     "createBtn": "Create Key",
+    "createRunnerBtn": "Create Runner Key",
     "creating": "Creating…",
     "inputRequired": "Please enter a key name (usage note)",
     "created": "API key created",

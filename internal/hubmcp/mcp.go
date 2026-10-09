@@ -87,14 +87,21 @@ func (h *handlers) listAgents(ctx context.Context, _ *mcp.CallToolRequest, in li
 		return nil, listAgentsOut{}, err
 	}
 	out := listAgentsOut{Agents: []agentBrief{}}
+	// Batch-resolve owner names to avoid N+1 queries.
+	ownerIDs := make([]string, 0, len(page.Items))
+	for _, a := range page.Items {
+		ownerIDs = append(ownerIDs, a.OwnerID)
+	}
 	names := map[string]string{}
+	if users, err := h.st.UsersByIDs(ctx, ownerIDs); err == nil {
+		for id, u := range users {
+			names[id] = u.Name
+		}
+	}
 	for _, a := range page.Items {
 		name := a.Name
-		if cached, ok := names[a.OwnerID]; ok {
-			name = cached + "/" + a.Name
-		} else if ou, err := h.st.UserByID(ctx, a.OwnerID); err == nil {
-			name = ou.Name + "/" + a.Name
-			names[a.OwnerID] = ou.Name
+		if ownerName, ok := names[a.OwnerID]; ok {
+			name = ownerName + "/" + a.Name
 		}
 		out.Agents = append(out.Agents, agentBrief{
 			ID: a.ID, Name: name, Type: a.Type, Status: a.Status, Description: a.Description,
@@ -152,13 +159,19 @@ func (h *handlers) chatTool(ctx context.Context, _ *mcp.CallToolRequest, in chat
 	}
 
 	var resultText, errText string
+	var textParts []string
 	for ev := range stream.Events {
 		switch ev.Type {
 		case protocol.EventResult:
 			resultText = ev.Text
+		case protocol.EventText:
+			textParts = append(textParts, ev.Text)
 		case protocol.EventError:
 			errText = ev.Text
 		}
+	}
+	if resultText == "" && len(textParts) > 0 {
+		resultText = strings.Join(textParts, "")
 	}
 	state := stream.Wait()
 
