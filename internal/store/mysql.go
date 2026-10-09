@@ -85,6 +85,10 @@ func Open(ctx context.Context, dsn string) (*MySQL, error) {
 		return nil, fmt.Errorf("store: auto-migrate: %w", err)
 	}
 
+	// Initialize the generated query package so that package-level
+	// variables (query.User, query.Agent, …) are populated.
+	query.SetDefault(db)
+
 	return &MySQL{db: db}, nil
 }
 
