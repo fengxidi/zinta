@@ -1,5 +1,6 @@
 # 构建产物(注意:internal/hubui/static 是前端构建产物,需要提交,不在此列)
 bin/
+agentctl
 
 # 前端依赖
 web/node_modules/
