@@ -1,0 +1,26 @@
+apiVersion: v1
+kind: Secret
+metadata:
+  name: agent-hub-secrets
+  namespace: hub-test
+type: Opaque
+stringData:
+  # 指向已有 MySQL;必须保留 parseTime=true&loc=UTC&charset=utf8mb4
+  # DSN 按【最后一个 @】切分:直接写 user:password@tcp(...),密码中的 @ 无需转义;
+  # 若密码以 @ 结尾,分隔符前会出现相邻的 @@(属正常现象),而不是多写一个 @。
+  # 建议使用专用账号(仅授权目标库):CREATE USER 'agentctl'@'%' IDENTIFIED BY '<密码>'; GRANT ALL ON `hub-test`.* TO 'agentctl'@'%';
+  mysql-dsn: "root:CHANGE_ME@tcp(mysql:3306)/hub-test?parseTime=true&loc=UTC&charset=utf8mb4"
+  # ── GitHub 登录(可选)──────────────────────────────────────
+  # GitHub 登录(可选;支持 OAuth App 或 GitHub App):凭据填入即启用,留空则关闭(端点不存在):
+  #   App 侧 Callback URL = http(s)://agent-hub.corp.pony.ai/api/v1/auth/github/callback
+  #   (scheme 须与实际访问面板的方式一致;GitHub App 请在设置页填写 Callback URL)
+  github-client-id: "$"
+  github-client-secret: ""
+  # ── OIDC/SSO 登录(可选,Keycloak 等)───────────────────────
+  # issuer 形如 https://sso.corp.pony.ai/realms/<realm>;与 client-id 同时非空才启用:
+  #   Keycloak 侧:Client authentication = ON;Valid redirect URIs 填
+  #   http(s)://agent-hub.corp.pony.ai/api/v1/auth/oidc/callback(scheme 与实际访问一致)
+  oidc-issuer: ""
+  oidc-client-id: ""
+  oidc-client-secret: ""
+  oidc-name: ""  
