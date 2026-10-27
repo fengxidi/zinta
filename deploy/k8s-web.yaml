@@ -34,7 +34,7 @@ spec:
     spec:
       containers:
         - name: web
-          image: agent-web:v0.1.1   # TODO: 替换为你推送的 tag
+          image: agent-web:v0.1.2   # TODO: 替换为你推送的 tag
           imagePullPolicy: IfNotPresent
           env:
             # nginx 启动时按此解析 /api 反代后端(网关侧已把 /api/* 直连 Hub,
