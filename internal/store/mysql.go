@@ -85,11 +85,50 @@ func Open(ctx context.Context, dsn string) (*MySQL, error) {
 		return nil, fmt.Errorf("store: auto-migrate: %w", err)
 	}
 
+	// Migrate legacy per-column conn fields (pre-GORM hand-written schema)
+	// into the conn JSON column, then drop the obsolete columns.
+	if err := migrateLegacyAgentConn(db); err != nil {
+		sqlDB.Close()
+		return nil, err
+	}
+
 	// Initialize the generated query package so that package-level
 	// variables (query.User, query.Agent, …) are populated.
 	query.SetDefault(db)
 
 	return &MySQL{db: db}, nil
+}
+
+// migrateLegacyAgentConn merges the legacy per-column conn fields
+// (conn_mode, conn_native, endpoint, conn_runner_binding) that predate the
+// GORM migration into the single conn JSON column, then drops the obsolete
+// columns. It is idempotent: once the legacy columns are gone it returns
+// immediately.
+func migrateLegacyAgentConn(db *gorm.DB) error {
+	m := db.Migrator()
+	// Nothing to do once the legacy columns have been dropped.
+	if !m.HasColumn(&protocol.Agent{}, "conn_native") {
+		return nil
+	}
+	// The legacy columns are the authoritative pre-migration data source;
+	// overwrite conn for every row before dropping them.
+	if err := db.Exec(`
+		UPDATE agents SET conn = JSON_OBJECT(
+			'mode', conn_mode,
+			'native', conn_native,
+			'endpoint', endpoint,
+			'runnerBinding', conn_runner_binding
+		)`).Error; err != nil {
+		return fmt.Errorf("store: migrate legacy conn: %w", err)
+	}
+	for _, col := range []string{"conn_mode", "conn_native", "endpoint", "conn_runner_binding"} {
+		if m.HasColumn(&protocol.Agent{}, col) {
+			if err := m.DropColumn(&protocol.Agent{}, col); err != nil {
+				return fmt.Errorf("store: drop legacy column %s: %w", col, err)
+			}
+		}
+	}
+	return nil
 }
 
 // Close implements Store.

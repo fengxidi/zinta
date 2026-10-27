@@ -146,7 +146,7 @@ func (a *app) registerCmd() *cobra.Command {
 		},
 	}
 	f := cmd.Flags()
-	f.StringVar(&typ, "type", "", "agent type: claudecode | opencode | mock | http (required)")
+	f.StringVar(&typ, "type", "", "agent type: claudecode | opencode | pi | mock | http (required)")
 	f.StringVar(&visibility, "visibility", "", "private (default) or public")
 	f.StringVar(&desc, "desc", "", "human description")
 	f.StringVar(&mode, "mode", "", "ws-connector (default) or http-direct")

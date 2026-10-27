@@ -1,0 +1,187 @@
+package pi
+
+import (
+	"testing"
+
+	"agentregistry/internal/adapter"
+	"agentregistry/internal/protocol"
+)
+
+func TestParseSessionID(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name string
+		line string
+		want string
+	}{
+		{
+			name: "session header",
+			line: `{"type":"session","version":3,"id":"01a17c4a-4e9e-7523-bfc3-c0054db5815f","timestamp":"2026-10-27T07:36:47.006Z","cwd":"/tmp"}`,
+			want: "01a17c4a-4e9e-7523-bfc3-c0054db5815f",
+		},
+		{
+			name: "non-session event",
+			line: `{"type":"agent_start"}`,
+			want: "",
+		},
+		{
+			name: "garbage input",
+			line: `not json`,
+			want: "",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := parseSessionID(tc.line); got != tc.want {
+				t.Fatalf("session id = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestParseLine(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name  string
+		line  string
+		kinds []protocol.EventKind
+		check func(t *testing.T, evs []protocol.Event)
+	}{
+		{
+			name:  "text_delta event",
+			line:  `{"type":"message_update","usage":{"input":1},"assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"Hello"}}`,
+			kinds: []protocol.EventKind{protocol.EventText},
+			check: func(t *testing.T, evs []protocol.Event) {
+				if evs[0].Text != "Hello" {
+					t.Fatalf("text = %q", evs[0].Text)
+				}
+			},
+		},
+		{
+			name:  "toolcall_start event",
+			line:  `{"type":"message_update","usage":{},"assistantMessageEvent":{"type":"toolcall_start","id":"tc1","toolName":"bash"}}`,
+			kinds: []protocol.EventKind{protocol.EventToolCall},
+			check: func(t *testing.T, evs []protocol.Event) {
+				if evs[0].ToolName != "bash" {
+					t.Fatalf("toolName = %q", evs[0].ToolName)
+				}
+			},
+		},
+		{
+			name:  "tool_execution_start event",
+			line:  `{"type":"tool_execution_start","toolCallId":"tc1","toolName":"read","args":{"path":"x"}}`,
+			kinds: []protocol.EventKind{protocol.EventToolCall},
+			check: func(t *testing.T, evs []protocol.Event) {
+				if evs[0].ToolName != "read" {
+					t.Fatalf("toolName = %q", evs[0].ToolName)
+				}
+			},
+		},
+		{
+			name:  "turn_end with error stopReason",
+			line:  `{"type":"turn_end","message":{"role":"assistant","content":[],"stopReason":"error","errorMessage":"401 invalid x-api-key"},"toolResults":[]}`,
+			kinds: []protocol.EventKind{protocol.EventError},
+			check: func(t *testing.T, evs []protocol.Event) {
+				if evs[0].Text != "401 invalid x-api-key" {
+					t.Fatalf("error text = %q", evs[0].Text)
+				}
+			},
+		},
+		{
+			name:  "turn_end normal (ignored)",
+			line:  `{"type":"turn_end","message":{"role":"assistant","content":[],"stopReason":"end_turn"},"toolResults":[]}`,
+			kinds: nil,
+		},
+		{
+			name:  "text_delta empty (ignored)",
+			line:  `{"type":"message_update","usage":{},"assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":""}}`,
+			kinds: nil,
+		},
+		{
+			name:  "unknown message_update subtype (ignored)",
+			line:  `{"type":"message_update","usage":{},"assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":"x"}}`,
+			kinds: nil,
+		},
+		{
+			name:  "session header (ignored by parseLine)",
+			line:  `{"type":"session","version":3,"id":"abc","timestamp":"...","cwd":"/tmp"}`,
+			kinds: nil,
+		},
+		{
+			name:  "garbage input",
+			line:  `not json at all`,
+			kinds: nil,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			evs := parseLine(tc.line)
+			if len(evs) != len(tc.kinds) {
+				t.Fatalf("got %d events, want %d: %+v", len(evs), len(tc.kinds), evs)
+			}
+			for i, kind := range tc.kinds {
+				if evs[i].Type != kind {
+					t.Fatalf("event %d type = %s, want %s", i, evs[i].Type, kind)
+				}
+			}
+			if tc.check != nil {
+				tc.check(t, evs)
+			}
+		})
+	}
+}
+
+func TestValidateRejectsShellMeta(t *testing.T) {
+	t.Parallel()
+	d := &driver{}
+	if err := d.Validate(mapConfig(map[string]any{"binary": "pi; rm -rf /"})); err == nil {
+		t.Fatal("expected shell metacharacters to be rejected")
+	}
+	if err := d.Validate(mapConfig(map[string]any{"binary": "pi", "args": []any{"a", "b"}})); err != nil {
+		t.Fatalf("plain args rejected: %v", err)
+	}
+	if err := d.Validate(mapConfig(map[string]any{"args": make([]any, 33)})); err == nil {
+		t.Fatal("expected >32 args to be rejected")
+	}
+	if err := d.Validate(mapConfig(map[string]any{"args": []any{"safe", 123}})); err == nil {
+		t.Fatal("expected non-string args to be rejected")
+	}
+	if err := d.Validate(mapConfig(map[string]any{"args": []any{"hello;world"}})); err == nil {
+		t.Fatal("expected shell meta in args to be rejected")
+	}
+}
+
+func TestBuildArgs(t *testing.T) {
+	t.Parallel()
+	d := &driver{}
+	cfg := mapConfig(map[string]any{
+		"provider": "anthropic",
+		"model":    "claude-sonnet",
+		"thinking": "high",
+		"args":     []any{"--approve"},
+	})
+	got := d.buildArgs(cfg, adapter.ChatRequest{Prompt: "hello", NativeSessionID: "ses_1"})
+	want := []string{
+		"-p", "--mode", "json",
+		"--provider", "anthropic",
+		"--model", "claude-sonnet",
+		"--thinking", "high",
+		"--session-id", "ses_1",
+		"--approve",
+		"--", "hello",
+	}
+	if len(got) != len(want) {
+		t.Fatalf("args = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("arg %d = %q, want %q", i, got[i], want[i])
+		}
+	}
+}
+
+func mapConfig(raw map[string]any) adapter.Config {
+	return adapter.Config{Raw: raw}
+}
