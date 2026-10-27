@@ -80,27 +80,39 @@ spec:
       port: 80
       targetPort: http
 ---
-# ── APISIX 对外入口(面板:静态页面 + 根路径跳转)──────────────────
-# 与 deploy/k8s.yaml 中的 agent-hub 路由共用域名:
-#   / 与 /ui* → agent-web(本清单);/api/*、/ws/*、/mcp、/healthz → agent-hub
+# ── APISIX 对外入口(面板域名 agent-registry.ai)──────────────────
+# ui: 静态页面 + /api 反代(nginx 代理到 Hub);
+# ws: runner 反向 WebSocket 通道直连 Hub(面板不承载 WS)。
 apiVersion: apisix.apache.org/v2
 kind: ApisixRoute
 metadata:
   name: agent-web
   namespace: hub-test
 spec:
-  ingressClassName: apisix
+  ingressClassName: apisix-internal
   http:
     - name: ui
       match:
         hosts:
-          - agent-hub.corp.pony.ai          # TODO: 与 deploy/k8s.yaml 保持一致
+          - agent-registry.ai
         paths:
           - /
           - /ui
           - /ui/*
+          - /api/*
       websocket: false                      # 面板不承载 WS(CRD 要求显式声明布尔值)
       backends:
         - serviceName: agent-web
           servicePort: 80
+          weight: 100
+    - name: ws
+      match:
+        hosts:
+          - agent-registry.ai
+        paths:
+          - /ws/*
+      websocket: true                       # runner 反向通道
+      backends:
+        - serviceName: agent-hub
+          servicePort: 7788
           weight: 100
