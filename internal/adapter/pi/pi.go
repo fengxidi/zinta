@@ -199,8 +199,8 @@ func (d *driver) streamJSON(ctx context.Context, cmd *exec.Cmd, stdout io.Reader
 // sdkMessage is the subset of pi JSON events we consume. Field shapes
 // verified against `pi -p --mode json` (pi 0.87.0, docs/json.md).
 type sdkMessage struct {
-	Type string `json:"type"`
-	ID   string `json:"id"` // session header
+	Type    string `json:"type"`
+	ID      string `json:"id"` // session header
 	Message struct {
 		StopReason   string `json:"stopReason"`
 		ErrorMessage string `json:"errorMessage"`
