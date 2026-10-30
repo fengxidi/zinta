@@ -7,7 +7,7 @@
 
 ## 0. 需求(重述)与可靠性依据
 
-**R1 跨机注册**:任何用户可把自己的 Agent(claude code / opencode / openclaw 等,或自托管 HTTP agent)注册到中心;注册信息(名字、类型、描述、可见性)对所有用户可发现。
+**R1 跨机注册**:任何用户可把自己的 Agent(claude code / codex / opencode / openclaw 等,或自托管 HTTP agent)注册到中心;注册信息(名字、类型、描述、可见性)对所有用户可发现。
 **R2 CLI 消费**:用户通过 `agentctl` 查看注册中心的 Agent;本地 agent(如 claude code)也可通过 `agentctl` 访问/对话注册 Agent。
 **R3 MCP 消费**:注册中心对外暴露 **MCP server**(Streamable HTTP + Bearer),B 用户在自己机器上 `claude mcp add --transport http`,即可在自己的 claude code 会话里把 A 注册的 agent 当工具调用。
 **R4 可扩展**:新增一种 agent 支持 = 一个 adapter 包 + 一行 import(§6)。
@@ -20,6 +20,7 @@
 | `claude mcp add --transport http <name> <url> --header "Authorization: Bearer ..."` 存在                                                                                                                         | 实测 `--help`   |
 | MCP Go SDK `github.com/modelcontextprotocol/go-sdk v1.8.0`:`mcp.NewServer` / `mcp.AddTool` / `mcp.NewStreamableHTTPHandler(func(*http.Request)*mcp.Server, opts)` / client `Connect→CallTool`                    | 源码确认        |
 | `opencode run --format json --session <id> --model p/m` 存在;但本机 opencode 因旧配置键(`providers`,`agents`)拒绝启动 → 归为 adapter `offline`,不阻塞                                                            | 实测            |
+| `codex exec --json` 输出 JSONL;`codex exec resume <id>` 续接线程;`thread.started` 含 `thread_id`,`item.completed/agent_message` 含回复文本                                                                                  | 0.165.0 `--help` + 官方文档 |
 | Go 1.26.2;内网 proxy 可达:`cobra v1.10.2`、`modelcontextprotocol/go-sdk v1.8.0`、`gorilla/websocket v1.5.3`、`github.com/go-sql-driver/mysql`(v2.2 存储改 MySQL 后引入,待补实测)                                                                 | 实测 `go get`   |
 
 ## 1. 目标与非目标
@@ -398,7 +399,9 @@ func Open(typeName string, cfg Config) (Driver, error) // ErrUnknownType for unr
 import (
     _ "agentregistry/internal/adapter/mock"
     _ "agentregistry/internal/adapter/claudecode"
+    _ "agentregistry/internal/adapter/codex"
     _ "agentregistry/internal/adapter/opencode"
+    _ "agentregistry/internal/adapter/pi"
     _ "agentregistry/internal/adapter/http"
 )
 ```
@@ -429,13 +432,20 @@ import (
 
 - 命令:`<binary> run --format json [--session native] [--model m] <prompt>`;事件字段映射写成纯函数 + golden 样本单测,**待本机配置修复后实测确认**(环境已知问题,§0)。
 
-### 6.7 mock adapter(内置)
+### 6.7 codex adapter
+
+- config:`binary`(默认 `codex`)、`model`、`workdir`、`args`、`timeout`(默认 10m)。
+- 新会话命令:`<binary> exec --json [--model m] <args>... -`;续轮命令:`<binary> exec resume --json [--model m] <args>... <native> -`。末尾 `-` 表示 Prompt 统一从 stdin 读取,避免前导 `-` 被误解析及超长参数限制。
+- 解析:`thread.started.thread_id` 保存为 native session id;`item.completed` 的 `agent_message.text` → `text`;`item.started` 的命令执行、MCP 工具、联网搜索与文件变更 → `tool_call`;`turn.failed` / `error` → Error。进程成功退出后发送带完整回复和线程 ID 的 Result。
+- 不自动修改 Codex 的权限、沙箱、用户配置或 Git 仓库检查;需要 `--skip-git-repo-check` 等参数时由宿主通过 `args` 显式配置并承担安全责任。
+
+### 6.8 mock adapter(内置)
 
 回显 + 模拟延迟分块 + 自造 native session id。用途:全链路 e2e、开箱 demo、adapter 参照实现。
 
-### 6.8 新 agent 接入手册(README 将原文收录)
+### 6.9 新 agent 接入手册(README 将原文收录)
 
-> 支持一个新的 headless CLI agent(aider、codex、openclaw-CLI…):① 新建 `internal/adapter/<name>/`,实现 5 个方法,核心工作只有"命令拼装 + 输出→Event 纯函数解析器";② golden 样本单测;③ 本地 `agentctl hub`(自用)+ `agentctl runner` + `agentctl chat self/<name>` 冒烟;④ 提 PR:一个新包 + main.go 一行 import。**其余系统组件零改动**。
+> 支持一个新的 headless CLI agent(aider、goose、openclaw-CLI…):① 新建 `internal/adapter/<name>/`,实现 5 个方法,核心工作只有"命令拼装 + 输出→Event 纯函数解析器";② golden 样本单测;③ 本地 `agentctl hub`(自用)+ `agentctl runner` + `agentctl chat self/<name>` 冒烟;④ 提 PR:一个新包 + main.go 一行 import。**其余系统组件零改动**。
 
 ## 7. 协议
 
@@ -783,7 +793,7 @@ agent-registry/
 │   ├── chatrunner/            # turn 调度:session 锁、超时、native id 回填
 │   ├── client/                # REST/NDJSON Go client(CLI 与测试共用)
 │   └── cli/                   # cobra 命令树,每个子命令一文件
-└── README.md                  # 快速开始 + 部署 + §6.8 扩展手册
+└── README.md                  # 快速开始 + 部署 + §6.9 扩展手册
 ```
 
 **风格**(Go 标准实践,不掺个人习惯):
@@ -904,7 +914,7 @@ agent-registry/
 - hubapi:TLS 支持(`--tls-cert/--tls-key`) + 文档
 - cli:discover 增强(过滤、排序、表格美化)
 - perf:压测脚本(50 runner、100 并发 turn) + 首包延迟报告
-- docs:§6.8 扩展手册 + FAQ + troubleshooting
+- docs:§6.9 扩展手册 + FAQ + troubleshooting
 
 **验收标准**:
 

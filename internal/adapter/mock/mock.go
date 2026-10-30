@@ -1,4 +1,4 @@
-// Package mock is the built-in reference driver (design §6.7): it echoes the
+// Package mock is the built-in reference driver (design §6.8): it echoes the
 // prompt in delayed chunks and invents native session ids. It powers the e2e
 // suite, the out-of-the-box demo and serves as the template for new adapters.
 package mock

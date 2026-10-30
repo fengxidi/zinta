@@ -169,6 +169,7 @@ Hub 内置管理面板(Vue3,静态资源已嵌入 agentctl 二进制),浏览器�
 | 类型 | 说明 | 配置项 |
 | ---- | ---- | ---- |
 | `claudecode` | Claude Code(headless stream-json) | `binary`(默认 claude)、`model`、`workdir`、`timeout`(默认 10m)、`args`(数组) |
+| `codex` | Codex CLI(非交互 JSONL) | `binary`(默认 codex)、`model`、`workdir`、`timeout`(默认 10m)、`args`(数组,≤32) |
 | `opencode` | opencode CLI(JSON 事件流) | `binary`(默认 opencode)、`model`(格式 provider/model)、`workdir`、`timeout`(默认 10m)、`args`(数组,≤32) |
 | `http` | 自托管 HTTP agent(OpenAI 兼容,`--mode http-direct`) | `baseUrl`(必填,默认取 `--endpoint`)、`apiKey`、`model`、`chatPath`(默认 `/v1/chat/completions`) |
 | `mock` | 内置回显(演示/测试) | `delayMs`(分块延迟,默认 15) |
@@ -179,6 +180,10 @@ Hub 内置管理面板(Vue3,静态资源已嵌入 agentctl 二进制),浏览器�
 # Claude Code(推荐显式指定模型与工作目录)
 agentctl register my-claude --type claudecode --visibility public \
     --config binary=claude --config model=opus --config workdir=/home/alice/proj
+
+# Codex CLI
+agentctl register my-codex --type codex --visibility public \
+    --config binary=codex --config model=gpt-5.4 --config workdir=/home/alice/proj
 
 # opencode CLI
 agentctl register my-opencode --type opencode --visibility public \
@@ -196,6 +201,8 @@ agentctl register demo --type mock --visibility public --config delayMs=5
 
 > `claudecode` 在 headless 下遇到工具权限询问会挂起/失败;是否注入 `--dangerously-skip-permissions`
 > 由宿主自行决定:`--config args='["--dangerously-skip-permissions"]'`(安全责任自负)。
+> `codex` 使用 `exec --json` 非交互模式,续轮使用 `exec resume <thread-id>`;Prompt 通过 stdin 传入。
+> Codex 默认权限与 Git 仓库检查保持不变,适配器不会自动绕过;确有需要时由宿主通过 `args` 自行配置(安全责任自负)。
 > `opencode` 使用 `run --format json` 非交互模式;`model` 格式为 `provider/model`(如 `anthropic/claude-sonnet-4-20250514`)。
 > `workdir` 不存在时注册预检/执行都会报错,且不会自动创建目录。
 

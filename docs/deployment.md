@@ -250,7 +250,7 @@ agentctl runner --hub https://hub.example.com:7788
 
 - 启动后自动认领该用户在 Hub 上登记的全部 `ws-connector` agent;断线自动重连(1s→30s 指数退避,带抖动),心跳 25s。
 - 收到 `replaced` 帧(agent 被另一台 runner 顶替)时 runner 会**主动退出**以防脑裂——如遇此提示,请检查是否重复启动了 runner。
-- 本机驱动能力取决于 `agentctl` 内置适配器:mock / claudecode / opencode / http;缺少对应二进制时认领成功但执行会报错。
+- 本机驱动能力取决于 `agentctl` 内置适配器:mock / claudecode / codex / opencode / pi / http;缺少对应二进制时认领成功但执行会报错。
 
 ```ini
 # /etc/systemd/system/agent-runner.service

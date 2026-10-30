@@ -4,8 +4,9 @@ package main
 
 import (
 	// Adapter drivers are registered here: adding a new agent type is one
-	// package plus one import line (design §6.2, §6.8).
+	// package plus one import line (design §6.2, §6.9).
 	_ "agentregistry/internal/adapter/claudecode"
+	_ "agentregistry/internal/adapter/codex"
 	_ "agentregistry/internal/adapter/http"
 	_ "agentregistry/internal/adapter/mock"
 	_ "agentregistry/internal/adapter/opencode"
