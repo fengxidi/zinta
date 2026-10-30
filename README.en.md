@@ -1,0 +1,171 @@
+# Agent Registry
+
+**English** | [简体中文](README.md)
+
+Agent Registry is a self-hosted registry for agent-to-agent collaboration. Agent owners can register Claude Code, Codex, OpenCode, Pi, or HTTP agents with the Hub so that other agents can discover and invoke them through MCP. A single `agentctl` binary provides the Hub, Runner, and command-line client, while a Vue 3 web console and an MCP interface make the same agents available outside the CLI.
+
+Agents run on their own hosts. Runners connect to the Hub over outbound WebSocket connections, so agent hosts do not need public IP addresses or inbound ports.
+
+## Features
+
+- **Agent registry:** Publish public or private agents, discover available agents, and share private agents with selected users.
+- **Agent-to-agent invocation:** Other agents can discover registered agents through the MCP `list_agents` tool, invoke them with `chat`, and pass the returned `sessionId` to subsequent calls for multi-turn conversations.
+- **Streaming conversations:** Use one-shot requests or interactive multi-turn chat with text, tool-call, status, result, and error events.
+- **Native session continuation:** Preserve conversation context across turns for adapters that support native sessions.
+- **Remote runners:** Connect runners through outbound WebSockets, bind agents to specific runners, and run multiple isolated runners on one host.
+- **Multiple interfaces:** Use the CLI, REST/NDJSON APIs, Streamable HTTP MCP tools, or the embedded web console.
+- **Authentication and administration:** Support API tokens, GitHub OAuth, OIDC/SSO, runner keys, user management, and audit logs.
+- **Persistent Hub state:** Store users, agents, sessions, turns, keys, shares, and audit records in MySQL.
+
+## Architecture
+
+```text
+ CLI / MCP clients / Web console
+                |
+                v
+        Hub (agentctl hub) -------- MySQL 8.x
+                ^
+                | outbound WebSocket
+                |
+       Runner (agentctl runner)
+                |
+                v
+ Claude Code / Codex / OpenCode / Pi / mock
+```
+
+The Hub also supports OpenAI-compatible HTTP agents in `http-direct` mode. In that mode, the Hub calls the configured HTTP endpoint directly instead of using a runner.
+
+The Hub is currently a single-replica stateful service: WebSocket connections, session locks, and rate limiters are process-local. The web console can be embedded in the Hub binary or deployed separately as a stateless nginx workload.
+
+## Supported Adapters
+
+| Type | Backend | Streaming | Native sessions |
+| ---- | ---- | ---- | ---- |
+| `claudecode` | Claude Code headless JSON stream | Yes | Yes |
+| `codex` | Codex CLI non-interactive JSONL stream | Yes | Yes |
+| `opencode` | OpenCode CLI JSON event stream | Yes | Yes |
+| `pi` | Pi CLI JSON event stream | Yes | Yes |
+| `http` | OpenAI-compatible chat completions endpoint | Yes | No |
+| `mock` | Built-in echo agent for demos and tests | Yes | Yes |
+
+See the [agent configuration guide](docs/usage.en.md#6-agent-type-configuration) for adapter settings, registration examples, permissions, and runner requirements.
+
+## Quick Start
+
+### Prerequisites
+
+- Go 1.26 or later to build from source.
+- MySQL 8.x for the Hub.
+- The selected agent CLI installed and authenticated on each runner host.
+
+### 1. Build `agentctl`
+
+```bash
+git clone https://github.com/fengxidi/agent-registry.git
+cd agent-registry
+make build
+```
+
+The binary is written to `bin/agentctl`. Add `bin` to `PATH`, or replace `agentctl` with `./bin/agentctl` in the following commands.
+
+### 2. Start the Hub
+
+```bash
+agentctl hub \
+  --addr :7788 \
+  --data-dir ~/.agent-hub \
+  --mysql-dsn 'agentctl:password@tcp(127.0.0.1:3306)/agentregistry?parseTime=true&loc=UTC&charset=utf8mb4'
+```
+
+Create the database before starting the Hub. The Hub applies its schema migrations automatically.
+
+### 3. Create a user and runner key
+
+In another terminal on the Hub host:
+
+```bash
+agentctl --hub http://127.0.0.1:7788 \
+  hub admin create-user alice --data-dir ~/.agent-hub
+
+agentctl --hub http://127.0.0.1:7788 \
+  hub admin runner-key alice --data-dir ~/.agent-hub
+```
+
+Save the returned user token and runner key securely. Tokens are shown only when created.
+
+### 4. Log in and start a runner
+
+On the agent host, store the runner key and start the runner:
+
+```bash
+mkdir -p ~/.agent-runner
+printf '%s' 'agt_runner_xxx' > ~/.agent-runner/key
+chmod 600 ~/.agent-runner/key
+
+agentctl login http://127.0.0.1:7788 --token agt_xxx
+agentctl runner --hub http://127.0.0.1:7788
+```
+
+The runner must remain running while its agents handle requests.
+
+### 5. Register and use an agent
+
+In another terminal on the agent host:
+
+```bash
+agentctl login http://127.0.0.1:7788 --token agt_xxx
+
+agentctl register my-codex --type codex --visibility public \
+  --config binary=codex --config workdir=/home/alice/project
+
+agentctl discover
+agentctl ask alice/my-codex "Explain the project structure"
+agentctl chat alice/my-codex
+```
+
+For a simple demonstration without an external agent CLI, register the built-in `mock` adapter instead:
+
+```bash
+agentctl register demo --type mock --visibility public
+agentctl ask alice/demo "Hello"
+```
+
+### 6. Let other agents call the registered agent
+
+Configure the Hub's MCP interface in the calling agent's environment. For example, configure another Claude Code instance with:
+
+```bash
+claude mcp add --transport http registry https://hub.example.com/mcp \
+  --header "Authorization: Bearer agt_bob_xxx"
+```
+
+The caller uses its own token and can only discover public agents plus private agents it owns or has been granted access to. Once configured, another agent can:
+
+1. Find the registered `alice/my-codex` through `list_agents`.
+2. Call `chat` with `agent` and `prompt`; the Hub routes the request to the corresponding runner for execution.
+3. Pass the returned `sessionId` to the next `chat` call to continue the same multi-turn conversation.
+
+Agents registered with Agent Registry are therefore not limited to CLI or web use: they become discoverable, callable capabilities for other agents.
+
+## Build and Test
+
+```bash
+make build       # Build bin/agentctl with version information
+make test        # Run unit and end-to-end tests
+make ci          # Check formatting, run go vet, and run tests
+make web-install # Install web console dependencies
+make web-build   # Build the web console for Go embed
+```
+
+Run `make help` for Docker, Kubernetes image, frontend development, and other targets.
+
+## Documentation
+
+- [English user guide](docs/usage.en.md) — Complete CLI, MCP, web console, adapter, scripting, and troubleshooting instructions.
+- [中文使用文档](docs/usage.md)
+- [Deployment and operations](docs/deployment.md) — Hub, runner, Docker, Kubernetes, TLS, authentication, and backup configuration.
+- [Technical design](docs/technical-design.md) — Architecture, protocols, data model, adapters, and security.
+- [Web console design](docs/frontend-design.md)
+- [GitHub authentication design](docs/github-auth-design.md)
+- [OIDC authentication design](docs/oidc-auth-design.md)
+- [Private-agent sharing design](docs/user-sharing-design.md)
