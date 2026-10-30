@@ -7,7 +7,7 @@
 #   * agent-web 无状态,可自由扩容与滚动更新,不受 Hub 单副本约束影响。
 #
 # 部署步骤:
-#   1. 构建并推送镜像(仓库前缀默认 nexus,见 Makefile REGISTRY):
+#   1. 构建并推送镜像(仓库前缀见 Makefile REGISTRY):
 #        make docker-web-push VERSION=v0.1.1
 #   2. 确认两处 TODO:镜像 tag(与推送一致)、域名(与 deploy/k8s.yaml 一致)。
 #   3. 应用清单(namespace 须已存在):

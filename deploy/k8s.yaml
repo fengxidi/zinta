@@ -15,7 +15,7 @@
 #        kubectl exec -n hub-test deploy/mysql -- sh -c 'mysql -uroot -p"$MYSQL_ROOT_PASSWORD" \
 #          -e "CREATE DATABASE IF NOT EXISTS \`hub-test\` DEFAULT CHARACTER SET utf8mb4;"'
 #      如实例不在集群内,用任意 mysql 客户端执行同样的 CREATE DATABASE 即可。
-#   3. 构建并推送镜像(仓库前缀默认 nexus,见 Makefile REGISTRY):
+#   3. 构建并推送镜像(仓库前缀见 Makefile REGISTRY):
 #        make docker-push VERSION=v0.1.0
 #   4. 确认三处 TODO:mysql-dsn 密码(Secret agent-hub-secrets)、admin-token 占位值、对外域名(ApisixRoute)。
 #   5. 应用本清单(面板工作负载/路由在 deploy/k8s-web.yaml,一并应用):

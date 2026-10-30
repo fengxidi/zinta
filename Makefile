@@ -69,7 +69,7 @@ clean: ## 清理构建产物
 docker: ## 构建 Hub 镜像(<仓库>/agent-hub:<版本>)
 	docker build --build-arg VERSION=$(VERSION) -t $(IMAGE) .
 
-docker-push: docker ## 构建并推送 Hub 镜像到仓库(默认 nexus,REGISTRY= 可覆盖)
+docker-push: docker ## 构建并推送 Hub 镜像到仓库(REGISTRY= 可覆盖)
 	docker push $(IMAGE)
 
 docker-hub: ## 容器方式启动 hub(需先设置 MYSQL_DSN 环境变量)
