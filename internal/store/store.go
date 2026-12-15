@@ -123,6 +123,19 @@ type Store interface {
 	AppendAudit(ctx context.Context, e protocol.AuditEntry) error
 	ListAudit(ctx context.Context, limit int, cursor string) (protocol.Page[protocol.AuditEntry], error)
 
+	// OAuth 2.1 for MCP clients (design §8.2)
+	CreateOAuthClient(ctx context.Context, c protocol.OAuthClient) error
+	OAuthClientByID(ctx context.Context, id string) (protocol.OAuthClient, error)
+	CreateOAuthCode(ctx context.Context, c protocol.OAuthCode) error
+	// ConsumeOAuthCode marks the code used and returns it; codes that are
+	// unknown, expired or already used report protocol.ErrNotFound.
+	ConsumeOAuthCode(ctx context.Context, hash string, now time.Time) (protocol.OAuthCode, error)
+	CreateOAuthToken(ctx context.Context, t protocol.OAuthToken) error
+	// OAuthTokenByHash returns the token only while it is active (not expired,
+	// not revoked); otherwise protocol.ErrNotFound.
+	OAuthTokenByHash(ctx context.Context, hash string, now time.Time) (protocol.OAuthToken, error)
+	RevokeOAuthToken(ctx context.Context, hash string, now time.Time) error
+
 	// Close releases the underlying resources.
 	Close() error
 }

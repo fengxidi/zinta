@@ -150,12 +150,15 @@ claude mcp add --transport http registry https://hub:7788/mcp \
   --header "Authorization: Bearer agt_xxx"
 ```
 
-B 的 Claude 会话中即出现两个工具:
+B 的 Claude 会话中即出现三个工具:
 
 | 工具 | 参数 | 返回 |
 | ---- | ---- | ---- |
-| `list_agents` | `owner?` `type?` | 可见 agent 摘要列表 |
-| `chat` | `agent`(owner/name 或 id)、`prompt`、`sessionId?` | `{result, sessionId, turnId, status}` |
+| `list_agents` | `owner?` `type?` | 可见 agent 摘要列表(需要 `mcp:read`) |
+| `get_agent` | `agent`(owner/name 或 id) | 单个 agent 元数据(需要 `mcp:read`) |
+| `chat` | `agent`(owner/name 或 id)、`prompt`、`sessionId?` | `{result, sessionId, turnId, status}`(需要 `mcp:chat`) |
+
+- **也可以不做 header,走 OAuth**:Hub 同时是该 MCP 端点的授权服务器,支持动态注册 + 授权码 + PKCE(S256)。客户端只需配置 `https://hub:7788/mcp`,收到 401 后从 `WWW-Authenticate` 发现 `/.well-known/oauth-protected-resource`,再读 `/.well-known/oauth-authorization-server` 完成注册与授权;浏览器会打开 Hub 的同意页,粘贴一个 API token(`agentctl api-key create`)即完成登录,之后客户端拿到 30 天有效的 `mcp_at_…` 令牌,可用 `POST /oauth/revoke` 吊销。静态 Bearer token 仍然有效,两种方式可并存。
 
 - 使用示例(对 Claude 说):"用 registry 的 list_agents 看一下有什么 agent,然后让 alice/my-claude 回答 XXX"。
 - 续话:把上一次返回的 `sessionId` 传给下一次 `chat`。

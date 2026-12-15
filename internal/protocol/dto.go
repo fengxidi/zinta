@@ -43,7 +43,7 @@ func (APIKey) TableName() string { return "api_keys" }
 // no explicit scopes is the legacy full-access key; runner keys never grant
 // MCP tool scopes (design §8.1).
 func (k APIKey) Allows(scope string) bool {
-	if k.Scope != ScopeUser {
+	if k.Scope != ScopeUser && k.Scope != ScopeMCP {
 		return false
 	}
 	if len(k.Scopes) == 0 {

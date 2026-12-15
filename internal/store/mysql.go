@@ -83,6 +83,9 @@ func Open(ctx context.Context, dsn string) (*MySQL, error) {
 		&protocol.IdempotencyRecord{},
 		&protocol.AuditEntry{},
 		&protocol.AgentShareRecord{},
+		&protocol.OAuthClient{},
+		&protocol.OAuthCode{},
+		&protocol.OAuthToken{},
 	); err != nil {
 		sqlDB.Close()
 		return nil, fmt.Errorf("store: auto-migrate: %w", err)
@@ -297,14 +300,21 @@ func (m *MySQL) SetUserDisabled(ctx context.Context, id string, disabled bool) e
 }
 
 func (m *MySQL) DeleteUser(ctx context.Context, id string) error {
-	info, err := m.q().WithContext(ctx).User.Where(query.User.ID.Eq(id)).Delete()
-	if err != nil {
-		return err
-	}
-	if info.RowsAffected == 0 {
-		return wrapNotFound(fmt.Sprintf("user %q", id))
-	}
-	return nil
+	return m.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		info := tx.Where("id = ?", id).Delete(&protocol.User{})
+		if info.Error != nil {
+			return info.Error
+		}
+		if info.RowsAffected == 0 {
+			return wrapNotFound(fmt.Sprintf("user %q", id))
+		}
+		// OAuth grants carry no foreign key; drop them with the owner so a
+		// deleted user leaves no live MCP credentials behind (§8.2).
+		if err := tx.Where("user_id = ?", id).Delete(&protocol.OAuthToken{}).Error; err != nil {
+			return err
+		}
+		return tx.Where("user_id = ?", id).Delete(&protocol.OAuthCode{}).Error
+	})
 }
 
 func (m *MySQL) CountAPIKeysByUser(ctx context.Context, userID string) (int, error) {

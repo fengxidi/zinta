@@ -281,6 +281,41 @@ CREATE TABLE audit_log (
   KEY idx_audit_at (at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
+-- MCP 的 OAuth 2.1 授权服务器(§8.2):动态注册的公共客户端、一次性授权码、可吊销令牌。
+CREATE TABLE oauth_clients (
+  id            VARCHAR(32)  NOT NULL,        -- mcpc-<base62>
+  name          VARCHAR(200) NOT NULL,
+  redirect_uris JSON         NOT NULL,        -- 注册时登记的精确回调地址
+  created_at    DATETIME(3)  NOT NULL,
+  PRIMARY KEY (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE oauth_codes (
+  hash           CHAR(64)     NOT NULL,       -- sha256(code) 十六进制
+  client_id      VARCHAR(32)  NOT NULL,
+  user_id        VARCHAR(32)  NOT NULL,
+  scope          VARCHAR(128) NOT NULL,       -- mcp:read / mcp:chat 空格分隔
+  code_challenge VARCHAR(128) NOT NULL,       -- PKCE S256
+  redirect_uri   VARCHAR(512) NOT NULL,
+  created_at     DATETIME(3)  NOT NULL,
+  expires_at     DATETIME(3)  NOT NULL,       -- 5 分钟
+  used_at        DATETIME(3)  NULL,           -- 非空即已兑换,重放返回 invalid_grant
+  PRIMARY KEY (hash),
+  KEY idx_oauth_codes_client (client_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE oauth_tokens (
+  hash       CHAR(64)     NOT NULL,           -- sha256(mcp_at_…) 十六进制
+  client_id  VARCHAR(32)  NOT NULL,
+  user_id    VARCHAR(32)  NOT NULL,
+  scope      VARCHAR(128) NOT NULL,
+  created_at DATETIME(3)  NOT NULL,
+  expires_at DATETIME(3)  NOT NULL,           -- 30 天
+  revoked    BOOLEAN      NOT NULL DEFAULT FALSE,
+  PRIMARY KEY (hash),
+  KEY idx_oauth_tokens_user (user_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
 CREATE TABLE schema_migrations (
   version    INT         NOT NULL,
   applied_at DATETIME(3) NOT NULL,
@@ -511,6 +546,10 @@ import (
 | GET              | `/turns/{id}/events?after=&limit=`                                             | 事件回放/实时续传 → NDJSON + end 帧(§7.1.5)                    |
 | POST             | `/turns/{id}/cancel`                                                           | 取消运行中的 turn → 202(§7.1.5)                                |
 | POST             | `/api-keys` / DELETE `/api-keys/{id}`                                          | 用户自助管理凭证                                               |
+| GET              | `/.well-known/oauth-authorization-server` / `/.well-known/oauth-protected-resource` | 免鉴权 OAuth 发现文档(§8.2)                                    |
+| POST             | `/oauth/register`                                                              | 动态注册公共 MCP 客户端(RFC 7591)                              |
+| GET/POST         | `/oauth/authorize`、`/oauth/approve`                                           | PKCE 授权(带 API token 直接 302,否则同意页)                   |
+| POST             | `/oauth/token`、`/oauth/revoke`                                                | 授权码换令牌 / 吊销令牌(RFC 7009)                              |
 
 **admin 端点(admin-token Bearer,不经用户 key)**:`POST /admin/users`(建用户,响应含一次性 key,§9)、`POST /admin/runner-keys`(签发 runner key,§4)、`GET /admin/runners`(runner 连接与运行时指标,§7.2.4)、`GET /admin/metrics`(hub 级指标,§15.2)、`GET /admin/audit`(审计查询,§15.3)。
 
@@ -793,6 +832,19 @@ mux.Handle("/mcp", authMiddleware(h))     // 与 REST 同一 Bearer 中间件
 - 设计意图对齐 T3 Code 的 tool access level:**限制的是被注入后能调用的动作面**,不是网络权限;真正的边界仍是 token 本身,所以只读 key 也应在泄露时吊销。
 - 未在 MCP `tools/list` 层做过滤(客户端能看到全部三个 tool,越权调用返回错误);按 scope 动态裁剪 tools/list 列入 §12。
 - 注意:scope 只约束 MCP;REST(`POST /agents/{id}/messages` 等)仍按 key 原权限工作,因为 Web 控制台没有独立会话体系。若要多层防护,应另发只读 runner/user 体系(§12)。
+
+#### 8.2 MCP 的 OAuth 2.1(PKCE)
+
+MCP 规范要求 HTTP 传输支持 OAuth;T3 Code 的 `/mcp` 就是"服务端即授权服务器 + PKCE 公共客户端"的形态,这里对齐同样的行为,同时保留静态 Bearer key(§8.1)兼容:
+
+- **发现**:`GET /.well-known/oauth-authorization-server`(RFC 8414)给出 `authorization_endpoint`/`token_endpoint`/`registration_endpoint`、`code_challenge_methods_supported:["S256"]`、`scopes_supported`;`GET /.well-known/oauth-protected-resource`(RFC 9728)把 `resource` 指向 `<hub>/mcp`。未鉴权访问 `/mcp` 的 401 带 `WWW-Authenticate: Bearer resource_metadata="…"`,客户端无需预配置即可自举。
+- **动态注册**:`POST /oauth/register`(RFC 7591)创建公共客户端(无 secret,`token_endpoint_auth_method=none`)。`redirect_uris` 必须 https,或 http 回环地址(`127.0.0.1`/`::1`/`localhost`),不允许 fragment。
+- **授权**:`GET /oauth/authorize` 校验 `client_id`、精确匹配的 `redirect_uri`、`response_type=code`、`code_challenge_method=S256` 与 43..128 字符的 base64url SHA-256 challenge。身份来自 `Authorization: Bearer <user key>`(或 `?access_token=`,两条路径都要求 user-scope key,runner key 一律拒绝)。没有 header/参数时返回一个极简同意页,表单 POST 到 `/oauth/approve`,由用户粘贴 API token —— hub 不保存浏览器会话,所以不引入 cookie 登录。通过后 302 回 `redirect_uri?code=…&state=…`(code 5 分钟有效)。
+- **兑换**:`POST /oauth/token` 接收 form(或 JSON)的 `grant_type=authorization_code`、`code`、`client_id`、`redirect_uri`、`code_verifier`;服务端重算 S256 校验后原子消费授权码(单条 `UPDATE … WHERE used_at IS NULL`,并发兑换只有一个成功),返回 `{access_token:"mcp_at_…", token_type:"Bearer", expires_in:2592000, scope}`。错误一律 `invalid_grant`/`invalid_request`,不泄露细节。
+- **使用**:`mcp_at_…` 走与 API key 相同的 `authUser`,但凭证 scope 记为 `mcp`:只能打 `/mcp`,**不能**调用 REST(403)。MCP tool 权限仍由 token 的 `scope` 决定(`mcp:read`/`mcp:chat`),落到 `auth.MCPAccess` 后与 §8.1 同一套校验。
+- **吊销**:`POST /oauth/revoke`(RFC 7009)按 token 值把 `revoked` 置真,未知 token 也回 200;令牌本身只存 sha256。
+- **审计**:`oauth_client_registered`、`oauth_token_issued` 写入 `audit_log`;同意页 token 校验失败记 `auth_fail`。
+- 限制:授权码/令牌都是不透明随机串(32 字节 base64url),不做 JWT;单 hub 部署下由 MySQL 唯一键保证一次性;多副本部署需要把限流/连接态一起外移(§12)。
 
 ## 9. 安全模型
 
@@ -1118,6 +1170,8 @@ type HubMetrics struct {
 | `turn_error` | turn 终态 error/timeout | code |
 | `auth_fail` | 401/403 | path,reason |
 | `key_created` / `key_deleted` | 凭证管理 | keyId,name |
+| `oauth_client_registered` | MCP 客户端动态注册(§8.2) | name,redirectUris(数量) |
+| `oauth_token_issued` | 授权码换 MCP 访问令牌 | scope |
 
 查询:`GET /api/v1/admin/audit`(admin,分页同 §7.1.1)。
 

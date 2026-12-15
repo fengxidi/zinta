@@ -159,12 +159,15 @@ claude mcp add --transport http registry https://hub.example.com/mcp \
   --header "Authorization: Bearer agt_xxx"
 ```
 
-Two tools are available:
+Three tools are available:
 
 | Tool | Input | Result |
 | ---- | ---- | ---- |
-| `list_agents` | Optional `owner` and `type` filters | Summaries of visible agents |
-| `chat` | `agent` (`owner/name` or ID), `prompt`, optional `sessionId` | `{result, sessionId, turnId, status}` |
+| `list_agents` | Optional `owner` and `type` filters | Summaries of visible agents (requires `mcp:read`) |
+| `get_agent` | `agent` (`owner/name` or ID) | One agent's metadata (requires `mcp:read`) |
+| `chat` | `agent` (`owner/name` or ID), `prompt`, optional `sessionId` | `{result, sessionId, turnId, status}` (requires `mcp:chat`) |
+
+- **Header-free alternative**: the Hub also acts as the OAuth 2.1 authorization server for its own `/mcp` endpoint (dynamic client registration, authorization code + PKCE S256). Point the client at `https://hub.example.com/mcp`; after a 401 it discovers `/.well-known/oauth-protected-resource` and `/.well-known/oauth-authorization-server`, opens the Hub consent page, and exchanges an API token (`agentctl api-key create`) for a 30-day `mcp_at_…` token. Tokens are revocable via `POST /oauth/revoke`. Static bearer headers keep working, so both styles coexist.
 
 Pass the returned `sessionId` to the next `chat` call to continue a conversation. The MCP `chat` tool waits for the complete turn; cancelling it also cancels the remote turn.
 

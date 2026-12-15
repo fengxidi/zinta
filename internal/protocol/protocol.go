@@ -41,10 +41,13 @@ const (
 	StatusDisabled = "disabled"
 )
 
-// API key scopes.
+// Credential scopes.
 const (
 	ScopeUser   = "user"
 	ScopeRunner = "runner"
+	// ScopeMCP marks an OAuth access token: it authenticates /mcp only and
+	// never the REST API (design §8.2).
+	ScopeMCP = "mcp"
 )
 
 // MCP tool scopes. A user key without scopes keeps full access; a key with

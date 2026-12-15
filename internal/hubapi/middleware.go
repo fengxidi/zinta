@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -103,6 +104,24 @@ func (s *Server) authenticate(r *http.Request) (protocol.User, protocol.APIKey, 
 	if s.adminToken != "" && subtle.ConstantTimeCompare([]byte(raw), []byte(s.adminToken)) == 1 {
 		return protocol.User{ID: "u-admin", Name: "admin", IsAdmin: true}, protocol.APIKey{}, true, nil
 	}
+	if strings.HasPrefix(raw, protocol.OAuthTokenPrefix) {
+		// OAuth access token minted by /oauth/token for an MCP client: it
+		// maps onto the same scope model as an API key (design §8.2).
+		tok, err := s.st.OAuthTokenByHash(r.Context(), auth.Hash(raw), protocol.Now())
+		if err != nil {
+			return protocol.User{}, protocol.APIKey{}, false, protocol.ErrUnauthorized
+		}
+		u, err := s.st.UserByID(r.Context(), tok.UserID)
+		if err != nil || u.IsDisabled {
+			return protocol.User{}, protocol.APIKey{}, false, protocol.ErrUnauthorized
+		}
+		key := protocol.APIKey{
+			ID: tok.Hash, UserID: u.ID, Name: "oauth:" + tok.ClientID,
+			Scope: protocol.ScopeMCP, Scopes: protocol.OAuthScopes(tok.Scope),
+			CreatedAt: tok.CreatedAt,
+		}
+		return u, key, false, nil
+	}
 	if !auth.LooksLikeToken(raw) {
 		return protocol.User{}, protocol.APIKey{}, false, protocol.ErrUnauthorized
 	}
@@ -135,7 +154,13 @@ func (s *Server) authUser(next http.HandlerFunc) http.Handler {
 			s.writeErr(w, r, protocol.ErrUnauthorized)
 			return
 		}
-		if key.Scope != protocol.ScopeUser && !isAdmin {
+		// OAuth access tokens authenticate /mcp only; they never widen into
+		// the REST API (design §8.2).
+		if key.Scope == protocol.ScopeMCP && !strings.HasPrefix(r.URL.Path, "/mcp") {
+			s.writeErr(w, r, protocol.ErrForbidden)
+			return
+		}
+		if key.Scope != protocol.ScopeUser && key.Scope != protocol.ScopeMCP && !isAdmin {
 			s.writeErr(w, r, protocol.ErrForbidden)
 			return
 		}
@@ -145,7 +170,7 @@ func (s *Server) authUser(next http.HandlerFunc) http.Handler {
 		switch {
 		case isAdmin:
 			ctx = auth.WithMCPAccess(ctx, auth.MCPAccess{Read: true, Chat: true})
-		case key.Scope == protocol.ScopeUser:
+		case key.Scope == protocol.ScopeUser || key.Scope == protocol.ScopeMCP:
 			ctx = auth.WithMCPAccess(ctx, auth.MCPAccess{
 				Read: key.Allows(protocol.ScopeMCPRead),
 				Chat: key.Allows(protocol.ScopeMCPChat),

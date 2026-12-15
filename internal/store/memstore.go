@@ -35,6 +35,10 @@ type MemStore struct {
 
 	audit    []protocol.AuditEntry
 	auditSeq int64
+
+	oauthClients map[string]protocol.OAuthClient
+	oauthCodes   map[string]protocol.OAuthCode
+	oauthTokens  map[string]protocol.OAuthToken
 }
 
 // NewMem returns an empty in-memory store.
@@ -51,6 +55,10 @@ func NewMem() *MemStore {
 		turns:      map[string]protocol.Turn{},
 		turnEvents: map[string][]protocol.TurnEvent{},
 		idem:       map[string]protocol.IdempotencyRecord{},
+
+		oauthClients: map[string]protocol.OAuthClient{},
+		oauthCodes:   map[string]protocol.OAuthCode{},
+		oauthTokens:  map[string]protocol.OAuthToken{},
 	}
 }
 
@@ -190,6 +198,16 @@ func (m *MemStore) DeleteUser(_ context.Context, id string) error {
 		if k.UserID == id {
 			delete(m.keys, kid)
 			delete(m.keyHash, k.TokenHash)
+		}
+	}
+	for th, t := range m.oauthTokens {
+		if t.UserID == id {
+			delete(m.oauthTokens, th)
+		}
+	}
+	for ch, c := range m.oauthCodes {
+		if c.UserID == id {
+			delete(m.oauthCodes, ch)
 		}
 	}
 	for aid, a := range m.agents {

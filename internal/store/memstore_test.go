@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"agentregistry/internal/protocol"
 )
@@ -351,5 +352,73 @@ func TestMemStoreFailInterruptedTurns(t *testing.T) {
 	}
 	if n, _ := st.FailInterruptedTurns(ctx, now); n != 0 {
 		t.Fatalf("second sweep = %d, want 0", n)
+	}
+}
+
+func TestMemStoreOAuthCodesAndTokens(t *testing.T) {
+	ctx := context.Background()
+	m := NewMem()
+	now := protocol.Now()
+
+	client := protocol.OAuthClient{
+		ID: protocol.NewID("mcpc"), Name: "test",
+		RedirectURIs: []string{"http://127.0.0.1:8976/cb"}, CreatedAt: now,
+	}
+	if err := m.CreateOAuthClient(ctx, client); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := m.OAuthClientByID(ctx, client.ID); err != nil || got.Name != "test" {
+		t.Fatalf("client round trip: %v %v", got, err)
+	}
+	if client.AllowsRedirect("http://evil") {
+		t.Fatal("unregistered redirect accepted")
+	}
+
+	code := protocol.OAuthCode{
+		Hash: "h1", ClientID: client.ID, UserID: "u1", Scope: protocol.ScopeMCPRead,
+		CodeChallenge: "c", RedirectURI: client.RedirectURIs[0],
+		CreatedAt: now, ExpiresAt: now.Add(protocol.OAuthCodeTTL),
+	}
+	if err := m.CreateOAuthCode(ctx, code); err != nil {
+		t.Fatal(err)
+	}
+	got, err := m.ConsumeOAuthCode(ctx, code.Hash, now)
+	if err != nil || got.Hash != "h1" {
+		t.Fatalf("consume: %v %v", got, err)
+	}
+	if _, err := m.ConsumeOAuthCode(ctx, code.Hash, now); !errors.Is(err, protocol.ErrNotFound) {
+		t.Fatalf("second consume err = %v, want not found", err)
+	}
+
+	expired := protocol.OAuthCode{
+		Hash: "h2", ClientID: client.ID, UserID: "u1", Scope: protocol.ScopeMCPRead,
+		CodeChallenge: "c", RedirectURI: client.RedirectURIs[0],
+		CreatedAt: now.Add(-time.Hour), ExpiresAt: now.Add(-time.Minute),
+	}
+	if err := m.CreateOAuthCode(ctx, expired); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.ConsumeOAuthCode(ctx, expired.Hash, now); !errors.Is(err, protocol.ErrNotFound) {
+		t.Fatalf("expired code err = %v, want not found", err)
+	}
+
+	tok := protocol.OAuthToken{
+		Hash: "t1", ClientID: client.ID, UserID: "u1", Scope: protocol.ScopeMCPRead,
+		CreatedAt: now, ExpiresAt: now.Add(protocol.OAuthTokenTTL),
+	}
+	if err := m.CreateOAuthToken(ctx, tok); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.OAuthTokenByHash(ctx, tok.Hash, now); err != nil {
+		t.Fatalf("active token: %v", err)
+	}
+	if _, err := m.OAuthTokenByHash(ctx, tok.Hash, now.Add(protocol.OAuthTokenTTL+time.Second)); !errors.Is(err, protocol.ErrNotFound) {
+		t.Fatalf("expired token err = %v", err)
+	}
+	if err := m.RevokeOAuthToken(ctx, tok.Hash, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.OAuthTokenByHash(ctx, tok.Hash, now); !errors.Is(err, protocol.ErrNotFound) {
+		t.Fatalf("revoked token err = %v", err)
 	}
 }

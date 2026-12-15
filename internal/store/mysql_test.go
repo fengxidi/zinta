@@ -40,7 +40,7 @@ func newTestMySQL(t *testing.T) (*store.MySQL, *sql.DB, context.Context) {
 	t.Cleanup(func() { _ = raw.Close() })
 
 	// Child tables first so the deletes never trip the foreign keys.
-	for _, table := range []string{"turn_events", "turns", "sessions", "agent_shares", "agents", "api_keys", "audit_log", "users"} {
+	for _, table := range []string{"turn_events", "turns", "sessions", "agent_shares", "agents", "api_keys", "audit_log", "oauth_codes", "oauth_tokens", "oauth_clients", "users"} {
 		if _, err := raw.ExecContext(ctx, "DELETE FROM "+table); err != nil {
 			t.Fatalf("wipe %s: %v", table, err)
 		}
@@ -417,5 +417,69 @@ func TestAgentShareTokenLifecycle(t *testing.T) {
 	}
 	if !isNull {
 		t.Fatal("cleared share token was not written as NULL")
+	}
+}
+
+// TestOAuthLifecycle covers the OAuth tables the MCP endpoint relies on:
+// dynamic clients, single-use codes and revocable access tokens.
+func TestOAuthLifecycle(t *testing.T) {
+	st, _, ctx := newTestMySQL(t)
+	now := protocol.Now()
+	client := protocol.OAuthClient{
+		ID: protocol.NewID("mcpc"), Name: "it",
+		RedirectURIs: []string{"http://127.0.0.1:8976/cb", "https://example.com/cb"},
+		CreatedAt:    now,
+	}
+	if err := st.CreateOAuthClient(ctx, client); err != nil {
+		t.Fatalf("create client: %v", err)
+	}
+	got, err := st.OAuthClientByID(ctx, client.ID)
+	if err != nil || len(got.RedirectURIs) != 2 || got.Name != "it" {
+		t.Fatalf("client round trip: %+v %v", got, err)
+	}
+
+	code := protocol.OAuthCode{
+		Hash: "hash-code", ClientID: client.ID, UserID: "u1", Scope: protocol.ScopeMCPRead,
+		CodeChallenge: "challenge", RedirectURI: client.RedirectURIs[0],
+		CreatedAt: now, ExpiresAt: now.Add(protocol.OAuthCodeTTL),
+	}
+	if err := st.CreateOAuthCode(ctx, code); err != nil {
+		t.Fatalf("create code: %v", err)
+	}
+	if _, err := st.ConsumeOAuthCode(ctx, code.Hash, now); err != nil {
+		t.Fatalf("consume: %v", err)
+	}
+	if _, err := st.ConsumeOAuthCode(ctx, code.Hash, now); !errors.Is(err, protocol.ErrNotFound) {
+		t.Fatalf("second consume err = %v, want not found", err)
+	}
+
+	expired := code
+	expired.Hash = "hash-expired"
+	expired.ExpiresAt = now.Add(-time.Minute)
+	if err := st.CreateOAuthCode(ctx, expired); err != nil {
+		t.Fatalf("create expired code: %v", err)
+	}
+	if _, err := st.ConsumeOAuthCode(ctx, expired.Hash, now); !errors.Is(err, protocol.ErrNotFound) {
+		t.Fatalf("expired consume err = %v, want not found", err)
+	}
+
+	tok := protocol.OAuthToken{
+		Hash: "hash-token", ClientID: client.ID, UserID: "u1", Scope: protocol.ScopeMCPRead,
+		CreatedAt: now, ExpiresAt: now.Add(protocol.OAuthTokenTTL),
+	}
+	if err := st.CreateOAuthToken(ctx, tok); err != nil {
+		t.Fatalf("create token: %v", err)
+	}
+	if _, err := st.OAuthTokenByHash(ctx, tok.Hash, now); err != nil {
+		t.Fatalf("active token: %v", err)
+	}
+	if _, err := st.OAuthTokenByHash(ctx, tok.Hash, now.Add(protocol.OAuthTokenTTL+time.Second)); !errors.Is(err, protocol.ErrNotFound) {
+		t.Fatalf("expired token err = %v", err)
+	}
+	if err := st.RevokeOAuthToken(ctx, tok.Hash, now); err != nil {
+		t.Fatalf("revoke: %v", err)
+	}
+	if _, err := st.OAuthTokenByHash(ctx, tok.Hash, now); !errors.Is(err, protocol.ErrNotFound) {
+		t.Fatalf("revoked token err = %v", err)
 	}
 }

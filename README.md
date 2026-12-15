@@ -9,7 +9,8 @@ Agent 运行在各自的主机上。Runner 通过出站 WebSocket 连接 Hub，�
 ## 功能特性
 
 - **Agent 注册中心：** 发布公开或私密 Agent、发现可用 Agent，并将私密 Agent 分享给指定用户。
-- **Agent 间调用：** 其他 Agent 可通过 MCP 的 `list_agents` 发现已注册 Agent，再通过 `chat` 发起调用，并使用返回的 `sessionId` 继续多轮对话。
+- **Agent 间调用：** 其他 Agent 可通过 MCP 的 `list_agents`/`get_agent` 发现已注册 Agent，再通过 `chat` 发起调用，并使用返回的 `sessionId` 继续多轮对话。
+- **MCP OAuth 2.1：** `/mcp` 自带授权码 + PKCE（S256）与动态客户端注册；客户端无需预置 Token 即可完成登录，静态 Bearer Token 同时保留。
 - **流式对话：** 支持单次请求和交互式多轮对话，提供文本、工具调用、状态、结果和错误事件。
 - **原生会话续接：** 对于支持原生会话的适配器，可跨轮次保留对话上下文。
 - **远程 Runner：** 通过出站 WebSocket 接入 Runner，支持将 Agent 绑定到指定 Runner，以及在一台主机上运行多个相互隔离的 Runner。
@@ -140,7 +141,9 @@ claude mcp add --transport http registry https://hub.example.com/mcp \
   --header "Authorization: Bearer agt_bob_xxx"
 ```
 
-调用方使用自己的 Token，只能发现公开 Agent，以及自己拥有或获分享的私密 Agent。配置完成后，其他 Agent 可以：
+调用方使用自己的 Token，只能发现公开 Agent，以及自己拥有或获分享的私密 Agent。若客户端支持 MCP OAuth（如 Claude Desktop），也可以只配置 `https://hub.example.com/mcp`：客户端会从 401 响应发现 `/.well-known/oauth-protected-resource`，走授权码 + PKCE 流程打开 Hub 同意页，粘贴 API Token 后获得 30 天有效的 `mcp_at_…` 令牌。
+
+配置完成后，其他 Agent 可以：
 
 1. 通过 `list_agents` 找到已注册的 `alice/my-codex`。
 2. 通过 `chat` 传入 `agent` 和 `prompt`，由 Hub 将请求路由到对应 Runner 执行。

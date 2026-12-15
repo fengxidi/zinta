@@ -173,12 +173,27 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /api/v1/runner/agents", s.authRunner(http.HandlerFunc(s.handleRunnerAgents)))
 	mux.Handle("GET /ws/runner", s.authRunner(s.hub))
 
-	// MCP (user key; design §8).
+	// MCP (user key or OAuth access token; design §8, §8.2).
 	if s.mcp != nil {
-		mux.Handle("/mcp", s.authUser(func(w http.ResponseWriter, r *http.Request) {
+		mcpAuth := s.authUser(func(w http.ResponseWriter, r *http.Request) {
 			s.mcp.ServeHTTP(w, r)
+		})
+		// A 401 advertises protected-resource metadata so MCP clients can
+		// discover /oauth/* without prior configuration (RFC 9728).
+		mux.Handle("/mcp", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			sw := &mcpChallengeWriter{ResponseWriter: w, issuer: s.issuer(r)}
+			mcpAuth.ServeHTTP(sw, r)
 		}))
 	}
+
+	// OAuth 2.1 authorization server for MCP clients (design §8.2).
+	mux.HandleFunc("GET /.well-known/oauth-authorization-server", s.handleOAuthMetadata)
+	mux.HandleFunc("GET /.well-known/oauth-protected-resource", s.handleOAuthResourceMetadata)
+	mux.HandleFunc("POST /oauth/register", s.handleOAuthRegister)
+	mux.HandleFunc("GET /oauth/authorize", s.handleOAuthAuthorize)
+	mux.HandleFunc("POST /oauth/approve", s.handleOAuthApprove)
+	mux.HandleFunc("POST /oauth/token", s.handleOAuthToken)
+	mux.HandleFunc("POST /oauth/revoke", s.handleOAuthRevoke)
 
 	// Management console (embedded static assets; no auth: pages carry no data).
 	if s.ui != nil {
