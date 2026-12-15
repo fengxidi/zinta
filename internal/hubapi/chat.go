@@ -75,14 +75,9 @@ func (s *Server) handleAgentMessages(w http.ResponseWriter, r *http.Request) {
 	if s.rateLimitTurn(w, r, u.ID) {
 		return
 	}
-	stream, err := s.chat.Start(r.Context(), chatrunner.Request{
+	s.startTurn(w, r, chatrunner.Request{
 		User: u, Agent: agent, Prompt: req.Prompt, SessionID: req.SessionID, IP: clientIP(r),
 	})
-	if err != nil {
-		s.writeErr(w, r, err)
-		return
-	}
-	s.writeTurnStream(w, r, stream, 0)
 }
 
 // handleSessionMessages implements POST /api/v1/sessions/{id}/messages.
@@ -124,12 +119,31 @@ func (s *Server) handleSessionMessages(w http.ResponseWriter, r *http.Request) {
 	if s.rateLimitTurn(w, r, u.ID) {
 		return
 	}
-	stream, err := s.chat.Start(r.Context(), chatrunner.Request{
+	s.startTurn(w, r, chatrunner.Request{
 		User: u, Agent: agent, Prompt: req.Prompt, SessionID: session.ID, IP: clientIP(r),
 	})
+}
+
+// maxIdempotencyKeyLen bounds the Idempotency-Key header (design §7.1.6).
+const maxIdempotencyKeyLen = 128
+
+// startTurn starts a turn and mirrors it. A repeated Idempotency-Key replays
+// the turn the first request started (X-Idempotent-Replay: true) instead of
+// starting another one (design §7.1.6).
+func (s *Server) startTurn(w http.ResponseWriter, r *http.Request, req chatrunner.Request) {
+	key := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
+	if len(key) > maxIdempotencyKeyLen {
+		s.writeErr(w, r, fmt.Errorf("%w: Idempotency-Key exceeds %d bytes", protocol.ErrBadRequest, maxIdempotencyKeyLen))
+		return
+	}
+	req.IdempotencyKey = key
+	stream, replayed, err := s.chat.Start(r.Context(), req)
 	if err != nil {
 		s.writeErr(w, r, err)
 		return
+	}
+	if replayed {
+		w.Header().Set("X-Idempotent-Replay", "true")
 	}
 	s.writeTurnStream(w, r, stream, 0)
 }

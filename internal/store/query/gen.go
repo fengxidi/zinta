@@ -16,15 +16,16 @@ import (
 )
 
 var (
-	Q                = new(Query)
-	APIKey           *aPIKey
-	Agent            *agent
-	AgentShareRecord *agentShareRecord
-	AuditEntry       *auditEntry
-	Session          *session
-	Turn             *turn
-	TurnEvent        *turnEvent
-	User             *user
+	Q                 = new(Query)
+	APIKey            *aPIKey
+	Agent             *agent
+	AgentShareRecord  *agentShareRecord
+	AuditEntry        *auditEntry
+	IdempotencyRecord *idempotencyRecord
+	Session           *session
+	Turn              *turn
+	TurnEvent         *turnEvent
+	User              *user
 )
 
 func SetDefault(db *gorm.DB, opts ...gen.DOOption) {
@@ -33,6 +34,7 @@ func SetDefault(db *gorm.DB, opts ...gen.DOOption) {
 	Agent = &Q.Agent
 	AgentShareRecord = &Q.AgentShareRecord
 	AuditEntry = &Q.AuditEntry
+	IdempotencyRecord = &Q.IdempotencyRecord
 	Session = &Q.Session
 	Turn = &Q.Turn
 	TurnEvent = &Q.TurnEvent
@@ -41,29 +43,31 @@ func SetDefault(db *gorm.DB, opts ...gen.DOOption) {
 
 func Use(db *gorm.DB, opts ...gen.DOOption) *Query {
 	return &Query{
-		db:               db,
-		APIKey:           newAPIKey(db, opts...),
-		Agent:            newAgent(db, opts...),
-		AgentShareRecord: newAgentShareRecord(db, opts...),
-		AuditEntry:       newAuditEntry(db, opts...),
-		Session:          newSession(db, opts...),
-		Turn:             newTurn(db, opts...),
-		TurnEvent:        newTurnEvent(db, opts...),
-		User:             newUser(db, opts...),
+		db:                db,
+		APIKey:            newAPIKey(db, opts...),
+		Agent:             newAgent(db, opts...),
+		AgentShareRecord:  newAgentShareRecord(db, opts...),
+		AuditEntry:        newAuditEntry(db, opts...),
+		IdempotencyRecord: newIdempotencyRecord(db, opts...),
+		Session:           newSession(db, opts...),
+		Turn:              newTurn(db, opts...),
+		TurnEvent:         newTurnEvent(db, opts...),
+		User:              newUser(db, opts...),
 	}
 }
 
 type Query struct {
 	db *gorm.DB
 
-	APIKey           aPIKey
-	Agent            agent
-	AgentShareRecord agentShareRecord
-	AuditEntry       auditEntry
-	Session          session
-	Turn             turn
-	TurnEvent        turnEvent
-	User             user
+	APIKey            aPIKey
+	Agent             agent
+	AgentShareRecord  agentShareRecord
+	AuditEntry        auditEntry
+	IdempotencyRecord idempotencyRecord
+	Session           session
+	Turn              turn
+	TurnEvent         turnEvent
+	User              user
 }
 
 func (q *Query) Available() bool { return q.db != nil }
@@ -72,15 +76,16 @@ func (q *Query) UnderlyingDB() *gorm.DB { return q.db }
 
 func (q *Query) clone(db *gorm.DB) *Query {
 	return &Query{
-		db:               db,
-		APIKey:           q.APIKey.clone(db),
-		Agent:            q.Agent.clone(db),
-		AgentShareRecord: q.AgentShareRecord.clone(db),
-		AuditEntry:       q.AuditEntry.clone(db),
-		Session:          q.Session.clone(db),
-		Turn:             q.Turn.clone(db),
-		TurnEvent:        q.TurnEvent.clone(db),
-		User:             q.User.clone(db),
+		db:                db,
+		APIKey:            q.APIKey.clone(db),
+		Agent:             q.Agent.clone(db),
+		AgentShareRecord:  q.AgentShareRecord.clone(db),
+		AuditEntry:        q.AuditEntry.clone(db),
+		IdempotencyRecord: q.IdempotencyRecord.clone(db),
+		Session:           q.Session.clone(db),
+		Turn:              q.Turn.clone(db),
+		TurnEvent:         q.TurnEvent.clone(db),
+		User:              q.User.clone(db),
 	}
 }
 
@@ -94,39 +99,42 @@ func (q *Query) WriteDB() *Query {
 
 func (q *Query) ReplaceDB(db *gorm.DB) *Query {
 	return &Query{
-		db:               db,
-		APIKey:           q.APIKey.replaceDB(db),
-		Agent:            q.Agent.replaceDB(db),
-		AgentShareRecord: q.AgentShareRecord.replaceDB(db),
-		AuditEntry:       q.AuditEntry.replaceDB(db),
-		Session:          q.Session.replaceDB(db),
-		Turn:             q.Turn.replaceDB(db),
-		TurnEvent:        q.TurnEvent.replaceDB(db),
-		User:             q.User.replaceDB(db),
+		db:                db,
+		APIKey:            q.APIKey.replaceDB(db),
+		Agent:             q.Agent.replaceDB(db),
+		AgentShareRecord:  q.AgentShareRecord.replaceDB(db),
+		AuditEntry:        q.AuditEntry.replaceDB(db),
+		IdempotencyRecord: q.IdempotencyRecord.replaceDB(db),
+		Session:           q.Session.replaceDB(db),
+		Turn:              q.Turn.replaceDB(db),
+		TurnEvent:         q.TurnEvent.replaceDB(db),
+		User:              q.User.replaceDB(db),
 	}
 }
 
 type queryCtx struct {
-	APIKey           IAPIKeyDo
-	Agent            IAgentDo
-	AgentShareRecord IAgentShareRecordDo
-	AuditEntry       IAuditEntryDo
-	Session          ISessionDo
-	Turn             ITurnDo
-	TurnEvent        ITurnEventDo
-	User             IUserDo
+	APIKey            IAPIKeyDo
+	Agent             IAgentDo
+	AgentShareRecord  IAgentShareRecordDo
+	AuditEntry        IAuditEntryDo
+	IdempotencyRecord IIdempotencyRecordDo
+	Session           ISessionDo
+	Turn              ITurnDo
+	TurnEvent         ITurnEventDo
+	User              IUserDo
 }
 
 func (q *Query) WithContext(ctx context.Context) *queryCtx {
 	return &queryCtx{
-		APIKey:           q.APIKey.WithContext(ctx),
-		Agent:            q.Agent.WithContext(ctx),
-		AgentShareRecord: q.AgentShareRecord.WithContext(ctx),
-		AuditEntry:       q.AuditEntry.WithContext(ctx),
-		Session:          q.Session.WithContext(ctx),
-		Turn:             q.Turn.WithContext(ctx),
-		TurnEvent:        q.TurnEvent.WithContext(ctx),
-		User:             q.User.WithContext(ctx),
+		APIKey:            q.APIKey.WithContext(ctx),
+		Agent:             q.Agent.WithContext(ctx),
+		AgentShareRecord:  q.AgentShareRecord.WithContext(ctx),
+		AuditEntry:        q.AuditEntry.WithContext(ctx),
+		IdempotencyRecord: q.IdempotencyRecord.WithContext(ctx),
+		Session:           q.Session.WithContext(ctx),
+		Turn:              q.Turn.WithContext(ctx),
+		TurnEvent:         q.TurnEvent.WithContext(ctx),
+		User:              q.User.WithContext(ctx),
 	}
 }
 

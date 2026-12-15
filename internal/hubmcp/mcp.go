@@ -151,7 +151,7 @@ func (h *handlers) chatTool(ctx context.Context, _ *mcp.CallToolRequest, in chat
 		}
 	}
 
-	stream, err := h.chat.Start(ctx, chatrunner.Request{
+	stream, _, err := h.chat.Start(ctx, chatrunner.Request{
 		User: u, Agent: agent, Prompt: in.Prompt, SessionID: in.SessionID,
 	})
 	if err != nil {

@@ -76,9 +76,16 @@ func (a *app) hubCmd() *cobra.Command {
 			}
 			defer st.Close()
 
-			// Reset stale online statuses from a previous crash.
+			// Reset stale online statuses and settle turns a previous process
+			// left running: their runner connections are gone, so they can
+			// never finish (design §7.1.5).
 			if err := st.ResetAllOnlineAgents(ctx); err != nil {
 				return fmt.Errorf("reset online agents: %w", err)
+			}
+			if n, err := st.FailInterruptedTurns(ctx, protocol.Now()); err != nil {
+				return fmt.Errorf("settle interrupted turns: %w", err)
+			} else if n > 0 {
+				slog.Default().Warn("settled turns interrupted by the previous process", "count", n)
 			}
 
 			log := slog.Default()

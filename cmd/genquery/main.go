@@ -21,6 +21,7 @@ func main() {
 		protocol.Session{},
 		protocol.Turn{},
 		protocol.TurnEvent{},
+		protocol.IdempotencyRecord{},
 		protocol.AuditEntry{},
 		protocol.AgentShareRecord{},
 	)

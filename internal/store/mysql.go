@@ -80,6 +80,7 @@ func Open(ctx context.Context, dsn string) (*MySQL, error) {
 		&protocol.Session{},
 		&protocol.Turn{},
 		&protocol.TurnEvent{},
+		&protocol.IdempotencyRecord{},
 		&protocol.AuditEntry{},
 		&protocol.AgentShareRecord{},
 	); err != nil {
@@ -792,6 +793,52 @@ func (m *MySQL) RecordTurnDone(ctx context.Context, sessionID, nativeSessionID s
 
 func (m *MySQL) CreateTurn(ctx context.Context, t protocol.Turn) error {
 	return m.q().WithContext(ctx).Turn.Create(&t)
+}
+
+func (m *MySQL) IdempotencyByKey(ctx context.Context, userID, agentID, keyHash string) (protocol.IdempotencyRecord, error) {
+	rec, err := m.q().WithContext(ctx).IdempotencyRecord.
+		Where(query.IdempotencyRecord.UserID.Eq(userID),
+			query.IdempotencyRecord.AgentID.Eq(agentID),
+			query.IdempotencyRecord.KeyHash.Eq(keyHash)).First()
+	if err != nil {
+		if isNotFound(err) {
+			return protocol.IdempotencyRecord{}, wrapNotFound("idempotency key")
+		}
+		return protocol.IdempotencyRecord{}, err
+	}
+	return *rec, nil
+}
+
+func (m *MySQL) CreateTurnIdempotent(ctx context.Context, t protocol.Turn, rec protocol.IdempotencyRecord) (protocol.IdempotencyRecord, bool, error) {
+	err := m.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(&t).Error; err != nil {
+			return err
+		}
+		return tx.Create(&rec).Error
+	})
+	if err == nil {
+		return rec, false, nil
+	}
+	if !isDup(err) {
+		return protocol.IdempotencyRecord{}, false, err
+	}
+	// Another request won the race for the key: replay its turn.
+	existing, lookupErr := m.IdempotencyByKey(ctx, rec.UserID, rec.AgentID, rec.KeyHash)
+	if lookupErr != nil {
+		return protocol.IdempotencyRecord{}, false, lookupErr
+	}
+	return existing, true, nil
+}
+
+func (m *MySQL) FailInterruptedTurns(ctx context.Context, at time.Time) (int, error) {
+	res := m.db.WithContext(ctx).Model(&protocol.Turn{}).
+		Where("status IN ?", []string{protocol.TurnQueued, protocol.TurnStreaming}).
+		Updates(map[string]any{
+			"status":      protocol.TurnError,
+			"error":       "interrupted by hub restart",
+			"finished_at": at,
+		})
+	return int(res.RowsAffected), res.Error
 }
 
 func (m *MySQL) TurnByID(ctx context.Context, id string) (protocol.Turn, error) {

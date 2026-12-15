@@ -11,6 +11,8 @@ package chatrunner
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -67,6 +69,9 @@ type Request struct {
 	Prompt    string
 	SessionID string // empty = create a new session
 	IP        string // for audit
+	// IdempotencyKey replays the turn an earlier request with the same key
+	// started, instead of starting a second one (design §7.1.6).
+	IdempotencyKey string
 }
 
 // Stream is the API-layer view of a running turn. It keeps the full event log
@@ -160,17 +165,32 @@ func (s *Stream) finish(state EndState) {
 // Start validates the request, creates bookkeeping records and launches the
 // turn. The returned Stream must be drained or left behind; the turn keeps
 // running in the background either way. Wait() releases the session lock.
-func (s *Service) Start(ctx context.Context, req Request) (*Stream, error) {
+//
+// A retried request carrying the same Idempotency-Key replays its original
+// turn (replayed=true) instead of starting a second one (design §7.1.6).
+func (s *Service) Start(ctx context.Context, req Request) (*Stream, bool, error) {
+	keyHash := ""
+	if req.IdempotencyKey != "" {
+		keyHash = idemKeyHash(req.IdempotencyKey)
+		rec, err := s.st.IdempotencyByKey(ctx, req.User.ID, req.Agent.ID, keyHash)
+		if err == nil {
+			return s.replay(ctx, req, rec)
+		}
+		if !errors.Is(err, protocol.ErrNotFound) {
+			return nil, false, fmt.Errorf("store: idempotency lookup: %w", err)
+		}
+	}
+
 	session, err := s.resolveSession(ctx, req)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 
 	// One turn per session at a time (design §7.1, 409 busy).
 	s.mu.Lock()
 	if s.busy[session.ID] {
 		s.mu.Unlock()
-		return nil, fmt.Errorf("%w: session %q already has a running turn", protocol.ErrBusy, session.ID)
+		return nil, false, fmt.Errorf("%w: session %q already has a running turn", protocol.ErrBusy, session.ID)
 	}
 	s.busy[session.ID] = true
 	s.mu.Unlock()
@@ -178,7 +198,7 @@ func (s *Service) Start(ctx context.Context, req Request) (*Stream, error) {
 	maxSeq, err := s.st.MaxTurnSeq(ctx, session.ID)
 	if err != nil {
 		s.unlockSession(session.ID)
-		return nil, fmt.Errorf("store: max turn seq: %w", err)
+		return nil, false, fmt.Errorf("store: max turn seq: %w", err)
 	}
 
 	turn := protocol.Turn{
@@ -189,9 +209,31 @@ func (s *Service) Start(ctx context.Context, req Request) (*Stream, error) {
 		Status:       protocol.TurnQueued,
 		CreatedAt:    protocol.Now(),
 	}
-	if err := s.st.CreateTurn(ctx, turn); err != nil {
-		s.unlockSession(session.ID)
-		return nil, fmt.Errorf("store: create turn: %w", err)
+	if keyHash == "" {
+		if err := s.st.CreateTurn(ctx, turn); err != nil {
+			s.unlockSession(session.ID)
+			return nil, false, fmt.Errorf("store: create turn: %w", err)
+		}
+	} else {
+		rec := protocol.IdempotencyRecord{
+			UserID:      req.User.ID,
+			AgentID:     req.Agent.ID,
+			KeyHash:     keyHash,
+			Key:         req.IdempotencyKey,
+			TurnID:      turn.ID,
+			SessionID:   session.ID,
+			RequestHash: idemRequestHash(session.ID, req.Prompt),
+			CreatedAt:   protocol.Now(),
+		}
+		stored, replay, err := s.st.CreateTurnIdempotent(ctx, turn, rec)
+		if err != nil {
+			s.unlockSession(session.ID)
+			return nil, false, fmt.Errorf("store: create turn: %w", err)
+		}
+		if replay {
+			s.unlockSession(session.ID)
+			return s.replay(ctx, req, stored)
+		}
 	}
 	if err := s.st.AppendAudit(ctx, protocol.AuditEntry{
 		At: protocol.Now(), UserID: req.User.ID, Action: protocol.AuditChat,
@@ -215,7 +257,7 @@ func (s *Service) Start(ctx context.Context, req Request) (*Stream, error) {
 			s.log.Warn("chatrunner: finish failed turn", "turn", turn.ID, "err", ferr)
 		}
 		s.unlockSession(session.ID)
-		return nil, err
+		return nil, false, err
 	}
 
 	st := &Stream{
@@ -230,7 +272,78 @@ func (s *Service) Start(ctx context.Context, req Request) (*Stream, error) {
 	s.mu.Unlock()
 
 	go s.consume(tctx, cancel, req, session, turn, src, st)
+	return st, false, nil
+}
+
+// MaxReplayEvents bounds the events loaded when rebuilding a finished turn.
+const MaxReplayEvents = 20000
+
+// ReplayStream rebuilds a persisted turn as a finished Stream so callers can
+// serve it exactly like a live one (design §7.1.5).
+func ReplayStream(ctx context.Context, sr store.Store, turn protocol.Turn) (*Stream, error) {
+	events, err := sr.ListTurnEvents(ctx, turn.ID, 0, MaxReplayEvents)
+	if err != nil {
+		return nil, fmt.Errorf("store: list turn events: %w", err)
+	}
+	state := TurnEndState(turn)
+	if session, err := sr.SessionByID(ctx, turn.SessionID); err == nil {
+		state.NativeSessionID = session.NativeSessionID
+	}
+	st := &Stream{
+		TurnID:    turn.ID,
+		SessionID: turn.SessionID,
+		changed:   make(chan struct{}),
+		doneCh:    make(chan struct{}),
+	}
+	for _, ev := range events {
+		st.log = append(st.log, ev.Event())
+	}
+	st.finish(state)
 	return st, nil
+}
+
+// TurnEndState maps a stored turn to the end state of a replayed stream. A
+// turn that is neither terminal nor running died with a previous process and
+// settles as an error (design §7.1.5).
+func TurnEndState(turn protocol.Turn) EndState {
+	switch turn.Status {
+	case protocol.TurnDone, protocol.TurnError, protocol.TurnCanceled, protocol.TurnTimeout:
+		return EndState{Status: turn.Status, Error: turn.Error}
+	default:
+		return EndState{Status: protocol.TurnError, Error: "turn is no longer running"}
+	}
+}
+
+// replay serves the turn an idempotency key already started (design §7.1.6).
+func (s *Service) replay(ctx context.Context, req Request, rec protocol.IdempotencyRecord) (*Stream, bool, error) {
+	if rec.RequestHash != idemRequestHash(rec.SessionID, req.Prompt) {
+		return nil, false, fmt.Errorf("%w: idempotency key %q was already used for a different request", protocol.ErrConflict, rec.Key)
+	}
+	if st, ok := s.Attach(rec.TurnID); ok {
+		return st, true, nil
+	}
+	turn, err := s.st.TurnByID(ctx, rec.TurnID)
+	if err != nil {
+		return nil, false, err
+	}
+	st, err := ReplayStream(ctx, s.st, turn)
+	if err != nil {
+		return nil, false, err
+	}
+	return st, true, nil
+}
+
+// idemKeyHash addresses an Idempotency-Key (case sensitive, bounded size).
+func idemKeyHash(key string) string {
+	sum := sha256.Sum256([]byte(key))
+	return hex.EncodeToString(sum[:])
+}
+
+// idemRequestHash fingerprints the logical request behind a key, so reusing a
+// key for a different prompt is rejected instead of silently replayed.
+func idemRequestHash(sessionID, prompt string) string {
+	sum := sha256.Sum256([]byte(sessionID + "\x00" + prompt))
+	return hex.EncodeToString(sum[:])
 }
 
 // Attach returns the live stream of a running turn.

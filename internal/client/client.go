@@ -214,9 +214,22 @@ func (c *Client) CheckAgent(ctx context.Context, id string) (protocol.LastCheck,
 // StreamMeta identifies the turn and session a streaming response is attached
 // to. It is filled from the response headers as soon as the hub accepts the
 // call, so it is available even if the first event never arrives.
+type idempotencyKeyCtxKey struct{}
+
+// WithIdempotencyKey makes the next message requests on ctx carry the given
+// Idempotency-Key header: a retried call replays the turn the first call
+// started instead of charging/starting a second one (design §7.1.6).
+func WithIdempotencyKey(ctx context.Context, key string) context.Context {
+	return context.WithValue(ctx, idempotencyKeyCtxKey{}, key)
+}
+
+// StreamMeta is filled from the response headers of a message request.
 type StreamMeta struct {
 	TurnID    string
 	SessionID string
+	// Replayed is true when the hub answered a retried request from its
+	// idempotency record instead of starting a new turn (design §7.1.6).
+	Replayed bool
 }
 
 // StreamHandler receives every event of a turn in order.
@@ -250,6 +263,9 @@ func (c *Client) streamMessages(ctx context.Context, path string, body map[strin
 	req.Header.Set("Authorization", "Bearer "+c.Token)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/x-ndjson")
+	if key, _ := ctx.Value(idempotencyKeyCtxKey{}).(string); key != "" {
+		req.Header.Set("Idempotency-Key", key)
+	}
 
 	// Streaming responses are long-lived: bypass the client-wide timeout.
 	httpClient := &http.Client{Transport: c.HTTP.Transport}
@@ -264,6 +280,7 @@ func (c *Client) streamMessages(ctx context.Context, path string, body map[strin
 	if meta != nil {
 		meta.TurnID = resp.Header.Get("X-Turn-Id")
 		meta.SessionID = resp.Header.Get("X-Session-Id")
+		meta.Replayed = resp.Header.Get("X-Idempotent-Replay") == "true"
 	}
 
 	var end protocol.EndFrame

@@ -282,3 +282,51 @@ func TestDeleteAgentRemovesTurnEvents(t *testing.T) {
 		t.Fatalf("AgentByID after delete err = %v, want ErrNotFound", err)
 	}
 }
+
+func TestMySQLIdempotencyAndInterruptedTurns(t *testing.T) {
+	st, _, ctx := newTestMySQL(t)
+	at := protocol.Now()
+	bob := mkUser(t, st, ctx, "bob", at)
+	agentID := mkAgent(t, st, ctx, bob, "a1")
+	mkSession(t, st, ctx, "cs-1", agentID, bob, at)
+
+	if _, err := st.IdempotencyByKey(ctx, bob, agentID, "h1"); !errors.Is(err, protocol.ErrNotFound) {
+		t.Fatalf("missing key err = %v, want ErrNotFound", err)
+	}
+
+	rec := protocol.IdempotencyRecord{
+		UserID: bob, AgentID: agentID, KeyHash: "h1", Key: "req-1",
+		TurnID: "tn-1", SessionID: "cs-1", RequestHash: "rh", CreatedAt: at,
+	}
+	turn := protocol.Turn{ID: "tn-1", SessionID: "cs-1", Seq: 1, Status: protocol.TurnQueued, CreatedAt: at}
+	stored, replay, err := st.CreateTurnIdempotent(ctx, turn, rec)
+	if err != nil || replay || stored.TurnID != "tn-1" {
+		t.Fatalf("first claim: stored=%+v replay=%v err=%v", stored, replay, err)
+	}
+	// Duplicate claim hits the primary key and replays the winner.
+	turn2 := protocol.Turn{ID: "tn-2", SessionID: "cs-1", Seq: 2, Status: protocol.TurnQueued, CreatedAt: at}
+	stored, replay, err = st.CreateTurnIdempotent(ctx, turn2, rec)
+	if err != nil || !replay || stored.TurnID != "tn-1" {
+		t.Fatalf("duplicate claim: stored=%+v replay=%v err=%v", stored, replay, err)
+	}
+	// The loser's turn must not be inserted.
+	if _, err := st.TurnByID(ctx, "tn-2"); !errors.Is(err, protocol.ErrNotFound) {
+		t.Fatalf("loser turn inserted: %v", err)
+	}
+
+	// Startup sweep settles everything left non-terminal.
+	if err := st.CreateTurn(ctx, protocol.Turn{ID: "tn-3", SessionID: "cs-1", Seq: 3, Status: protocol.TurnQueued, CreatedAt: at}); err != nil {
+		t.Fatal(err)
+	}
+	n, err := st.FailInterruptedTurns(ctx, protocol.Now())
+	if err != nil || n != 2 {
+		t.Fatalf("FailInterruptedTurns = %d, %v; want 2", n, err)
+	}
+	settled, err := st.TurnByID(ctx, "tn-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if settled.Status != protocol.TurnError || settled.FinishedAt == nil {
+		t.Fatalf("settled turn = %+v", settled)
+	}
+}

@@ -250,6 +250,19 @@ CREATE TABLE turn_events (
   CONSTRAINT fk_turn_events_turn FOREIGN KEY (turn_id) REFERENCES turns(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
+CREATE TABLE idempotency_keys (
+  user_id      VARCHAR(32) NOT NULL,          -- 调用者(u-<base62>)
+  agent_id     VARCHAR(32) NOT NULL,          -- ag-<base62>
+  key_hash     VARCHAR(64) NOT NULL,          -- sha256(Idempotency-Key) 十六进制
+  `key`        VARCHAR(128) NOT NULL,         -- 原值,仅供排障
+  turn_id      VARCHAR(32) NOT NULL,          -- 首次请求创建的 turn
+  session_id   VARCHAR(32) NOT NULL,
+  request_hash VARCHAR(64) NOT NULL,          -- sha256(sessionId + prompt),防同 key 换 prompt
+  created_at   DATETIME(3) NOT NULL,
+  PRIMARY KEY (user_id, agent_id, key_hash)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+-- 注意:`key` 是 MySQL 保留字,手写 DDL 与 GORM 查询都需反引号/显式列名。
+
 CREATE TABLE audit_log (
   id      BIGINT       NOT NULL AUTO_INCREMENT,
   at      DATETIME(3)  NOT NULL,
@@ -473,9 +486,9 @@ import (
 | GET              | `/agents?owner=&type=&status=`                                                 | 全员可见 public;响应为**脱敏视图**                             |
 | GET/PATCH/DELETE | `/agents/{id}`                                                                 | owner 才可写;DELETE 有 active session → 409(`?force` 级联关闭) |
 | POST             | `/agents/{id}/check`                                                           | owner/runner 触发实时健康检查                                  |
-| POST             | `/agents/{id}/messages`                                                        | 一次性提问 → **200 NDJSON**(`Event` 逐行 + 结束帧)             |
+| POST             | `/agents/{id}/messages`                                                        | 一次性提问 → **200 NDJSON**(`Event` 逐行 + 结束帧);幂等见 §7.1.6 |
 | POST             | `/sessions` / GET `/sessions` / GET `/sessions/{id}` / DELETE `/sessions/{id}` | 会话管理                                                       |
-| POST             | `/sessions/{id}/messages`                                                      | 续轮 → NDJSON;同 session 并发 turn → 409 busy                  |
+| POST             | `/sessions/{id}/messages`                                                      | 续轮 → NDJSON;同 session 并发 turn → 409 busy;幂等见 §7.1.6    |
 | GET              | `/sessions/{id}/turns`                                                         | 会话内 turn 列表(新→旧,分页,§7.1.1)                          |
 | GET              | `/turns/{id}`                                                                  | 单条 turn 记录(owner)                                          |
 | GET              | `/turns/{id}/events?after=&limit=`                                             | 事件回放/实时续传 → NDJSON + end 帧(§7.1.5)                    |
@@ -530,7 +543,18 @@ POST /api/v1/agents/ag-k3f9d2/messages
 - **turn 与 HTTP 请求解耦**:hub 以独立超时上下文执行 turn(agent `timeout` 优先,默认 10m),调用方断开不影响执行。
 - `GET /turns/{id}/events?after=&limit=`:owner 可回放已结束的 turn,也可在 turn 运行中从任意 `seq` 续传——运行中的 turn 从内存事件日志实时推送,结束后的从 `turn_events` 读取;响应仍是 NDJSON,末尾跟一条 end 帧。`len(events)==limit` 表示可能还有下一页,用最后一条 `seq` 作为 `after` 继续。
 - `POST /turns/{id}/cancel`:owner 取消运行中的 turn,返回 202,turn 以 `canceled` 收尾并回写(事件日志保留);对已结束的 turn 返回 409 `conflict`。CLI 交互模式的 Ctrl-C 走此接口,而不是静默断流。
+- **进程重启收尾**:hub 启动时把上一个进程遗留的 `queued|streaming` turn 统一置为 `error`(error 文本 `interrupted by hub restart`),否则它们既无 runner 也可能无连接,回放时永远非终态。
 - 保留策略:`turn_events` 随 turn/session/agent 级联删除;按保留期清理见 §12.3。
+
+#### 7.1.6 幂等(Idempotency-Key)
+
+- 两个消息端点接受 `Idempotency-Key` 请求头(大小写敏感,≤128B)。作用域是 `(调用者, agent)`:同一 scope 内同 key 的重复请求**不会**新建 turn。
+- 首次请求在创建 turn 的同一事务里写 `idempotency_keys`(`request_hash = sha256(sessionId + prompt)`);重复请求:
+  - turn 仍在运行 → 直接附加到实时事件流(等价 §7.1.5 的续传);
+  - turn 已结束 → 从 `turn_events` 回放,响应头带 `X-Idempotent-Replay: true`;
+  - prompt 与 `request_hash` 不一致 → 409 `conflict`(同 key 换请求视为客户端 bug)。
+- 并发竞争由主键唯一性解决:插入冲突时读取已存在记录并回放,不需要分布式锁。
+- 语义边界:重放的是**原始 turn 的完整输出**,不是"再执行一次";因此若 agent 有副作用,重试也不会重复触发。turn 只允许一个并发请求,幂等与 `409 busy` 不冲突(重试不持锁)。
 
 #### 7.1.4 错误响应与状态映射
 

@@ -156,6 +156,23 @@ func NewTurnEvent(turnID string, ev Event, at time.Time) TurnEvent {
 	}
 }
 
+// IdempotencyRecord reserves one Idempotency-Key header for a caller/agent
+// pair, so a retried message replays the original turn instead of starting a
+// second one (design §7.1.6). KeyHash is the primary address; Key itself is
+// kept for debugging only.
+type IdempotencyRecord struct {
+	UserID      string    `gorm:"primaryKey;size:32" json:"userId"`
+	AgentID     string    `gorm:"primaryKey;size:32" json:"agentId"`
+	KeyHash     string    `gorm:"primaryKey;size:64" json:"keyHash"`
+	Key         string    `gorm:"size:128" json:"key,omitempty"`
+	TurnID      string    `gorm:"size:32;not null" json:"turnId"`
+	SessionID   string    `gorm:"size:32;not null" json:"sessionId"`
+	RequestHash string    `gorm:"size:64;not null" json:"requestHash"`
+	CreatedAt   time.Time `gorm:"not null" json:"createdAt"`
+}
+
+func (IdempotencyRecord) TableName() string { return "idempotency_keys" }
+
 // AuditEntry is one append-only audit record (design §15.3).
 type AuditEntry struct {
 	ID     int64          `gorm:"primaryKey;autoIncrement" json:"id"`

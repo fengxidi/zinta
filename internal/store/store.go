@@ -102,6 +102,17 @@ type Store interface {
 	AppendTurnEvent(ctx context.Context, ev protocol.TurnEvent) error
 	ListTurnEvents(ctx context.Context, turnID string, afterSeq, limit int) ([]protocol.TurnEvent, error)
 
+	// FailInterruptedTurns settles turns left queued/streaming by a previous
+	// process as failed. Called once on hub startup (design §7.1.5).
+	FailInterruptedTurns(ctx context.Context, at time.Time) (int, error)
+
+	// Idempotency (design §7.1.6)
+	IdempotencyByKey(ctx context.Context, userID, agentID, keyHash string) (protocol.IdempotencyRecord, error)
+	// CreateTurnIdempotent inserts the turn and its idempotency reservation in
+	// one transaction. When the reservation already exists it inserts nothing
+	// and returns the stored record with replay=true.
+	CreateTurnIdempotent(ctx context.Context, t protocol.Turn, rec protocol.IdempotencyRecord) (protocol.IdempotencyRecord, bool, error)
+
 	// Audit
 	AppendAudit(ctx context.Context, e protocol.AuditEntry) error
 	ListAudit(ctx context.Context, limit int, cursor string) (protocol.Page[protocol.AuditEntry], error)

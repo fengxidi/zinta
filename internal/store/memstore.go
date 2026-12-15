@@ -30,6 +30,8 @@ type MemStore struct {
 	turns    map[string]protocol.Turn
 	// turnEvents keeps persisted streaming events per turn in seq order.
 	turnEvents map[string][]protocol.TurnEvent
+	// idem reserves Idempotency-Key headers: userID+"\x00"+agentID+"\x00"+hash.
+	idem map[string]protocol.IdempotencyRecord
 
 	audit    []protocol.AuditEntry
 	auditSeq int64
@@ -48,6 +50,7 @@ func NewMem() *MemStore {
 		sessions:   map[string]protocol.Session{},
 		turns:      map[string]protocol.Turn{},
 		turnEvents: map[string][]protocol.TurnEvent{},
+		idem:       map[string]protocol.IdempotencyRecord{},
 	}
 }
 
@@ -768,6 +771,49 @@ func (m *MemStore) CreateTurn(_ context.Context, t protocol.Turn) error {
 	defer m.mu.Unlock()
 	m.turns[t.ID] = t
 	return nil
+}
+
+func idemScopeKey(userID, agentID, keyHash string) string {
+	return userID + "\x00" + agentID + "\x00" + keyHash
+}
+
+func (m *MemStore) IdempotencyByKey(_ context.Context, userID, agentID, keyHash string) (protocol.IdempotencyRecord, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	rec, ok := m.idem[idemScopeKey(userID, agentID, keyHash)]
+	if !ok {
+		return protocol.IdempotencyRecord{}, fmt.Errorf("%w: idempotency key", protocol.ErrNotFound)
+	}
+	return rec, nil
+}
+
+func (m *MemStore) CreateTurnIdempotent(_ context.Context, t protocol.Turn, rec protocol.IdempotencyRecord) (protocol.IdempotencyRecord, bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	scope := idemScopeKey(rec.UserID, rec.AgentID, rec.KeyHash)
+	if existing, ok := m.idem[scope]; ok {
+		return existing, true, nil
+	}
+	m.turns[t.ID] = t
+	m.idem[scope] = rec
+	return rec, false, nil
+}
+
+func (m *MemStore) FailInterruptedTurns(_ context.Context, at time.Time) (int, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	n := 0
+	for id, t := range m.turns {
+		if t.Status != protocol.TurnQueued && t.Status != protocol.TurnStreaming {
+			continue
+		}
+		t.Status = protocol.TurnError
+		t.Error = "interrupted by hub restart"
+		t.FinishedAt = &at
+		m.turns[id] = t
+		n++
+	}
+	return n, nil
 }
 
 func (m *MemStore) TurnByID(_ context.Context, id string) (protocol.Turn, error) {

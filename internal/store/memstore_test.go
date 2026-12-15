@@ -280,3 +280,76 @@ func TestMemStoreAudit(t *testing.T) {
 		t.Fatalf("audit page 2: %+v", page2)
 	}
 }
+
+func TestMemStoreIdempotency(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := NewMem()
+
+	rec := protocol.IdempotencyRecord{
+		UserID: "u-1", AgentID: "ag-1", KeyHash: "hash", Key: "req-1",
+		TurnID: "tn-1", SessionID: "cs-1", RequestHash: "rh", CreatedAt: protocol.Now(),
+	}
+	if _, err := st.IdempotencyByKey(ctx, "u-1", "ag-1", "hash"); !errors.Is(err, protocol.ErrNotFound) {
+		t.Fatalf("missing key: %v", err)
+	}
+	turn := protocol.Turn{ID: "tn-1", SessionID: "cs-1", Seq: 1, Status: protocol.TurnQueued, CreatedAt: protocol.Now()}
+	stored, replay, err := st.CreateTurnIdempotent(ctx, turn, rec)
+	if err != nil || replay {
+		t.Fatalf("first insert: replay=%v err=%v", replay, err)
+	}
+	if stored.TurnID != "tn-1" {
+		t.Fatalf("stored = %+v", stored)
+	}
+	// A second claim inserts nothing and returns the winner.
+	stored, replay, err = st.CreateTurnIdempotent(ctx, protocol.Turn{ID: "tn-2"}, rec)
+	if err != nil || !replay || stored.TurnID != "tn-1" {
+		t.Fatalf("duplicate claim: stored=%+v replay=%v err=%v", stored, replay, err)
+	}
+	if got, err := st.IdempotencyByKey(ctx, "u-1", "ag-1", "hash"); err != nil || got.TurnID != "tn-1" {
+		t.Fatalf("lookup: %+v err=%v", got, err)
+	}
+	// The scope is per user and per agent: other callers keep their own keys.
+	if _, err := st.IdempotencyByKey(ctx, "u-1", "ag-2", "hash"); !errors.Is(err, protocol.ErrNotFound) {
+		t.Fatalf("different agent should not see the key: %v", err)
+	}
+}
+
+func TestMemStoreFailInterruptedTurns(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := NewMem()
+	now := protocol.Now()
+	for _, tt := range []struct{ id, status string }{
+		{"tn-q", protocol.TurnQueued},
+		{"tn-s", protocol.TurnStreaming},
+		{"tn-d", protocol.TurnDone},
+		{"tn-e", protocol.TurnError},
+	} {
+		if err := st.CreateTurn(ctx, protocol.Turn{ID: tt.id, SessionID: "cs-1", Status: tt.status, CreatedAt: now}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	n, err := st.FailInterruptedTurns(ctx, now)
+	if err != nil || n != 2 {
+		t.Fatalf("FailInterruptedTurns = %d, %v; want 2", n, err)
+	}
+	for _, id := range []string{"tn-q", "tn-s"} {
+		turn, err := st.TurnByID(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if turn.Status != protocol.TurnError || turn.FinishedAt == nil {
+			t.Fatalf("%s = %+v, want settled error", id, turn)
+		}
+	}
+	for _, id := range []string{"tn-d", "tn-e"} {
+		turn, _ := st.TurnByID(ctx, id)
+		if turn.Status == protocol.TurnError && id == "tn-d" {
+			t.Fatalf("%s was overwritten", id)
+		}
+	}
+	if n, _ := st.FailInterruptedTurns(ctx, now); n != 0 {
+		t.Fatalf("second sweep = %d, want 0", n)
+	}
+}
