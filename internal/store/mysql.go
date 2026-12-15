@@ -418,7 +418,14 @@ func (m *MySQL) TouchAPIKey(ctx context.Context, id string, at time.Time) error 
 // ---- Agents ----
 
 func (m *MySQL) CreateAgent(ctx context.Context, a protocol.Agent) error {
-	if err := m.q().WithContext(ctx).Agent.Create(&a); err != nil {
+	// share_token has a unique index but is usually empty: write NULL instead
+	// of "" so multiple agents without a link never collide.
+	cols := []string{"id", "name", "owner_id", "type", "description", "visibility",
+		"conn", "policy", "status", "runner_id", "last_check", "created_at", "updated_at"}
+	if a.ShareToken != "" {
+		cols = append(cols, "share_token")
+	}
+	if err := m.db.WithContext(ctx).Select(cols).Create(&a).Error; err != nil {
 		if isDup(err) {
 			return wrapDup(fmt.Sprintf("agent %q exists", a.Name))
 		}
@@ -555,23 +562,31 @@ func (m *MySQL) BatchCountAPIKeysByUser(ctx context.Context, userIDs []string) (
 }
 
 func (m *MySQL) UpdateAgent(ctx context.Context, a protocol.Agent) error {
-	// Use Select + struct to trigger JSON serializer for Conn/LastCheck
-	result := m.db.WithContext(ctx).Model(&protocol.Agent{}).Where("id = ?", a.ID).
-		Select("name", "type", "description", "visibility", "conn", "share_token",
-			"status", "runner_id", "last_check", "updated_at").
-		Updates(&a)
-	if result.Error != nil {
-		if isDup(result.Error) {
-			return wrapDup(fmt.Sprintf("agent %q exists", a.Name))
+	return m.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// Use Select + struct to trigger the JSON serializer for Conn/LastCheck.
+		// share_token is written separately: NULL when no link exists, so the
+		// unique index never sees two empty strings.
+		result := tx.Model(&protocol.Agent{}).Where("id = ?", a.ID).
+			Select("name", "type", "description", "visibility", "conn", "policy",
+				"status", "runner_id", "last_check", "updated_at").
+			Updates(&a)
+		if result.Error != nil {
+			if isDup(result.Error) {
+				return wrapDup(fmt.Sprintf("agent %q exists", a.Name))
+			}
+			return result.Error
 		}
-		return result.Error
-	}
-	if result.RowsAffected == 0 {
-		if _, err := m.AgentByID(ctx, a.ID); err != nil {
+		if err := tx.Model(&protocol.Agent{}).Where("id = ?", a.ID).
+			Update("share_token", gorm.Expr("NULLIF(?, '')", a.ShareToken)).Error; err != nil {
 			return err
 		}
-	}
-	return nil
+		if result.RowsAffected == 0 {
+			if _, err := m.AgentByID(ctx, a.ID); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 func (m *MySQL) UpdateAgentStatus(ctx context.Context, id, status, runnerID string, at time.Time) error {

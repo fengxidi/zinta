@@ -364,3 +364,58 @@ func TestMySQLAgentsWithoutShareLinks(t *testing.T) {
 		t.Fatalf("agents without links with NULL share_token = %d, want 3", nulls)
 	}
 }
+
+// TestAgentShareTokenLifecycle pins the NULL-vs-empty semantics of
+// agents.share_token: the unique index tolerates many NULLs but only one
+// empty string, so the store must never write "".
+func TestAgentShareTokenLifecycle(t *testing.T) {
+	st, raw, ctx := newTestMySQL(t)
+	uid := mkUser(t, st, ctx, "alice", protocol.Now())
+	a := mkAgent(t, st, ctx, uid, "a")
+	_ = mkAgent(t, st, ctx, uid, "b") // second empty token must not collide
+
+	var nulls int
+	if err := raw.QueryRowContext(ctx, "SELECT COUNT(*) FROM agents WHERE share_token IS NULL").Scan(&nulls); err != nil {
+		t.Fatal(err)
+	}
+	if nulls != 2 {
+		t.Fatalf("NULL share_token rows = %d, want 2", nulls)
+	}
+
+	ag, err := st.AgentByID(ctx, a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ag.Description = "patched"
+	ag.Policy = protocol.AgentPolicy{MaxTurnsPerSession: 3, MaxDurationSeconds: 120}
+	if err := st.UpdateAgent(ctx, ag); err != nil {
+		t.Fatalf("update: %v", err)
+	}
+	got, err := st.AgentByID(ctx, a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Description != "patched" || got.Policy.MaxTurnsPerSession != 3 || got.Policy.MaxDurationSeconds != 120 {
+		t.Fatalf("update lost fields: %+v", got)
+	}
+
+	got.ShareToken = "sh_test"
+	if err := st.UpdateAgent(ctx, got); err != nil {
+		t.Fatalf("set share token: %v", err)
+	}
+	if got, _ = st.AgentByID(ctx, a); got.ShareToken != "sh_test" {
+		t.Fatalf("share token = %q, want sh_test", got.ShareToken)
+	}
+
+	got.ShareToken = ""
+	if err := st.UpdateAgent(ctx, got); err != nil {
+		t.Fatalf("clear share token: %v", err)
+	}
+	var isNull bool
+	if err := raw.QueryRowContext(ctx, "SELECT share_token IS NULL FROM agents WHERE id = ?", a).Scan(&isNull); err != nil {
+		t.Fatal(err)
+	}
+	if !isNull {
+		t.Fatal("cleared share token was not written as NULL")
+	}
+}
