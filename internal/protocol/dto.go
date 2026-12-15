@@ -99,13 +99,13 @@ func (p AgentPolicy) Validate() error {
 
 // Agent is a registration record.
 type Agent struct {
-	ID          string `gorm:"primaryKey;size:32" json:"id"`
-	Name        string `gorm:"size:64;not null;uniqueIndex:uk_agents_owner_name" json:"name"`
-	OwnerID     string `gorm:"size:32;not null;uniqueIndex:uk_agents_owner_name" json:"ownerId"`
-	OwnerName   string `gorm:"-" json:"owner,omitempty"` // display helper, filled by the hub
-	Type        string `gorm:"size:32;not null" json:"type"`
-	Description string `gorm:"size:512;not null;default:''" json:"description"`
-	Visibility  string `gorm:"size:16;not null;default:'private';index:idx_agents_list" json:"visibility"`
+	ID          string      `gorm:"primaryKey;size:32" json:"id"`
+	Name        string      `gorm:"size:64;not null;uniqueIndex:uk_agents_owner_name" json:"name"`
+	OwnerID     string      `gorm:"size:32;not null;uniqueIndex:uk_agents_owner_name" json:"ownerId"`
+	OwnerName   string      `gorm:"-" json:"owner,omitempty"` // display helper, filled by the hub
+	Type        string      `gorm:"size:32;not null" json:"type"`
+	Description string      `gorm:"size:512;not null;default:''" json:"description"`
+	Visibility  string      `gorm:"size:16;not null;default:'private';index:idx_agents_list" json:"visibility"`
 	Conn        Conn        `gorm:"serializer:json" json:"conn"`
 	Policy      AgentPolicy `gorm:"serializer:json" json:"policy"`
 	// share_token is nullable on purpose: empty must be NULL, because a
@@ -138,13 +138,13 @@ func (a Agent) Sanitized() Agent {
 
 // Session is a multi-turn conversation with one agent.
 type Session struct {
-	ID              string    `gorm:"primaryKey;size:32" json:"id"`
-	AgentID         string    `gorm:"size:32;not null;index:idx_sessions_list" json:"agentId"`
-	UserID          string    `gorm:"size:32;not null;index:idx_sessions_list" json:"userId"`
-	NativeSessionID string    `gorm:"size:191;not null;default:''" json:"nativeSessionId,omitempty"`
-	Status          string    `gorm:"size:16;not null;default:'active'" json:"status"`
-	Title           string    `gorm:"size:256;not null;default:''" json:"title"`
-	Turns           int       `gorm:"not null;default:0" json:"turns"`
+	ID              string `gorm:"primaryKey;size:32" json:"id"`
+	AgentID         string `gorm:"size:32;not null;index:idx_sessions_list" json:"agentId"`
+	UserID          string `gorm:"size:32;not null;index:idx_sessions_list" json:"userId"`
+	NativeSessionID string `gorm:"size:191;not null;default:''" json:"nativeSessionId,omitempty"`
+	Status          string `gorm:"size:16;not null;default:'active'" json:"status"`
+	Title           string `gorm:"size:256;not null;default:''" json:"title"`
+	Turns           int    `gorm:"not null;default:0" json:"turns"`
 	// ShareToken is an optional expiring read-only transcript link. Nullable:
 	// "" must never be inserted into the unique index (same trap as agents).
 	ShareToken     string     `gorm:"uniqueIndex:idx_sessions_share_token;size:48;default:null" json:"shareToken,omitempty"`
@@ -300,4 +300,36 @@ type Page[T any] struct {
 // RunnerClaims is the runner-key view of own agents (design §7.3).
 type RunnerClaims struct {
 	Agents []Agent `json:"agents"`
+}
+
+// HubCapabilities enumerates the optional hub features a client or runner may
+// rely on, so integrations negotiate instead of matching versions exactly
+// (design §7.1.8). A false field means "do not use this feature".
+type HubCapabilities struct {
+	TurnEvents   bool `json:"turnEvents"`   // durable turns: replay/attach/cancel
+	Idempotency  bool `json:"idempotency"`  // Idempotency-Key on message endpoints
+	Cancellation bool `json:"cancellation"` // POST /turns/{id}/cancel
+	SessionShare bool `json:"sessionShare"` // read-only transcript links
+	AgentPolicy  bool `json:"agentPolicy"`  // hub-enforced execution budgets
+	OAuth        bool `json:"oauth"`        // external login providers mounted
+}
+
+// DefaultHubCapabilities is what this binary implements; OAuth is filled in
+// at runtime from the configured providers.
+func DefaultHubCapabilities() HubCapabilities {
+	return HubCapabilities{
+		TurnEvents:   true,
+		Idempotency:  true,
+		Cancellation: true,
+		SessionShare: true,
+		AgentPolicy:  true,
+	}
+}
+
+// HubInfo is the unauthenticated GET /api/v1/meta payload: enough for a CLI,
+// console or MCP consumer to decide which endpoints it may call.
+type HubInfo struct {
+	Version         string          `json:"version"`
+	ProtocolVersion int             `json:"protocolVersion"`
+	Capabilities    HubCapabilities `json:"capabilities"`
 }

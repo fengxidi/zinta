@@ -108,11 +108,26 @@ func New(st store.Store, hub *hubws.Hub, chat *chatrunner.Service, opts Options)
 }
 
 // Handler returns the root HTTP handler with all routes mounted.
+// handleMeta serves the unauthenticated capability document (design §7.1.8).
+func (s *Server) handleMeta(w http.ResponseWriter, r *http.Request) {
+	caps := protocol.DefaultHubCapabilities()
+	caps.OAuth = s.oauth != nil
+	writeJSON(w, http.StatusOK, protocol.HubInfo{
+		Version:         protocol.Version,
+		ProtocolVersion: protocol.ProtocolVersion,
+		Capabilities:    caps,
+	})
+}
+
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 
 	// Liveness (unauthenticated, minimal; design §15.2).
 	mux.HandleFunc("GET /healthz", s.handleHealthz)
+
+	// Capability document: lets CLI/console/MCP clients negotiate features
+	// instead of assuming a version (design §7.1.8).
+	mux.HandleFunc("GET /api/v1/meta", s.handleMeta)
 
 	// Agents.
 	mux.Handle("POST /api/v1/agents", s.authUser(s.handleCreateAgent))

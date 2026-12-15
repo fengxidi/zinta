@@ -324,7 +324,15 @@ func (h *Hub) handleHello(ctx context.Context, c *conn, f *protocol.Frame) {
 	h.log.Info("hubws: runner online",
 		"runnerId", f.RunnerID, "hostname", f.Hostname,
 		"assigned", len(assigned), "failed", len(failed))
-	_ = c.send(protocol.Frame{Type: protocol.FrameWelcome, Assigned: assigned, FailedClaims: failed})
+	caps := protocol.DefaultHubCapabilities()
+	_ = c.send(protocol.Frame{
+		Type:            protocol.FrameWelcome,
+		ProtocolVersion: protocol.ProtocolVersion,
+		ServerVersion:   protocol.Version,
+		Caps:            &caps,
+		Assigned:        assigned,
+		FailedClaims:    failed,
+	})
 }
 
 func claimedNames(as []protocol.AssignedAgent) []string {

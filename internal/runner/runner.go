@@ -339,7 +339,13 @@ func (r *Runner) connectAndServe(ctx context.Context) error {
 			for _, fc := range f.FailedClaims {
 				r.log.Warn("runner: claim rejected", "agent", fc.AgentName, "reason", fc.Reason)
 			}
-			r.log.Info("runner: online", "assigned", len(f.Assigned), "failed", len(f.FailedClaims))
+			if f.ProtocolVersion > protocol.ProtocolVersion {
+				r.log.Warn("runner: hub speaks a newer protocol; upgrade the runner",
+					"hubProtocol", f.ProtocolVersion, "runnerProtocol", protocol.ProtocolVersion)
+			}
+			r.log.Info("runner: online",
+				"assigned", len(f.Assigned), "failed", len(f.FailedClaims),
+				"hubVersion", f.ServerVersion)
 		case protocol.FrameExecute:
 			go r.execTurn(ctx, c, f)
 		case protocol.FrameCancel:

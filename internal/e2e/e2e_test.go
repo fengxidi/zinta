@@ -1182,3 +1182,34 @@ func TestAdminKeys(t *testing.T) {
 		t.Fatalf("non-admin should be forbidden, got %v", err)
 	}
 }
+
+// TestMeta covers the unauthenticated capability document clients use to
+// negotiate features (design §7.1.8).
+func TestMeta(t *testing.T) {
+	h := newHarness(t)
+	resp, err := http.Get(h.srv.URL + "/api/v1/meta")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d", resp.StatusCode)
+	}
+	var info protocol.HubInfo
+	if err := json.NewDecoder(resp.Body).Decode(&info); err != nil {
+		t.Fatal(err)
+	}
+	if info.Version != protocol.Version {
+		t.Fatalf("version = %q, want %q", info.Version, protocol.Version)
+	}
+	if info.ProtocolVersion != protocol.ProtocolVersion {
+		t.Fatalf("protocolVersion = %d", info.ProtocolVersion)
+	}
+	caps := info.Capabilities
+	if !caps.TurnEvents || !caps.Idempotency || !caps.Cancellation || !caps.SessionShare || !caps.AgentPolicy {
+		t.Fatalf("capabilities = %+v, want all core features enabled", caps)
+	}
+	if caps.OAuth {
+		t.Fatalf("oauth should be off with no providers configured")
+	}
+}

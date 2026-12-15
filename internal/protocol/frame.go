@@ -64,8 +64,10 @@ type Frame struct {
 	Claims          []Claim       `json:"claims,omitempty"`
 
 	// welcome
-	Assigned     []AssignedAgent `json:"assigned,omitempty"`
-	FailedClaims []FailedClaim   `json:"failedClaims,omitempty"`
+	Assigned      []AssignedAgent  `json:"assigned,omitempty"`
+	FailedClaims  []FailedClaim    `json:"failedClaims,omitempty"`
+	ServerVersion string           `json:"serverVersion,omitempty"`
+	Caps          *HubCapabilities `json:"caps,omitempty"`
 
 	// execute / check / cancel
 	RequestID       string     `json:"requestId,omitempty"`

@@ -497,6 +497,7 @@ import (
 | Method           | Path                                                                           | 语义                                                           |
 | ---------------- | ------------------------------------------------------------------------------ | -------------------------------------------------------------- |
 | GET              | `/healthz`                                                                     | 免鉴权存活                                                     |
+| GET              | `/api/v1/meta`                                                                 | 免鉴权能力文档(版本 + capabilities,§7.1.8)                     |
 | POST             | `/agents`                                                                      | 注册(见 §7.3 注册流) → 201 record                              |
 | GET              | `/agents?owner=&type=&status=`                                                 | 全员可见 public;响应为**脱敏视图**                             |
 | GET/PATCH/DELETE | `/agents/{id}`                                                                 | owner 才可写;DELETE 有 active session → 409(`?force` 级联关闭) |
@@ -601,6 +602,25 @@ POST /api/v1/agents/ag-k3f9d2/messages
 | `adapter_error` | 502 | runner 侧 adapter 执行失败(上游进程非零退出等) |
 | `internal` | 500 | 兜底;仅在无更精确 code 时使用 |
 | `gone` | 410 | 分享链接已过期(§7.1.7) |
+
+#### 7.1.8 能力协商(`GET /meta`)
+
+版本号只回答"是哪个二进制",不回答"能用什么"。`GET /api/v1/meta` 免鉴权返回:
+
+```json
+{
+  "version": "0.1.0-dev",
+  "protocolVersion": 1,
+  "capabilities": {
+    "turnEvents": true, "idempotency": true, "cancellation": true,
+    "sessionShare": true, "agentPolicy": true, "oauth": false
+  }
+}
+```
+
+- **客户端取舍**:CLI/控制台/MCP 消费者先读 `capabilities`,字段为 false 就不调用对应端点(而不是靠版本猜测);`oauth` 随配置的登录提供方动态变化。
+- **runner 侧**:`welcome` 帧同时携带 `serverVersion`、`protocolVersion` 与同一份 `caps`;runner 发现 hub 协议号更高时记录"升级 runner"告警,但仍按已知能力工作。协议号比较只做**告警**不做拒绝——新增字段必须向后兼容,真正的行为差异一律由 capabilities 表达。
+- **二进制版本唯一来源**:`protocol.Version`(ldflags 注入),`/healthz?verbose=1`、`/meta`、MCP server 的 version 字段与 `agentctl version` 共用。
 
 ### 7.2 WS 反向通道(`/ws/runner`,Bearer runner-key)
 
