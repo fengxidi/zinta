@@ -107,7 +107,7 @@
 }
 ```
 
-- `conn.native` 存**宿主原生 config**(adapter §6.4-6.7 的字段)。API 上仅 `owner` 可见全量,其他用户见脱敏视图(`type/description/visibility/status` + `capabilities`)。v1 明文存 DB(威胁模型:中心管理员可信,§9),字段标注 `// P1: 宿主公钥信封加密`。
+- `conn.native` 存**宿主原生 config**(adapter §6.4-6.8 的字段)。API 上仅 `owner` 可见全量,其他用户见脱敏视图(`type/description/visibility/status` + `capabilities`)。v1 明文存 DB(威胁模型:中心管理员可信,§9),字段标注 `// P1: 宿主公钥信封加密`。
 - `type` 注册时静态校验:`Build(type, cfg)` 在 **runner 侧**执行 `Validate+Detect`,失败即 400 —— hub 不 import adapter 包,保持"hub 对 agent 类型无感知"(D5 的另一面)。
 - `policy` 是 owner 侧执行预算,由 hub 在 chatrunner 里强制执行(与 adapter 无关,http-direct 同样生效):`maxTurnsPerSession` 达到上限后该 session 的新 turn 返回 409 `conflict`(幂等重放不受影响);`maxDurationSeconds` 与 agent `timeout` 取较小者作为 turn 上下文超时,超时以 `timeout` 收尾。PATCH `/agents/{id}` 的 `policy` 字段整体替换,`{}` 即清零。
 
@@ -473,11 +473,20 @@ import (
 - 解析:`thread.started.thread_id` 保存为 native session id;`item.completed` 的 `agent_message.text` → `text`;`item.started` 的命令执行、MCP 工具、联网搜索与文件变更 → `tool_call`;`turn.failed` / `error` → Error。进程成功退出后发送带完整回复和线程 ID 的 Result。
 - 不自动修改 Codex 的权限、沙箱、用户配置或 Git 仓库检查;需要 `--skip-git-repo-check` 等参数时由宿主通过 `args` 显式配置并承担安全责任。
 
-### 6.8 mock adapter(内置)
+### 6.8 acp adapter(任意 ACP 兼容 agent)
+
+- ACP(Agent Client Protocol)是编辑器(Zed 等)与编码 agent 之间的通用协议:JSON-RPC 2.0,**每个消息一行**,走子进程 stdin/stdout。实现一个 adapter 即可接入所有 ACP 兼容 agent(gemini `--experimental-acp`、`opencode acp`、claude-code-acp 等),无需为每个 agent 写解析器 —— 对应 T3 的 ACP 集成。
+- config:`binary`(必填)、`args`、`workdir`、`permission`(`allow` 默认 / `deny`)、`timeout`(默认 10m)。
+- 握手:`initialize`(声明 client 不支持 fs/terminal 能力)→ `session/new {cwd, mcpServers:[]}`;续轮优先 `session/load`,agent 不支持时回退为新会话并把新 id 写回 session。
+- 解析:`session/update` 的 `agent_message_chunk.content.text` → `text`;`tool_call` → `tool_call`;`session/prompt` 响应 `stopReason` 结束本轮并回完整文本。
+- 权限:`session/request_permission` 由 hub 侧按 `permission` 配置自动选择 allow/reject 选项(headless 场景无人工仲裁);`fs/*`、`terminal/*` 一律回 `-32601`,不提供文件系统与终端能力。
+- 取消:ctx 取消时先发 `session/cancel` 通知,进程忽略则杀整个进程组。
+
+### 6.9 mock adapter(内置)
 
 回显 + 模拟延迟分块 + 自造 native session id。用途:全链路 e2e、开箱 demo、adapter 参照实现。
 
-### 6.9 新 agent 接入手册(README 将原文收录)
+### 6.10 新 agent 接入手册(README 将原文收录)
 
 > 支持一个新的 headless CLI agent(aider、goose、openclaw-CLI…):① 新建 `internal/adapter/<name>/`,实现 5 个方法,核心工作只有"命令拼装 + 输出→Event 纯函数解析器";② golden 样本单测;③ 本地 `agentctl hub`(自用)+ `agentctl runner` + `agentctl chat self/<name>` 冒烟;④ 提 PR:一个新包 + main.go 一行 import。**其余系统组件零改动**。
 
@@ -881,7 +890,7 @@ agent-registry/
 │   ├── chatrunner/            # turn 调度:session 锁、超时、native id 回填
 │   ├── client/                # REST/NDJSON Go client(CLI 与测试共用)
 │   └── cli/                   # cobra 命令树,每个子命令一文件
-└── README.md                  # 快速开始 + 部署 + §6.9 扩展手册
+└── README.md                  # 快速开始 + 部署 + §6.10 扩展手册
 ```
 
 **风格**(Go 标准实践,不掺个人习惯):
@@ -1002,7 +1011,7 @@ agent-registry/
 - hubapi:TLS 支持(`--tls-cert/--tls-key`) + 文档
 - cli:discover 增强(过滤、排序、表格美化)
 - perf:压测脚本(50 runner、100 并发 turn) + 首包延迟报告
-- docs:§6.9 扩展手册 + FAQ + troubleshooting
+- docs:§6.10 扩展手册 + FAQ + troubleshooting
 
 **验收标准**:
 

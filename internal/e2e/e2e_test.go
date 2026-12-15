@@ -33,6 +33,7 @@ import (
 	"agentregistry/internal/runner"
 	"agentregistry/internal/store"
 
+	_ "agentregistry/internal/adapter/acp"
 	_ "agentregistry/internal/adapter/http"
 	_ "agentregistry/internal/adapter/mock"
 )

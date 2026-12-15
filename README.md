@@ -45,6 +45,7 @@ Hub 当前是单副本有状态服务：WebSocket 连接、会话锁和限流器
 | `codex` | Codex CLI 非交互 JSONL 流 | 是 | 是 |
 | `opencode` | OpenCode CLI JSON 事件流 | 是 | 是 |
 | `pi` | Pi CLI JSON 事件流 | 是 | 是 |
+| `acp` | 任意 ACP(Agent Client Protocol)兼容 Agent | 是 | 是 |
 | `http` | OpenAI 兼容 Chat Completions 端点 | 是 | 否 |
 | `mock` | 用于演示和测试的内置回声 Agent | 是 | 是 |
 

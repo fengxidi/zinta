@@ -181,6 +181,7 @@ Hub 内置管理面板(Vue3,静态资源已嵌入 agentctl 二进制),浏览器�
 | `codex` | Codex CLI(非交互 JSONL) | `binary`(默认 codex)、`model`、`workdir`、`timeout`(默认 10m)、`args`(数组,≤32) |
 | `opencode` | opencode CLI(JSON 事件流) | `binary`(默认 opencode)、`model`(格式 provider/model)、`workdir`、`timeout`(默认 10m)、`args`(数组,≤32) |
 | `http` | 自托管 HTTP agent(OpenAI 兼容,`--mode http-direct`) | `baseUrl`(必填,默认取 `--endpoint`)、`apiKey`、`model`、`chatPath`(默认 `/v1/chat/completions`) |
+| `acp` | 任意 ACP(Agent Client Protocol)兼容 agent | `binary`(必填)、`args`(数组,≤32)、`workdir`、`permission`(`allow` 默认 / `deny`)、`timeout`(默认 10m) |
 | `mock` | 内置回显(演示/测试) | `delayMs`(分块延迟,默认 15) |
 
 示例:
@@ -205,6 +206,11 @@ agentctl register cluster-llm --type http --mode http-direct \
     --endpoint https://llm.internal:8000 \
     --config baseUrl=https://llm.internal:8000 --config model=qwen3 --config apiKey=sk-xxx
 
+# ACP 兼容 agent(以 opencode 的 ACP 模式为例)
+agentctl register my-acp --type acp --visibility public \
+    --config binary=opencode --config args='["acp"]' --config workdir=/home/alice/proj \
+    --config permission=allow   # allow: 自动批准工具权限请求;deny: 一律拒绝
+
 # 演示用 mock
 agentctl register demo --type mock --visibility public --config delayMs=5
 ```
@@ -214,6 +220,7 @@ agentctl register demo --type mock --visibility public --config delayMs=5
 > `codex` 使用 `exec --json` 非交互模式,续轮使用 `exec resume <thread-id>`;Prompt 通过 stdin 传入。
 > Codex 默认权限与 Git 仓库检查保持不变,适配器不会自动绕过;确有需要时由宿主通过 `args` 自行配置(安全责任自负)。
 > `opencode` 使用 `run --format json` 非交互模式;`model` 格式为 `provider/model`(如 `anthropic/claude-sonnet-4-20250514`)。
+> `acp` 通过子进程 stdin/stdout 说 ACP(JSON-RPC,每行一条消息):`permission=allow` 时自动批准 agent 的工具权限请求(headless 无人工仲裁,风险由宿主承担);adapter 不提供文件系统与终端能力,agent 请求会被拒绝。
 > `workdir` 不存在时注册预检/执行都会报错,且不会自动创建目录。
 
 ## 7. 脚本化使用

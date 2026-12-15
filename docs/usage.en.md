@@ -192,6 +192,7 @@ Pass adapter settings with repeated `--config key=value` flags.
 | `opencode` | OpenCode CLI JSON event stream | `binary` (default `opencode`), `model` (`provider/model`), `workdir`, `timeout` (default 10m), `args` (array, max 32) |
 | `pi` | Pi CLI JSON event stream | `binary` (default `pi`), `provider`, `model`, `thinking`, `workdir`, `timeout` (default 10m), `args` (array, max 32) |
 | `http` | Self-hosted OpenAI-compatible HTTP agent; use `--mode http-direct` | `baseUrl` (required), `apiKey`, `model`, `chatPath` (default `/v1/chat/completions`) |
+| `acp` | Any ACP (Agent Client Protocol) compatible agent | `binary` (required), `args` (array, ≤32), `workdir`, `permission` (`allow` default / `deny`), `timeout` (default 10m) |
 | `mock` | Built-in echo adapter for demos and tests | `delayMs` (chunk delay, default 15) |
 
 ### Registration examples
@@ -222,6 +223,11 @@ agentctl register cluster-llm --type http --mode http-direct \
     --config model=qwen3 --config apiKey=sk-xxx
 
 # Demo agent
+# ACP-compatible agent (opencode in ACP mode)
+agentctl register my-acp --type acp --visibility public \
+    --config binary=opencode --config args='["acp"]' --config workdir=/home/alice/proj \
+    --config permission=allow   # allow: auto-approve tool permission requests; deny: reject all
+
 agentctl register demo --type mock --visibility public --config delayMs=5
 ```
 
