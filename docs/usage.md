@@ -104,7 +104,9 @@ REPL 内命令:
 ```bash
 agentctl register <name> --type <t> [--visibility private|public] [--desc "..."] \
     [--mode ws-connector|http-direct] [--endpoint <url>] [--config k=v]... \
-    [--runner-dir <path>]
+    [--runner-dir <path>] [--max-turns N] [--max-duration 30m]
+agentctl policy set <owner/name> [--max-turns N] [--max-duration 30m]   # hub 强制执行
+agentctl policy clear <owner/name>
 agentctl unregister <name> [--force]
 ```
 
@@ -190,7 +192,8 @@ agentctl register my-claude --type claudecode --visibility public \
 
 # Codex CLI
 agentctl register my-codex --type codex --visibility public \
-    --config binary=codex --config model=gpt-5.4 --config workdir=/home/alice/proj
+    --config binary=codex --config model=gpt-5.4 --config workdir=/home/alice/proj \
+    --max-turns 20 --max-duration 30m   # 可选:hub 侧执行预算
 
 # opencode CLI
 agentctl register my-opencode --type opencode --visibility public \

@@ -134,11 +134,12 @@ func decodeError(resp *http.Response) error {
 
 // CreateAgentRequest is the registration payload (design §7.1.2).
 type CreateAgentRequest struct {
-	Name        string        `json:"name"`
-	Type        string        `json:"type"`
-	Description string        `json:"description,omitempty"`
-	Visibility  string        `json:"visibility,omitempty"`
-	Conn        protocol.Conn `json:"conn"`
+	Name        string               `json:"name"`
+	Type        string               `json:"type"`
+	Description string               `json:"description,omitempty"`
+	Visibility  string               `json:"visibility,omitempty"`
+	Conn        protocol.Conn        `json:"conn"`
+	Policy      protocol.AgentPolicy `json:"policy"`
 }
 
 // AgentQuery filters ListAgents.

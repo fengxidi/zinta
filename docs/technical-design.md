@@ -90,6 +90,11 @@
     },
     "endpoint": "", // http-direct 时必填
   },
+  "policy": {
+    // hub 侧强制执行的执行预算(T3 "runtime limits" 借鉴):与 adapter 配置无关
+    "maxTurnsPerSession": 0, // >0 时该会话最多 N 轮,超出 409 conflict
+    "maxDurationSeconds": 0, // >0 时单轮 wall-clock 上限,先于 agent timeout 生效
+  },
   "status": "online", // online | offline | disabled —— 由 runner 连接状态驱动
   "runnerId": "rn-7a2b…", // 当前持有该 agent 的 runner 实例 id,offline 时为空
   "createdAt": "...",
@@ -104,6 +109,7 @@
 
 - `conn.native` 存**宿主原生 config**(adapter §6.4-6.7 的字段)。API 上仅 `owner` 可见全量,其他用户见脱敏视图(`type/description/visibility/status` + `capabilities`)。v1 明文存 DB(威胁模型:中心管理员可信,§9),字段标注 `// P1: 宿主公钥信封加密`。
 - `type` 注册时静态校验:`Build(type, cfg)` 在 **runner 侧**执行 `Validate+Detect`,失败即 400 —— hub 不 import adapter 包,保持"hub 对 agent 类型无感知"(D5 的另一面)。
+- `policy` 是 owner 侧执行预算,由 hub 在 chatrunner 里强制执行(与 adapter 无关,http-direct 同样生效):`maxTurnsPerSession` 达到上限后该 session 的新 turn 返回 409 `conflict`(幂等重放不受影响);`maxDurationSeconds` 与 agent `timeout` 取较小者作为 turn 上下文超时,超时以 `timeout` 收尾。PATCH `/agents/{id}` 的 `policy` 字段整体替换,`{}` 即清零。
 
 ### 3.2 User / ApiKey
 

@@ -52,11 +52,12 @@ func userOf(r *http.Request) protocol.User {
 }
 
 type createAgentRequest struct {
-	Name        string        `json:"name"`
-	Type        string        `json:"type"`
-	Description string        `json:"description"`
-	Visibility  string        `json:"visibility"`
-	Conn        protocol.Conn `json:"conn"`
+	Name        string               `json:"name"`
+	Type        string               `json:"type"`
+	Description string               `json:"description"`
+	Visibility  string               `json:"visibility"`
+	Conn        protocol.Conn        `json:"conn"`
+	Policy      protocol.AgentPolicy `json:"policy"`
 }
 
 // handleCreateAgent implements POST /api/v1/agents (design §7.3).
@@ -80,6 +81,10 @@ func (s *Server) handleCreateAgent(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Visibility != protocol.VisibilityPrivate && req.Visibility != protocol.VisibilityPublic {
 		s.writeErr(w, r, fmt.Errorf("%w: visibility must be private or public", protocol.ErrBadRequest))
+		return
+	}
+	if err := req.Policy.Validate(); err != nil {
+		s.writeErr(w, r, fmt.Errorf("%w: %v", protocol.ErrBadRequest, err))
 		return
 	}
 	if req.Conn.Mode == "" {
@@ -137,6 +142,7 @@ func (s *Server) handleCreateAgent(w http.ResponseWriter, r *http.Request) {
 		Description: req.Description,
 		Visibility:  req.Visibility,
 		Conn:        req.Conn,
+		Policy:      req.Policy,
 		Status:      protocol.StatusOffline,
 		CreatedAt:   now,
 		UpdatedAt:   now,
@@ -245,9 +251,10 @@ func (s *Server) handleGetAgent(w http.ResponseWriter, r *http.Request) {
 }
 
 type patchAgentRequest struct {
-	Description *string        `json:"description"`
-	Visibility  *string        `json:"visibility"`
-	Conn        *protocol.Conn `json:"conn"`
+	Description *string               `json:"description"`
+	Visibility  *string               `json:"visibility"`
+	Conn        *protocol.Conn        `json:"conn"`
+	Policy      *protocol.AgentPolicy `json:"policy"`
 }
 
 // handlePatchAgent implements PATCH /api/v1/agents/{id} (owner only).
@@ -280,6 +287,13 @@ func (s *Server) handlePatchAgent(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		agent.Visibility = *req.Visibility
+	}
+	if req.Policy != nil {
+		if err := req.Policy.Validate(); err != nil {
+			s.writeErr(w, r, fmt.Errorf("%w: %v", protocol.ErrBadRequest, err))
+			return
+		}
+		agent.Policy = *req.Policy
 	}
 	if req.Conn != nil {
 		if req.Conn.Mode != "" && req.Conn.Mode != agent.Conn.Mode {

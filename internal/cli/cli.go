@@ -61,6 +61,7 @@ func Execute() {
 		a.registerCmd(),
 		a.unregisterCmd(),
 		a.agentsCmd(),
+		a.policyCmd(),
 		a.apiKeyCmd(),
 		a.hubCmd(),
 		a.runnerCmd(),

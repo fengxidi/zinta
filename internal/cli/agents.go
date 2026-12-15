@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -55,6 +56,8 @@ func (a *app) registerCmd() *cobra.Command {
 		typ, visibility, desc, mode, endpoint string
 		configs                               []string
 		runnerDir                             string
+		maxTurns                              int
+		maxDuration                           time.Duration
 	)
 	cmd := &cobra.Command{
 		Use:   "register <name>",
@@ -130,6 +133,10 @@ func (a *app) registerCmd() *cobra.Command {
 					Endpoint:      endpoint,
 					RunnerBinding: runnerBinding,
 				},
+				Policy: protocol.AgentPolicy{
+					MaxTurnsPerSession: maxTurns,
+					MaxDurationSeconds: int(maxDuration.Seconds()),
+				},
 			})
 			if err != nil {
 				return err
@@ -153,6 +160,8 @@ func (a *app) registerCmd() *cobra.Command {
 	f.StringVar(&endpoint, "endpoint", "", "endpoint URL (http-direct only)")
 	f.StringArrayVar(&configs, "config", nil, "driver config as key=value (repeatable), e.g. --config binary=claude")
 	f.StringVar(&runnerDir, "runner-dir", "", "runner state directory for control socket (default ~/.agent-runner)")
+	f.IntVar(&maxTurns, "max-turns", 0, "hub policy: stop a session after N turns (0 = unlimited)")
+	f.DurationVar(&maxDuration, "max-duration", 0, "hub policy: cap one turn's run time (0 = agent timeout only)")
 	_ = cmd.MarkFlagRequired("type")
 	return cmd
 }
@@ -318,5 +327,79 @@ func (a *app) apiKeyCmd() *cobra.Command {
 	}
 
 	cmd.AddCommand(create, list, del)
+	return cmd
+}
+
+// policy: set or clear an agent's hub-enforced execution policy.
+func (a *app) policyCmd() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "policy",
+		Short: "Manage hub-enforced agent execution limits",
+	}
+
+	var maxTurns int
+	var maxDuration time.Duration
+	set := &cobra.Command{
+		Use:   "set <owner/name> [--max-turns N] [--max-duration 30m]",
+		Short: "Set an agent's turn/duration limits (0 clears a limit)",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			c, err := a.resolve()
+			if err != nil {
+				return err
+			}
+			ref := args[0]
+			if !strings.Contains(ref, "/") {
+				ref = "me/" + ref
+			}
+			agent, err := resolveAgentRef(cmd.Context(), c, ref)
+			if err != nil {
+				return err
+			}
+			policy := protocol.AgentPolicy{
+				MaxTurnsPerSession: maxTurns,
+				MaxDurationSeconds: int(maxDuration.Seconds()),
+			}
+			updated, err := c.PatchAgent(cmd.Context(), agent.ID, map[string]any{"policy": policy})
+			if err != nil {
+				return err
+			}
+			if a.jsonOut {
+				return a.printJSON(updated)
+			}
+			fmt.Printf("policy of %s: maxTurns=%d maxDuration=%s\n",
+				updated.FQName(), updated.Policy.MaxTurnsPerSession,
+				time.Duration(updated.Policy.MaxDurationSeconds)*time.Second)
+			return nil
+		},
+	}
+	set.Flags().IntVar(&maxTurns, "max-turns", 0, "stop a session after N turns (0 = unlimited)")
+	set.Flags().DurationVar(&maxDuration, "max-duration", 0, "cap one turn's run time (0 = agent timeout only)")
+
+	clear := &cobra.Command{
+		Use:   "clear <owner/name>",
+		Short: "Remove all limits from an agent",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			c, err := a.resolve()
+			if err != nil {
+				return err
+			}
+			ref := args[0]
+			if !strings.Contains(ref, "/") {
+				ref = "me/" + ref
+			}
+			agent, err := resolveAgentRef(cmd.Context(), c, ref)
+			if err != nil {
+				return err
+			}
+			if _, err := c.PatchAgent(cmd.Context(), agent.ID, map[string]any{"policy": protocol.AgentPolicy{}}); err != nil {
+				return err
+			}
+			fmt.Println("policy cleared for " + agent.FQName())
+			return nil
+		},
+	}
+	cmd.AddCommand(set, clear)
 	return cmd
 }

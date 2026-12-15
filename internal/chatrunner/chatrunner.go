@@ -235,6 +235,12 @@ func (s *Service) Start(ctx context.Context, req Request) (*Stream, bool, error)
 			return s.replay(ctx, req, stored)
 		}
 	}
+	if p := req.Agent.Policy; p.MaxTurnsPerSession > 0 && session.Turns >= p.MaxTurnsPerSession {
+		s.unlockSession(session.ID)
+		return nil, false, fmt.Errorf("%w: session reached the agent policy limit of %d turn(s)",
+			protocol.ErrConflict, p.MaxTurnsPerSession)
+	}
+
 	if err := s.st.AppendAudit(ctx, protocol.AuditEntry{
 		At: protocol.Now(), UserID: req.User.ID, Action: protocol.AuditChat,
 		Target: req.Agent.ID, IP: req.IP,
@@ -246,6 +252,11 @@ func (s *Service) Start(ctx context.Context, req Request) (*Stream, bool, error)
 	// Detach the turn from the HTTP request: a client disconnect stops the
 	// mirror, never the execution (design §7.1.4).
 	timeout := agentTimeout(req.Agent)
+	if p := req.Agent.Policy.MaxDurationSeconds; p > 0 {
+		if d := time.Duration(p) * time.Second; d < timeout {
+			timeout = d
+		}
+	}
 	tctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
 
 	src, err := s.dispatch(tctx, req, session, turn)

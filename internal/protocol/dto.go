@@ -1,6 +1,9 @@
 package protocol
 
-import "time"
+import (
+	"fmt"
+	"time"
+)
 
 // User is a registry account.
 type User struct {
@@ -69,6 +72,31 @@ type LastCheck struct {
 	Detail string    `json:"detail,omitempty"`
 }
 
+// AgentPolicy is the owner-side execution guard of an agent. The hub enforces
+// it independently of adapter config (T3 "runtime limits" want).
+type AgentPolicy struct {
+	// MaxTurnsPerSession stops a session after this many turns (0 = unlimited).
+	MaxTurnsPerSession int `json:"maxTurnsPerSession,omitempty"`
+	// MaxDurationSeconds caps one turn's wall clock (0 = agent timeout only).
+	MaxDurationSeconds int `json:"maxDurationSeconds,omitempty"`
+}
+
+// IsZero reports whether no limit is configured.
+func (p AgentPolicy) IsZero() bool {
+	return p.MaxTurnsPerSession == 0 && p.MaxDurationSeconds == 0
+}
+
+// Validate checks the policy bounds.
+func (p AgentPolicy) Validate() error {
+	if p.MaxTurnsPerSession < 0 || p.MaxTurnsPerSession > 100000 {
+		return fmt.Errorf("policy.maxTurnsPerSession must be within [0,100000]")
+	}
+	if p.MaxDurationSeconds < 0 || p.MaxDurationSeconds > 86400 {
+		return fmt.Errorf("policy.maxDurationSeconds must be within [0,86400]")
+	}
+	return nil
+}
+
 // Agent is a registration record.
 type Agent struct {
 	ID          string `gorm:"primaryKey;size:32" json:"id"`
@@ -78,7 +106,8 @@ type Agent struct {
 	Type        string `gorm:"size:32;not null" json:"type"`
 	Description string `gorm:"size:512;not null;default:''" json:"description"`
 	Visibility  string `gorm:"size:16;not null;default:'private';index:idx_agents_list" json:"visibility"`
-	Conn        Conn   `gorm:"serializer:json" json:"conn"`
+	Conn        Conn        `gorm:"serializer:json" json:"conn"`
+	Policy      AgentPolicy `gorm:"serializer:json" json:"policy"`
 	// share_token is nullable on purpose: empty must be NULL, because a
 	// unique index allows only one "" (legacy rows already hold one) and the
 	// column would otherwise conflict on every agent created without a link.
