@@ -122,9 +122,12 @@ agentctl sessions list [--agent alice/my-claude]
 agentctl sessions show cs-7f3a9c
 agentctl sessions close cs-7f3a9c
 agentctl api-key create laptop           # 输出一次性 token
-agentctl api-key list
+agentctl api-key create mcp-readonly --scope mcp:read   # MCP 只读:mcp:read;可再加 --scope mcp:chat
+agentctl api-key list                    # MCP TOOLS 列显示 full / mcp:read / mcp:chat
 agentctl api-key delete k-xxxx
 ```
+
+> `--scope` 只收窄该 key 在 **MCP** 上的工具面(`mcp:read` = list_agents/get_agent,`mcp:chat` = chat);不带 `--scope` 即全量。REST/CLI 仍按 key 原权限工作。
 
 ### 3.6 login / logout / version
 

@@ -231,16 +231,25 @@ func (a *app) agentsCmd() *cobra.Command {
 func (a *app) apiKeyCmd() *cobra.Command {
 	cmd := &cobra.Command{Use: "api-key", Short: "Manage your API keys"}
 
+	var createScopes []string
 	create := &cobra.Command{
 		Use:   "create <name>",
 		Short: "Create a new API key (the token is shown once)",
-		Args:  cobra.ExactArgs(1),
+		Long: "Create a new API key. --scope narrows the key's MCP tool access: " +
+			"mcp:read (list_agents, get_agent) or mcp:chat (chat). " +
+			"No --scope keeps full access.",
+		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			c, err := a.resolve()
 			if err != nil {
 				return err
 			}
-			out, err := c.CreateKey(cmd.Context(), args[0])
+			for _, s := range createScopes {
+				if !protocol.ValidMCPToolScope(s) {
+					return fmt.Errorf("unknown scope %q (allowed: mcp:read, mcp:chat)", s)
+				}
+			}
+			out, err := c.CreateKey(cmd.Context(), args[0], createScopes...)
 			if err != nil {
 				return err
 			}
@@ -252,6 +261,9 @@ func (a *app) apiKeyCmd() *cobra.Command {
 			return nil
 		},
 	}
+
+	create.Flags().StringSliceVar(&createScopes, "scope", nil,
+		"MCP tool scope to grant (repeatable): mcp:read, mcp:chat; omit for full access")
 
 	list := &cobra.Command{
 		Use:   "list",
@@ -275,9 +287,15 @@ func (a *app) apiKeyCmd() *cobra.Command {
 				if k.LastUsedAt != nil {
 					last = k.LastUsedAt.Format("2006-01-02 15:04")
 				}
-				rows = append(rows, []string{k.ID, k.Name, k.Scope, k.CreatedAt.Format("2006-01-02"), last})
+				scopes := "full"
+				if len(k.Scopes) > 0 {
+					scopes = strings.Join(k.Scopes, ",")
+				} else if k.Scope == protocol.ScopeRunner {
+					scopes = "-"
+				}
+				rows = append(rows, []string{k.ID, k.Name, k.Scope, scopes, k.CreatedAt.Format("2006-01-02"), last})
 			}
-			a.table([]string{"ID", "NAME", "SCOPE", "CREATED", "LAST USED"}, rows)
+			a.table([]string{"ID", "NAME", "SCOPE", "MCP TOOLS", "CREATED", "LAST USED"}, rows)
 			return nil
 		},
 	}

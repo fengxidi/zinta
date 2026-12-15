@@ -693,8 +693,9 @@ A: agentctl register my-claude --type claudecode --visibility public --desc "编
 
 ```go
 s := mcp.NewServer(&mcp.Implementation{Name: "agent-registry", Version: ver}, nil)
-mcp.AddTool(s, &mcp.Tool{Name: "list_agents", Description: ...}, listAgents)   // 输出脱敏摘要
-mcp.AddTool(s, &mcp.Tool{Name: "chat",       Description: ...}, chatTool)       // {agent, prompt, sessionId?}
+mcp.AddTool(s, &mcp.Tool{Name: "list_agents", ...}, listAgents)   // 输出脱敏摘要,只读
+mcp.AddTool(s, &mcp.Tool{Name: "get_agent",   ...}, getAgent)     // 单个 agent 元数据,只读
+mcp.AddTool(s, &mcp.Tool{Name: "chat",        ...}, chatTool)     // {agent, prompt, sessionId?}
 h := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return s }, nil)
 mux.Handle("/mcp", authMiddleware(h))     // 与 REST 同一 Bearer 中间件
 ```
@@ -712,6 +713,15 @@ mux.Handle("/mcp", authMiddleware(h))     // 与 REST 同一 Bearer 中间件
     { "id": "ag-k3f9d2", "name": "pony/claude-main", "type": "claudecode",
       "status": "online", "description": "通用编码助手" } ] }
 
+// get_agent —— 输入
+{ "type": "object", "properties": {
+    "agent": { "type": "string", "description": "owner/name 或 agent id" }
+  }, "required": ["agent"], "additionalProperties": false }
+// get_agent —— 输出
+{ "id": "ag-k3f9d2", "name": "pony/claude-main", "type": "claudecode",
+  "status": "online", "visibility": "public", "description": "通用编码助手",
+  "lastCheck": { "at": "...", "ok": true, "detail": "" } }
+
 // chat —— 输入
 { "type": "object", "properties": {
     "agent":     { "type": "string", "description": "owner/name 或 agent id" },
@@ -727,7 +737,18 @@ mux.Handle("/mcp", authMiddleware(h))     // 与 REST 同一 Bearer 中间件
 
 - tool 输出聚合 result 事件文本(一次 tool call 一问一答,符合 MCP 语义;流式增量不进 MCP)。
 - `chat` 返回结果尾部附 `[sessionId=cs-…]` 提示续话(比新造状态协议简单可靠);v1.1 评估用 MCP resource 承载 session。
-- 每 agent 展开为独立 tool(`pony__claude-main`)是更"Claude 原生"的体验,但 tool 数随注册量无界 → v1 用两个通用 tool + `list_agents` 引导;展开列 §12。
+- 每 agent 展开为独立 tool(`pony__claude-main`)是更"Claude 原生"的体验,但 tool 数随注册量无界 → v1 用通用 tool + `list_agents` 引导;展开列 §12。
+
+#### 8.1 工具范围(API key scope)
+
+- user key 可带 `scopes`(`api_keys.scopes` JSON 列;REST `POST /api/v1/api-keys` 的 `scopes` 字段、CLI `agentctl api-key create --scope`):
+  - `mcp:read`:`list_agents`、`get_agent`;
+  - `mcp:chat`:`chat`。
+- 空 `scopes` = **全量**(兼容旧 key;runner key 永不获得 MCP tool)。只签发 `mcp:read` 即为"只读 key":它能看注册表,但不能替调用者向任何 agent 发消息。
+- 每次 MCP 请求由 `authUser` 把 key 的 scope 落到 ctx(`auth.MCPAccess`),tool handler 入口校验:缺 scope 直接返回 permission denied(不再往下触达 chatrunner)。管理 token 视为全量。
+- 设计意图对齐 T3 Code 的 tool access level:**限制的是被注入后能调用的动作面**,不是网络权限;真正的边界仍是 token 本身,所以只读 key 也应在泄露时吊销。
+- 未在 MCP `tools/list` 层做过滤(客户端能看到全部三个 tool,越权调用返回错误);按 scope 动态裁剪 tools/list 列入 §12。
+- 注意:scope 只约束 MCP;REST(`POST /agents/{id}/messages` 等)仍按 key 原权限工作,因为 Web 控制台没有独立会话体系。若要多层防护,应另发只读 runner/user 体系(§12)。
 
 ## 9. 安全模型
 

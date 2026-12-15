@@ -92,67 +92,79 @@ func (s *Server) logRequests(next http.Handler) http.Handler {
 	})
 }
 
-// authenticate resolves the bearer token to a user. It returns the scope of
-// the presented key ("user", "runner") plus whether it was the admin token.
-func (s *Server) authenticate(r *http.Request) (protocol.User, string, bool, error) {
+// authenticate resolves the bearer token to a user and the presented key.
+// isAdmin reports the admin token; the key is zero for it.
+func (s *Server) authenticate(r *http.Request) (protocol.User, protocol.APIKey, bool, error) {
 	header := r.Header.Get("Authorization")
 	raw, ok := auth.BearerToken(header)
 	if !ok {
-		return protocol.User{}, "", false, protocol.ErrUnauthorized
+		return protocol.User{}, protocol.APIKey{}, false, protocol.ErrUnauthorized
 	}
 	if s.adminToken != "" && subtle.ConstantTimeCompare([]byte(raw), []byte(s.adminToken)) == 1 {
-		return protocol.User{ID: "u-admin", Name: "admin", IsAdmin: true}, protocol.ScopeUser, true, nil
+		return protocol.User{ID: "u-admin", Name: "admin", IsAdmin: true}, protocol.APIKey{}, true, nil
 	}
 	if !auth.LooksLikeToken(raw) {
-		return protocol.User{}, "", false, protocol.ErrUnauthorized
+		return protocol.User{}, protocol.APIKey{}, false, protocol.ErrUnauthorized
 	}
 	key, err := s.st.APIKeyByHash(r.Context(), auth.Hash(raw))
 	if err != nil {
-		return protocol.User{}, "", false, protocol.ErrUnauthorized
+		return protocol.User{}, protocol.APIKey{}, false, protocol.ErrUnauthorized
 	}
 	u, err := s.st.UserByID(r.Context(), key.UserID)
 	if err != nil {
-		return protocol.User{}, "", false, protocol.ErrUnauthorized
+		return protocol.User{}, protocol.APIKey{}, false, protocol.ErrUnauthorized
 	}
 	if u.IsDisabled {
 		// Disabled accounts fail authentication immediately (design: user-sharing-design.md §2.2).
 		s.auditAuthFail(r, "account disabled")
-		return protocol.User{}, "", false, protocol.ErrUnauthorized
+		return protocol.User{}, protocol.APIKey{}, false, protocol.ErrUnauthorized
 	}
 	// last_used_at is best-effort and deliberately not on the hot path.
 	if err := s.st.TouchAPIKey(r.Context(), key.ID, protocol.Now()); err != nil {
 		s.log.Warn("touch api key failed", slog.String("keyId", key.ID), slog.String("err", err.Error()))
 	}
-	return u, key.Scope, false, nil
+	return u, key, false, nil
 }
 
 // authUser guards user-facing REST endpoints.
 func (s *Server) authUser(next http.HandlerFunc) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		u, scope, isAdmin, err := s.authenticate(r)
+		u, key, isAdmin, err := s.authenticate(r)
 		if err != nil {
 			s.auditAuthFail(r, "invalid token")
 			s.writeErr(w, r, protocol.ErrUnauthorized)
 			return
 		}
-		if scope != protocol.ScopeUser && !isAdmin {
+		if key.Scope != protocol.ScopeUser && !isAdmin {
 			s.writeErr(w, r, protocol.ErrForbidden)
 			return
 		}
-		next(w, r.WithContext(auth.WithUser(r.Context(), u)))
+		ctx := auth.WithUser(r.Context(), u)
+		// The admin token and legacy full-access keys may use every MCP tool;
+		// scoped keys only the tools their scopes name (design §8.1).
+		switch {
+		case isAdmin:
+			ctx = auth.WithMCPAccess(ctx, auth.MCPAccess{Read: true, Chat: true})
+		case key.Scope == protocol.ScopeUser:
+			ctx = auth.WithMCPAccess(ctx, auth.MCPAccess{
+				Read: key.Allows(protocol.ScopeMCPRead),
+				Chat: key.Allows(protocol.ScopeMCPChat),
+			})
+		}
+		next(w, r.WithContext(ctx))
 	})
 }
 
 // authRunner guards the runner channel endpoints.
 func (s *Server) authRunner(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		u, scope, isAdmin, err := s.authenticate(r)
+		u, key, isAdmin, err := s.authenticate(r)
 		if err != nil {
 			s.auditAuthFail(r, "invalid runner token")
 			s.writeErr(w, r, protocol.ErrUnauthorized)
 			return
 		}
-		if scope != protocol.ScopeRunner && !isAdmin {
+		if key.Scope != protocol.ScopeRunner && !isAdmin {
 			s.writeErr(w, r, protocol.ErrForbidden)
 			return
 		}

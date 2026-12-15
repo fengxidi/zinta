@@ -22,16 +22,37 @@ func (User) TableName() string { return "users" }
 
 // APIKey is a bearer credential. TokenHash never leaves the store.
 type APIKey struct {
-	ID         string     `gorm:"primaryKey;size:32" json:"id"`
-	UserID     string     `gorm:"size:32;not null;index:idx_keys_user" json:"userId"`
-	Name       string     `gorm:"size:64;not null" json:"name"`
-	TokenHash  string     `gorm:"uniqueIndex;size:64;not null" json:"-"`
-	Scope      string     `gorm:"size:16;not null;default:'user'" json:"scope"`
+	ID        string `gorm:"primaryKey;size:32" json:"id"`
+	UserID    string `gorm:"size:32;not null;index:idx_keys_user" json:"userId"`
+	Name      string `gorm:"size:64;not null" json:"name"`
+	TokenHash string `gorm:"uniqueIndex;size:64;not null" json:"-"`
+	Scope     string `gorm:"size:16;not null;default:'user'" json:"scope"`
+	// Scopes narrows what the key may do over MCP; empty means full access
+	// (legacy keys and keys minted before scoping existed).
+	Scopes     []string   `gorm:"serializer:json;type:json" json:"scopes,omitempty"`
 	CreatedAt  time.Time  `gorm:"not null" json:"createdAt"`
 	LastUsedAt *time.Time `json:"lastUsedAt,omitempty"`
 }
 
 func (APIKey) TableName() string { return "api_keys" }
+
+// Allows reports whether the key grants the MCP tool scope. A user key with
+// no explicit scopes is the legacy full-access key; runner keys never grant
+// MCP tool scopes (design §8.1).
+func (k APIKey) Allows(scope string) bool {
+	if k.Scope != ScopeUser {
+		return false
+	}
+	if len(k.Scopes) == 0 {
+		return true
+	}
+	for _, s := range k.Scopes {
+		if s == scope {
+			return true
+		}
+	}
+	return false
+}
 
 // Conn describes how the registry reaches the agent (design §3.1).
 type Conn struct {

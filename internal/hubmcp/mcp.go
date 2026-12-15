@@ -1,6 +1,7 @@
-// Package hubmcp exposes the registry as an MCP server (design §8): two
-// generic tools, list_agents and chat, reachable over Streamable HTTP with
-// the same Bearer auth as REST.
+// Package hubmcp exposes the registry as an MCP server (design §8): generic
+// tools (list_agents, get_agent, chat) reachable over Streamable HTTP with
+// the same Bearer auth as REST. API keys with MCP tool scopes only get the
+// tools their scopes name (§8.1).
 package hubmcp
 
 import (
@@ -25,15 +26,38 @@ func New(st store.Store, chat *chatrunner.Service, log *slog.Logger, allowTurn f
 	}
 	h := &handlers{st: st, chat: chat, log: log, allowTurn: allowTurn}
 	s := mcp.NewServer(&mcp.Implementation{Name: "agent-registry", Version: protocol.Version}, nil)
+	ro := &mcp.ToolAnnotations{ReadOnlyHint: true}
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "list_agents",
-		Description: "List agents registered in the registry center that are visible to the caller.",
+		Description: "List agents registered in the registry center that are visible to the caller. Requires the " + protocol.ScopeMCPRead + " scope.",
+		Annotations: ro,
 	}, h.listAgents)
 	mcp.AddTool(s, &mcp.Tool{
+		Name:        "get_agent",
+		Description: "Read one agent's public metadata (type, status, visibility, description, last health check). Requires the " + protocol.ScopeMCPRead + " scope.",
+		Annotations: ro,
+	}, h.getAgent)
+	mcp.AddTool(s, &mcp.Tool{
 		Name:        "chat",
-		Description: "Send one message to a registered agent and wait for its full reply. Pass the sessionId returned by a previous call to continue the conversation.",
+		Description: "Send one message to a registered agent and wait for its full reply. Pass the sessionId returned by a previous call to continue the conversation. Requires the " + protocol.ScopeMCPChat + " scope.",
 	}, h.chatTool)
 	return s
+}
+
+// requireRead gates the read-only tools (design §8.1).
+func requireRead(ctx context.Context) error {
+	if a, ok := auth.MCPAccessFrom(ctx); ok && !a.Read {
+		return fmt.Errorf("permission denied: this API key is scoped and lacks %s", protocol.ScopeMCPRead)
+	}
+	return nil
+}
+
+// requireChat gates chat: read-only keys may only list and inspect agents.
+func requireChat(ctx context.Context) error {
+	if a, ok := auth.MCPAccessFrom(ctx); ok && !a.Chat {
+		return fmt.Errorf("permission denied: this API key is read-only (needs %s)", protocol.ScopeMCPChat)
+	}
+	return nil
 }
 
 type handlers struct {
@@ -66,6 +90,9 @@ type listAgentsOut struct {
 const listCap = 20 // output size control (design §8)
 
 func (h *handlers) listAgents(ctx context.Context, _ *mcp.CallToolRequest, in listAgentsIn) (*mcp.CallToolResult, listAgentsOut, error) {
+	if err := requireRead(ctx); err != nil {
+		return nil, listAgentsOut{}, err
+	}
 	u, ok := auth.UserFrom(ctx)
 	if !ok {
 		return nil, listAgentsOut{}, fmt.Errorf("unauthenticated")
@@ -137,18 +164,15 @@ func (h *handlers) chatTool(ctx context.Context, _ *mcp.CallToolRequest, in chat
 	if strings.TrimSpace(in.Prompt) == "" {
 		return nil, chatOut{}, fmt.Errorf("prompt is required")
 	}
+	if err := requireChat(ctx); err != nil {
+		return nil, chatOut{}, err
+	}
 	if h.allowTurn != nil && !h.allowTurn(u.ID) {
 		return nil, chatOut{}, fmt.Errorf("rate limit exceeded: too many turns, retry in a moment")
 	}
-	agent, err := h.resolveAgent(ctx, u, in.Agent)
+	agent, err := h.visibleAgent(ctx, u, in.Agent)
 	if err != nil {
 		return nil, chatOut{}, err
-	}
-	if agent.Visibility != protocol.VisibilityPublic && agent.OwnerID != u.ID {
-		shared, err := h.st.IsAgentSharedWith(ctx, agent.ID, u.ID)
-		if err != nil || !shared {
-			return nil, chatOut{}, fmt.Errorf("agent %q is private", in.Agent)
-		}
 	}
 
 	stream, _, err := h.chat.Start(ctx, chatrunner.Request{
@@ -208,6 +232,61 @@ func (h *handlers) chatTool(ctx context.Context, _ *mcp.CallToolRequest, in chat
 		}
 		return nil, out, fmt.Errorf("%s", msg)
 	}
+}
+
+// ---- get_agent ----
+
+type getAgentIn struct {
+	Agent string `json:"agent" jsonschema:"required: agent reference as owner/name or agent id"`
+}
+
+type getAgentOut struct {
+	ID          string              `json:"id"`
+	Name        string              `json:"name"` // owner/name
+	Type        string              `json:"type"`
+	Status      string              `json:"status"`
+	Visibility  string              `json:"visibility"`
+	Description string              `json:"description,omitempty"`
+	LastCheck   *protocol.LastCheck `json:"lastCheck,omitempty"`
+}
+
+func (h *handlers) getAgent(ctx context.Context, _ *mcp.CallToolRequest, in getAgentIn) (*mcp.CallToolResult, getAgentOut, error) {
+	if err := requireRead(ctx); err != nil {
+		return nil, getAgentOut{}, err
+	}
+	u, ok := auth.UserFrom(ctx)
+	if !ok {
+		return nil, getAgentOut{}, fmt.Errorf("unauthenticated")
+	}
+	agent, err := h.visibleAgent(ctx, u, in.Agent)
+	if err != nil {
+		return nil, getAgentOut{}, err
+	}
+	name := agent.Name
+	if owner, err := h.st.UserByID(ctx, agent.OwnerID); err == nil {
+		name = owner.Name + "/" + agent.Name
+	}
+	return nil, getAgentOut{
+		ID: agent.ID, Name: name, Type: agent.Type, Status: agent.Status,
+		Visibility: agent.Visibility, Description: agent.Description,
+		LastCheck: agent.LastCheck,
+	}, nil
+}
+
+// visibleAgent resolves a reference and rejects agents the caller may not
+// see: public, own, or explicitly shared (design §8).
+func (h *handlers) visibleAgent(ctx context.Context, viewer protocol.User, ref string) (protocol.Agent, error) {
+	agent, err := h.resolveAgent(ctx, viewer, ref)
+	if err != nil {
+		return protocol.Agent{}, err
+	}
+	if agent.Visibility != protocol.VisibilityPublic && agent.OwnerID != viewer.ID {
+		shared, err := h.st.IsAgentSharedWith(ctx, agent.ID, viewer.ID)
+		if err != nil || !shared {
+			return protocol.Agent{}, fmt.Errorf("agent %q is private", ref)
+		}
+	}
+	return agent, nil
 }
 
 // resolveAgent accepts "owner/name" or a bare agent id.

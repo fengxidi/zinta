@@ -47,6 +47,21 @@ const (
 	ScopeRunner = "runner"
 )
 
+// MCP tool scopes. A user key without scopes keeps full access; a key with
+// scopes may only call the MCP tools those scopes name (design §8.1).
+const (
+	ScopeMCPRead = "mcp:read" // list_agents, get_agent
+	ScopeMCPChat = "mcp:chat" // chat
+)
+
+// MCPToolScopes lists every assignable MCP tool scope.
+func MCPToolScopes() []string { return []string{ScopeMCPRead, ScopeMCPChat} }
+
+// ValidMCPToolScope reports whether s names an MCP tool scope.
+func ValidMCPToolScope(s string) bool {
+	return s == ScopeMCPRead || s == ScopeMCPChat
+}
+
 // Session status values.
 const (
 	SessionActive = "active"

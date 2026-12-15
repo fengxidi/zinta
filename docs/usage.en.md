@@ -132,9 +132,13 @@ agentctl sessions list [--agent alice/my-claude]
 agentctl sessions show cs-7f3a9c
 agentctl sessions close cs-7f3a9c
 agentctl api-key create laptop           # The new token is shown only once
-agentctl api-key list
+agentctl api-key create mcp-readonly --scope mcp:read   # MCP read-only; add --scope mcp:chat as well
+agentctl api-key list                    # MCP TOOLS column shows full / mcp:read / mcp:chat
 agentctl api-key delete k-xxxx
 ```
+
+> `--scope` narrows the key's **MCP** tool surface only (`mcp:read` = list_agents/get_agent,
+> `mcp:chat` = chat); omit it for full access. REST/CLI keep the key's original permissions.
 
 ### 3.6 `login`, `logout`, and `version`
 

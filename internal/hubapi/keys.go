@@ -11,11 +11,38 @@ import (
 type createKeyRequest struct {
 	Name  string `json:"name"`
 	Scope string `json:"scope,omitempty"` // "user" (default) or "runner"
+	// Scopes narrows the MCP tool surface of a user key (design §8.1).
+	// Empty keeps full access.
+	Scopes []string `json:"scopes,omitempty"`
 }
 
 type createKeyResponse struct {
 	Key   protocol.APIKey `json:"key"`
 	Token string          `json:"token"` // plaintext, shown exactly once
+}
+
+// normalizeScopes validates and de-duplicates requested MCP tool scopes.
+// Runner keys never accept MCP tool scopes.
+func normalizeScopes(scopes []string, scope string) ([]string, error) {
+	if len(scopes) == 0 {
+		return nil, nil
+	}
+	if scope != protocol.ScopeUser {
+		return nil, fmt.Errorf("%w: runner keys cannot carry MCP tool scopes", protocol.ErrBadRequest)
+	}
+	seen := map[string]bool{}
+	out := make([]string, 0, len(scopes))
+	for _, s := range scopes {
+		if !protocol.ValidMCPToolScope(s) {
+			return nil, fmt.Errorf("%w: unknown scope %q (allowed: mcp:read, mcp:chat)", protocol.ErrBadRequest, s)
+		}
+		if seen[s] {
+			continue
+		}
+		seen[s] = true
+		out = append(out, s)
+	}
+	return out, nil
 }
 
 // handleCreateKey implements POST /api/v1/api-keys (self-service).
@@ -38,6 +65,11 @@ func (s *Server) handleCreateKey(w http.ResponseWriter, r *http.Request) {
 	if req.Scope == protocol.ScopeRunner {
 		scope = protocol.ScopeRunner
 	}
+	scopes, err := normalizeScopes(req.Scopes, scope)
+	if err != nil {
+		s.writeErr(w, r, err)
+		return
+	}
 	plain, hash := auth.NewToken()
 	key := protocol.APIKey{
 		ID:        protocol.NewID("k"),
@@ -45,6 +77,7 @@ func (s *Server) handleCreateKey(w http.ResponseWriter, r *http.Request) {
 		Name:      req.Name,
 		TokenHash: hash,
 		Scope:     scope,
+		Scopes:    scopes,
 		CreatedAt: protocol.Now(),
 	}
 	if err := s.st.CreateAPIKey(r.Context(), key); err != nil {
@@ -53,7 +86,7 @@ func (s *Server) handleCreateKey(w http.ResponseWriter, r *http.Request) {
 	}
 	s.audit(protocol.AuditEntry{
 		At: protocol.Now(), UserID: u.ID, Action: protocol.AuditKeyCreated, Target: key.ID,
-		IP: clientIP(r), Meta: map[string]any{"name": key.Name},
+		IP: clientIP(r), Meta: map[string]any{"name": key.Name, "scopes": scopes},
 	})
 	writeJSON(w, http.StatusCreated, createKeyResponse{Key: key, Token: plain})
 }

@@ -495,9 +495,15 @@ type CreatedKey struct {
 	Token string          `json:"token"`
 }
 
-func (c *Client) CreateKey(ctx context.Context, name string) (CreatedKey, error) {
+// CreateKey mints a user key. Optional scopes (protocol.ScopeMCPRead,
+// protocol.ScopeMCPChat) narrow its MCP tool access; none keeps full access.
+func (c *Client) CreateKey(ctx context.Context, name string, scopes ...string) (CreatedKey, error) {
+	body := map[string]any{"name": name}
+	if len(scopes) > 0 {
+		body["scopes"] = scopes
+	}
 	var out CreatedKey
-	err := c.do(ctx, http.MethodPost, "/api/v1/api-keys", map[string]string{"name": name}, &out)
+	err := c.do(ctx, http.MethodPost, "/api/v1/api-keys", body, &out)
 	return out, err
 }
 

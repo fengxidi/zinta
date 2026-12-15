@@ -44,12 +44,12 @@ func TestAuthenticateAdminToken(t *testing.T) {
 
 	r := httptest.NewRequest(http.MethodGet, "/", nil)
 	r.Header.Set("Authorization", "Bearer test-admin-token-32chars-at-least!!")
-	u, scope, isAdmin, err := s.authenticate(r)
+	u, key, isAdmin, err := s.authenticate(r)
 	if err != nil {
 		t.Fatalf("admin auth: %v", err)
 	}
-	if !isAdmin || scope != protocol.ScopeUser || u.ID != "u-admin" {
-		t.Fatalf("admin: user=%+v scope=%s admin=%v", u, scope, isAdmin)
+	if !isAdmin || u.ID != "u-admin" {
+		t.Fatalf("admin: user=%+v key=%+v admin=%v", u, key, isAdmin)
 	}
 }
 
@@ -72,12 +72,12 @@ func TestAuthenticateAPIKey(t *testing.T) {
 
 	r := httptest.NewRequest(http.MethodGet, "/", nil)
 	r.Header.Set("Authorization", "Bearer "+plain)
-	got, scope, isAdmin, err := s.authenticate(r)
+	got, key, isAdmin, err := s.authenticate(r)
 	if err != nil {
 		t.Fatalf("key auth: %v", err)
 	}
-	if isAdmin || scope != protocol.ScopeUser || got.ID != u.ID {
-		t.Fatalf("key: user=%+v scope=%s admin=%v", got, scope, isAdmin)
+	if isAdmin || key.Scope != protocol.ScopeUser || got.ID != u.ID {
+		t.Fatalf("key: user=%+v scope=%s admin=%v", got, key.Scope, isAdmin)
 	}
 }
 

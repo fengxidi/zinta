@@ -33,6 +33,7 @@ func newAPIKey(db *gorm.DB, opts ...gen.DOOption) aPIKey {
 	_aPIKey.Name = field.NewString(tableName, "name")
 	_aPIKey.TokenHash = field.NewString(tableName, "token_hash")
 	_aPIKey.Scope = field.NewString(tableName, "scope")
+	_aPIKey.Scopes = field.NewField(tableName, "scopes")
 	_aPIKey.CreatedAt = field.NewTime(tableName, "created_at")
 	_aPIKey.LastUsedAt = field.NewTime(tableName, "last_used_at")
 
@@ -50,6 +51,7 @@ type aPIKey struct {
 	Name       field.String
 	TokenHash  field.String
 	Scope      field.String
+	Scopes     field.Field
 	CreatedAt  field.Time
 	LastUsedAt field.Time
 
@@ -73,6 +75,7 @@ func (a *aPIKey) updateTableName(table string) *aPIKey {
 	a.Name = field.NewString(table, "name")
 	a.TokenHash = field.NewString(table, "token_hash")
 	a.Scope = field.NewString(table, "scope")
+	a.Scopes = field.NewField(table, "scopes")
 	a.CreatedAt = field.NewTime(table, "created_at")
 	a.LastUsedAt = field.NewTime(table, "last_used_at")
 
@@ -99,12 +102,13 @@ func (a *aPIKey) GetFieldByName(fieldName string) (field.OrderExpr, bool) {
 }
 
 func (a *aPIKey) fillFieldMap() {
-	a.fieldMap = make(map[string]field.Expr, 7)
+	a.fieldMap = make(map[string]field.Expr, 8)
 	a.fieldMap["id"] = a.ID
 	a.fieldMap["user_id"] = a.UserID
 	a.fieldMap["name"] = a.Name
 	a.fieldMap["token_hash"] = a.TokenHash
 	a.fieldMap["scope"] = a.Scope
+	a.fieldMap["scopes"] = a.Scopes
 	a.fieldMap["created_at"] = a.CreatedAt
 	a.fieldMap["last_used_at"] = a.LastUsedAt
 }

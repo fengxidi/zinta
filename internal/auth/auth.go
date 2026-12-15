@@ -53,6 +53,29 @@ func UserFrom(ctx context.Context) (protocol.User, bool) {
 	return u, ok
 }
 
+// MCPAccess is the MCP tool surface granted by the presented credential: a
+// key with scopes may be limited to read tools (design §8.1).
+type MCPAccess struct {
+	Read bool
+	Chat bool
+}
+
+// Unrestricted reports whether both read and chat tools are allowed.
+func (a MCPAccess) Unrestricted() bool { return a.Read && a.Chat }
+
+type mcpAccessKey struct{}
+
+// WithMCPAccess attaches the credential's MCP tool access to ctx.
+func WithMCPAccess(ctx context.Context, a MCPAccess) context.Context {
+	return context.WithValue(ctx, mcpAccessKey{}, a)
+}
+
+// MCPAccessFrom returns the MCP tool access attached by the auth middleware.
+func MCPAccessFrom(ctx context.Context) (MCPAccess, bool) {
+	a, ok := ctx.Value(mcpAccessKey{}).(MCPAccess)
+	return a, ok
+}
+
 // BearerToken extracts the token from an "Authorization: Bearer x" header.
 func BearerToken(header string) (string, bool) {
 	const prefix = "Bearer "
