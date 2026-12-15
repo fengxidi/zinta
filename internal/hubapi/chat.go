@@ -82,7 +82,7 @@ func (s *Server) handleAgentMessages(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, r, err)
 		return
 	}
-	s.writeTurnStream(w, stream)
+	s.writeTurnStream(w, r, stream, 0)
 }
 
 // handleSessionMessages implements POST /api/v1/sessions/{id}/messages.
@@ -131,12 +131,14 @@ func (s *Server) handleSessionMessages(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, r, err)
 		return
 	}
-	s.writeTurnStream(w, stream)
+	s.writeTurnStream(w, r, stream, 0)
 }
 
-// writeTurnStream relays events as NDJSON and terminates with exactly one
-// end frame (design §7.1.3).
-func (s *Server) writeTurnStream(w http.ResponseWriter, stream *chatrunner.Stream) {
+// writeTurnStream relays events as NDJSON from seq after and terminates with
+// exactly one end frame (design §7.1.3). A client disconnect only stops this
+// mirror: the turn keeps running durably and can be replayed from
+// GET /api/v1/turns/{id}/events.
+func (s *Server) writeTurnStream(w http.ResponseWriter, r *http.Request, stream *chatrunner.Stream, after int) {
 	s.turnsTotal.Add(1)
 	s.turnsActive.Add(1)
 	defer s.turnsActive.Add(-1)
@@ -144,6 +146,8 @@ func (s *Server) writeTurnStream(w http.ResponseWriter, stream *chatrunner.Strea
 	h := w.Header()
 	h.Set("Content-Type", "application/x-ndjson")
 	h.Set("X-Accel-Buffering", "no")
+	h.Set("X-Turn-Id", stream.TurnID)
+	h.Set("X-Session-Id", stream.SessionID)
 	w.WriteHeader(http.StatusOK)
 	flusher, _ := w.(http.Flusher)
 	enc := json.NewEncoder(w)
@@ -154,20 +158,26 @@ func (s *Server) writeTurnStream(w http.ResponseWriter, stream *chatrunner.Strea
 	}
 	flush()
 
-	var writeErr error
-	for ev := range stream.Events {
-		if writeErr = enc.Encode(ev); writeErr != nil {
+	for {
+		ev, ok, err := stream.Recv(r.Context(), after)
+		if err != nil {
+			// The caller is gone; the turn survives (design §7.1.4).
+			return
+		}
+		if !ok {
 			break
 		}
+		if err := enc.Encode(ev); err != nil {
+			return
+		}
+		after++
 		flush()
 	}
+
 	state := stream.Wait()
-	switch state.Status {
-	case protocol.EndError, protocol.EndTimeout:
+	if state.Status == protocol.EndError || state.Status == protocol.EndTimeout {
 		s.turnsFailed.Add(1)
 	}
-	if writeErr == nil {
-		_ = enc.Encode(protocol.NewEndFrame(stream.TurnID, stream.SessionID, state.Status, state.Error))
-		flush()
-	}
+	_ = enc.Encode(protocol.NewEndFrame(stream.TurnID, stream.SessionID, state.Status, state.Error))
+	flush()
 }

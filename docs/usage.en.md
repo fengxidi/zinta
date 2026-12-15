@@ -104,6 +104,8 @@ agentctl chat alice/my-claude --session cs-7f3a9c
 | `/exit` or `/quit` | Exit the REPL |
 | `Ctrl-C` | Interrupt the current turn without leaving the REPL |
 
+> Turns are decoupled from the connection: Ctrl-C cancels the remote turn via `POST /api/v1/turns/{id}/cancel`, and a dropped connection never loses a turn — replay it with `GET /api/v1/turns/{id}/events` (see design §7.1.5).
+
 `chat` requires an interactive terminal. Use `ask` in scripts.
 
 ### 3.4 `register` and `unregister`

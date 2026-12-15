@@ -60,6 +60,7 @@ const (
 	TurnDone      = "done"
 	TurnError     = "error"
 	TurnCanceled  = "canceled"
+	TurnTimeout   = "timeout"
 )
 
 // End-frame status values (design §7.1.3).

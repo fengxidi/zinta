@@ -160,7 +160,14 @@ func (h *handlers) chatTool(ctx context.Context, _ *mcp.CallToolRequest, in chat
 
 	var resultText, errText string
 	var textParts []string
-	for ev := range stream.Events {
+	for after := 0; ; after++ {
+		ev, ok, err := stream.Recv(ctx, after)
+		if err != nil {
+			return nil, chatOut{}, err
+		}
+		if !ok {
+			break
+		}
 		switch ev.Type {
 		case protocol.EventResult:
 			resultText = ev.Text

@@ -172,7 +172,7 @@ func collectText(ctx context.Context, c *client.Client, agentID, prompt string) 
 			sb.WriteString(ev.Text)
 		}
 		return nil
-	})
+	}, nil)
 	if err != nil {
 		return protocol.EndFrame{}, "ERR: " + err.Error()
 	}
@@ -207,7 +207,7 @@ func TestFullLifecycle(t *testing.T) {
 	}
 
 	// Continue on the same session: the mock echoes the resumed native id.
-	end2, err := h.client.StreamSessionMessage(h.ctx, end.SessionID, "again", func(ev protocol.Event) error { return nil })
+	end2, err := h.client.StreamSessionMessage(h.ctx, end.SessionID, "again", func(ev protocol.Event) error { return nil }, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -263,7 +263,7 @@ func TestFullLifecycle(t *testing.T) {
 func TestOfflineAgentRejected(t *testing.T) {
 	h := newHarness(t)
 	ag := h.registerMock("idle")
-	_, err := h.client.StreamAgentMessage(h.ctx, ag.ID, "hi", "", nil)
+	_, err := h.client.StreamAgentMessage(h.ctx, ag.ID, "hi", "", nil, nil)
 	if err == nil || !client.IsCode(err, protocol.CodeAgentOffline) {
 		t.Fatalf("want agent_offline, got %v", err)
 	}
@@ -1015,7 +1015,7 @@ func TestAgentShares(t *testing.T) {
 	if _, err := bob.GetAgent(h.ctx, ag.ID); err == nil {
 		t.Fatal("bob should lose access right after revocation")
 	}
-	if _, err := bob.StreamSessionMessage(h.ctx, sess.ID, "still there?", nil); !client.IsCode(err, protocol.CodeForbidden) {
+	if _, err := bob.StreamSessionMessage(h.ctx, sess.ID, "still there?", nil, nil); !client.IsCode(err, protocol.CodeForbidden) {
 		t.Fatalf("revoked session turn should be forbidden, got %v", err)
 	}
 	// Removing again → 404 (share no longer exists).

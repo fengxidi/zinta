@@ -97,6 +97,8 @@ REPL 内命令:
 | `/exit` | 退出 |
 | `Ctrl-C` | **中断当前 turn**(不退出 REPL) |
 
+> turn 与连接解耦:Ctrl-C 通过 `POST /api/v1/turns/{id}/cancel` 取消远端 turn;网络断开不会丢掉 turn,可用 `GET /api/v1/turns/{id}/events` 回放已产生的事件(详见技术设计 §7.1.5)。
+
 ### 3.4 register / unregister — 注册与注销(宿主侧)
 
 ```bash

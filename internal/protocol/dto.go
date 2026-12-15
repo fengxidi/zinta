@@ -4,14 +4,17 @@ import "time"
 
 // User is a registry account.
 type User struct {
-	ID          string    `gorm:"primaryKey;size:32" json:"id"`
-	Name        string    `gorm:"uniqueIndex:uk_users_name;size:64;not null" json:"name"`
-	IsAdmin     bool      `gorm:"default:false;not null" json:"isAdmin"`
-	IsDisabled  bool      `gorm:"default:false;not null" json:"isDisabled,omitempty"`
-	GitHubID    int64     `gorm:"uniqueIndex:uk_users_github;default:0" json:"githubId,omitempty"`
-	GitHubLogin string    `gorm:"size:64" json:"githubLogin,omitempty"`
-	OIDCIssuer  string    `gorm:"size:256" json:"oidcIssuer,omitempty"`
-	OIDCSubject string    `gorm:"size:256" json:"oidcSubject,omitempty"`
+	ID         string `gorm:"primaryKey;size:32" json:"id"`
+	Name       string `gorm:"uniqueIndex:uk_users_name;size:64;not null" json:"name"`
+	IsAdmin    bool   `gorm:"default:false;not null" json:"isAdmin"`
+	IsDisabled bool   `gorm:"default:false;not null" json:"isDisabled,omitempty"`
+	// Explicit column names: GORM's default naming splits these into
+	// git_hub_id / o_id_c_issuer, which would not match the schema or the
+	// generated queries (design §3.6).
+	GitHubID    int64     `gorm:"column:github_id;uniqueIndex:uk_users_github;default:0" json:"githubId,omitempty"`
+	GitHubLogin string    `gorm:"column:github_login;size:64" json:"githubLogin,omitempty"`
+	OIDCIssuer  string    `gorm:"column:oidc_issuer;size:256" json:"oidcIssuer,omitempty"`
+	OIDCSubject string    `gorm:"column:oidc_subject;size:256" json:"oidcSubject,omitempty"`
 	CreatedAt   time.Time `gorm:"not null" json:"createdAt"`
 }
 
@@ -111,6 +114,47 @@ type Turn struct {
 }
 
 func (Turn) TableName() string { return "turns" }
+
+// TurnEvent is one persisted streaming event of a turn. Events are written
+// before they are mirrored to the caller, so a turn can be replayed or
+// resumed from any seq even if the client disconnected or the hub restarted
+// (durable turns, design §7.1.4).
+type TurnEvent struct {
+	TurnID    string    `gorm:"primaryKey;size:32" json:"turnId"`
+	Seq       int       `gorm:"primaryKey" json:"seq"`
+	Type      string    `gorm:"size:16;not null" json:"type"`
+	Text      string    `gorm:"type:mediumtext;not null" json:"text"`
+	ToolName  string    `gorm:"size:128" json:"toolName,omitempty"`
+	SessionID string    `gorm:"size:191" json:"sessionId,omitempty"`
+	CreatedAt time.Time `gorm:"not null" json:"createdAt"`
+}
+
+func (TurnEvent) TableName() string { return "turn_events" }
+
+// Event converts a persisted row back to the wire type.
+func (e TurnEvent) Event() Event {
+	return Event{
+		Type:      EventKind(e.Type),
+		Text:      e.Text,
+		ToolName:  e.ToolName,
+		SessionID: e.SessionID,
+		Seq:       e.Seq,
+		TurnID:    e.TurnID,
+	}
+}
+
+// NewTurnEvent converts a wire event into its durable row.
+func NewTurnEvent(turnID string, ev Event, at time.Time) TurnEvent {
+	return TurnEvent{
+		TurnID:    turnID,
+		Seq:       ev.Seq,
+		Type:      string(ev.Type),
+		Text:      ev.Text,
+		ToolName:  ev.ToolName,
+		SessionID: ev.SessionID,
+		CreatedAt: at,
+	}
+}
 
 // AuditEntry is one append-only audit record (design §15.3).
 type AuditEntry struct {

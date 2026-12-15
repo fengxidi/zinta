@@ -1,0 +1,284 @@
+package store_test
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"os"
+	"testing"
+	"time"
+
+	_ "github.com/go-sql-driver/mysql"
+
+	"agentregistry/internal/protocol"
+	"agentregistry/internal/store"
+)
+
+// newTestMySQL opens the real MySQL store and wipes every table.
+//
+// The test is skipped unless AGENTREGISTRY_TEST_MYSQL_DSN is set, and the DSN
+// MUST point at a scratch database: the test deletes all rows it finds.
+func newTestMySQL(t *testing.T) (*store.MySQL, *sql.DB, context.Context) {
+	t.Helper()
+	dsn := os.Getenv("AGENTREGISTRY_TEST_MYSQL_DSN")
+	if dsn == "" {
+		t.Skip("AGENTREGISTRY_TEST_MYSQL_DSN not set; skipping MySQL integration test (point it at a scratch database)")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	t.Cleanup(cancel)
+
+	st, err := store.Open(ctx, dsn)
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	raw, err := sql.Open("mysql", dsn)
+	if err != nil {
+		t.Fatalf("open raw connection: %v", err)
+	}
+	t.Cleanup(func() { _ = raw.Close() })
+
+	// Child tables first so the deletes never trip the foreign keys.
+	for _, table := range []string{"turn_events", "turns", "sessions", "agent_shares", "agents", "api_keys", "audit_log", "users"} {
+		if _, err := raw.ExecContext(ctx, "DELETE FROM "+table); err != nil {
+			t.Fatalf("wipe %s: %v", table, err)
+		}
+	}
+	return st, raw, ctx
+}
+
+func mkUser(t *testing.T, st *store.MySQL, ctx context.Context, name string, at time.Time) string {
+	t.Helper()
+	id := protocol.NewID("u")
+	if err := st.CreateUser(ctx, protocol.User{ID: id, Name: name, CreatedAt: at}); err != nil {
+		t.Fatalf("create user %s: %v", name, err)
+	}
+	return id
+}
+
+func mkAgent(t *testing.T, st *store.MySQL, ctx context.Context, ownerID, name string) string {
+	t.Helper()
+	id := protocol.NewID("ag")
+	if err := st.CreateAgent(ctx, protocol.Agent{
+		ID:        id,
+		OwnerID:   ownerID,
+		Name:      name,
+		Type:      "mock",
+		Conn:      protocol.Conn{Mode: protocol.ConnModeWS},
+		CreatedAt: protocol.Now(),
+	}); err != nil {
+		t.Fatalf("create agent %s: %v", name, err)
+	}
+	return id
+}
+
+func mkSession(t *testing.T, st *store.MySQL, ctx context.Context, id, agentID, userID string, at time.Time) {
+	t.Helper()
+	if err := st.CreateSession(ctx, protocol.Session{
+		ID:        id,
+		AgentID:   agentID,
+		UserID:    userID,
+		Title:     "t",
+		CreatedAt: at,
+	}); err != nil {
+		t.Fatalf("create session %s: %v", id, err)
+	}
+}
+
+func mkTurn(t *testing.T, st *store.MySQL, ctx context.Context, id, sessionID string, seq int, at time.Time) {
+	t.Helper()
+	if err := st.CreateTurn(ctx, protocol.Turn{
+		ID:           id,
+		SessionID:    sessionID,
+		Seq:          seq,
+		PromptDigest: "p",
+		Status:       protocol.TurnQueued,
+		CreatedAt:    at,
+	}); err != nil {
+		t.Fatalf("create turn %s seq %d: %v", id, seq, err)
+	}
+}
+
+// TestCursorPaginationStaysInScope guards the SQL grouping of the cursor
+// predicate: `scope AND (created_at < c OR (created_at = c AND id < i))` must
+// not degrade to `scope AND created_at < c OR (...)` which would return rows
+// belonging to other users/sessions once a page boundary shares a timestamp.
+func TestCursorPaginationStaysInScope(t *testing.T) {
+	st, _, ctx := newTestMySQL(t)
+	at := protocol.Now()
+
+	bob := mkUser(t, st, ctx, "bob", at)
+	carol := mkUser(t, st, ctx, "carol", at)
+	agentID := mkAgent(t, st, ctx, bob, "a1")
+
+	// Interleave the ids so an ungrouped OR clause leaks the other scope.
+	mkSession(t, st, ctx, "cs-b", agentID, bob, at)
+	mkSession(t, st, ctx, "cs-a", agentID, bob, at)
+	mkSession(t, st, ctx, "cs-d", agentID, carol, at)
+	mkSession(t, st, ctx, "cs-c", agentID, carol, at)
+
+	var bobSeen, carolSeen []string
+	page, err := st.ListSessions(ctx, bob, "", 1, "")
+	if err != nil {
+		t.Fatalf("sessions page 1: %v", err)
+	}
+	bobSeen = append(bobSeen, page.Items[0].ID)
+	for page.NextCursor != "" {
+		page, err = st.ListSessions(ctx, bob, "", 1, page.NextCursor)
+		if err != nil {
+			t.Fatalf("sessions page next: %v", err)
+		}
+		for _, s := range page.Items {
+			bobSeen = append(bobSeen, s.ID)
+		}
+	}
+	if len(bobSeen) != 2 || bobSeen[0] != "cs-b" || bobSeen[1] != "cs-a" {
+		t.Fatalf("bob sessions = %v, want [cs-b cs-a]", bobSeen)
+	}
+
+	page, err = st.ListSessions(ctx, carol, "", 10, "")
+	if err != nil {
+		t.Fatalf("sessions carol: %v", err)
+	}
+	for _, s := range page.Items {
+		carolSeen = append(carolSeen, s.ID)
+		if s.UserID != carol {
+			t.Fatalf("carol page leaked session %s of user %s", s.ID, s.UserID)
+		}
+	}
+	if len(carolSeen) != 2 {
+		t.Fatalf("carol sessions = %v, want 2 rows", carolSeen)
+	}
+
+	// Same exercise for turns across two sessions of the same user.
+	mkTurn(t, st, ctx, "tn-b", "cs-b", 2, at)
+	mkTurn(t, st, ctx, "tn-a", "cs-b", 1, at)
+	mkTurn(t, st, ctx, "tn-d", "cs-a", 2, at)
+	mkTurn(t, st, ctx, "tn-c", "cs-a", 1, at)
+
+	var turns []string
+	tp, err := st.ListTurns(ctx, "cs-b", 1, "")
+	if err != nil {
+		t.Fatalf("turns page 1: %v", err)
+	}
+	turns = append(turns, tp.Items[0].ID)
+	for tp.NextCursor != "" {
+		tp, err = st.ListTurns(ctx, "cs-b", 1, tp.NextCursor)
+		if err != nil {
+			t.Fatalf("turns page next: %v", err)
+		}
+		for _, turn := range tp.Items {
+			turns = append(turns, turn.ID)
+		}
+	}
+	if len(turns) != 2 || turns[0] != "tn-b" || turns[1] != "tn-a" {
+		t.Fatalf("session cs-b turns = %v, want [tn-b tn-a]", turns)
+	}
+}
+
+// TestTurnEventsPersistAndFinish covers the durable-turn SQL: event upsert,
+// ordered reads, and the transactional turn/session finish.
+func TestTurnEventsPersistAndFinish(t *testing.T) {
+	st, _, ctx := newTestMySQL(t)
+	at := protocol.Now()
+	bob := mkUser(t, st, ctx, "bob", at)
+	agentID := mkAgent(t, st, ctx, bob, "a1")
+	mkSession(t, st, ctx, "cs-1", agentID, bob, at)
+	mkTurn(t, st, ctx, "tn-1", "cs-1", 1, at)
+
+	if err := st.MarkTurnStarted(ctx, "tn-1", at); err != nil {
+		t.Fatalf("mark started: %v", err)
+	}
+
+	for i, ev := range []protocol.TurnEvent{
+		{Seq: 1, Type: string(protocol.EventText), Text: "hello"},
+		{Seq: 2, Type: string(protocol.EventToolCall), ToolName: "shell", Text: "ls"},
+		{Seq: 3, Type: string(protocol.EventResult), Text: "done", SessionID: "native-1"},
+	} {
+		ev.TurnID = "tn-1"
+		if err := st.AppendTurnEvent(ctx, ev); err != nil {
+			t.Fatalf("append event %d: %v", i, err)
+		}
+	}
+	// A retried append of an existing seq overwrites instead of duplicating.
+	if err := st.AppendTurnEvent(ctx, protocol.TurnEvent{
+		TurnID: "tn-1", Seq: 2, Type: string(protocol.EventText), Text: "retried",
+	}); err != nil {
+		t.Fatalf("append duplicate: %v", err)
+	}
+	all, err := st.ListTurnEvents(ctx, "tn-1", 0, 0)
+	if err != nil {
+		t.Fatalf("list events: %v", err)
+	}
+	if len(all) != 3 {
+		t.Fatalf("events = %d, want 3", len(all))
+	}
+	if all[1].Text != "retried" || all[1].Type != string(protocol.EventText) {
+		t.Fatalf("duplicate seq not overwritten: %+v", all[1])
+	}
+	tail, err := st.ListTurnEvents(ctx, "tn-1", 1, 0)
+	if err != nil {
+		t.Fatalf("list events after: %v", err)
+	}
+	if len(tail) != 2 || tail[0].Seq != 2 || tail[1].Seq != 3 {
+		t.Fatalf("events after 1 = %+v, want seq 2,3", tail)
+	}
+
+	if err := st.FinishTurnAndSession(ctx, "tn-1", "cs-1", protocol.TurnDone, "", 3, 12, at, "native-1"); err != nil {
+		t.Fatalf("finish turn: %v", err)
+	}
+	turn, err := st.TurnByID(ctx, "tn-1")
+	if err != nil {
+		t.Fatalf("turn by id: %v", err)
+	}
+	if turn.Status != protocol.TurnDone || turn.EventsCount != 3 || turn.TextLen != 12 || turn.FinishedAt == nil {
+		t.Fatalf("finished turn = %+v", turn)
+	}
+	sess, err := st.SessionByID(ctx, "cs-1")
+	if err != nil {
+		t.Fatalf("session by id: %v", err)
+	}
+	if sess.Turns != 1 || sess.NativeSessionID != "native-1" {
+		t.Fatalf("session after finish = %+v, want turns=1 native=native-1", sess)
+	}
+
+	if err := st.FinishTurnAndSession(ctx, "tn-missing", "cs-1", protocol.TurnDone, "", 0, 0, at, ""); !errors.Is(err, protocol.ErrNotFound) {
+		t.Fatalf("finish missing turn err = %v, want ErrNotFound", err)
+	}
+}
+
+// TestDeleteAgentRemovesTurnEvents verifies the explicit cascade: a schema
+// created by AutoMigrate alone has no foreign keys, so DeleteAgent must clean
+// turn_events, turns and sessions itself.
+func TestDeleteAgentRemovesTurnEvents(t *testing.T) {
+	st, raw, ctx := newTestMySQL(t)
+	at := protocol.Now()
+	bob := mkUser(t, st, ctx, "bob", at)
+	agentID := mkAgent(t, st, ctx, bob, "a1")
+	mkSession(t, st, ctx, "cs-1", agentID, bob, at)
+	mkTurn(t, st, ctx, "tn-1", "cs-1", 1, at)
+	if err := st.AppendTurnEvent(ctx, protocol.TurnEvent{TurnID: "tn-1", Seq: 1, Type: string(protocol.EventText), Text: "hi"}); err != nil {
+		t.Fatalf("append event: %v", err)
+	}
+
+	if err := st.DeleteAgent(ctx, agentID); err != nil {
+		t.Fatalf("delete agent: %v", err)
+	}
+	for _, tc := range []struct{ table, query string }{
+		{"turn_events", "SELECT COUNT(*) FROM turn_events WHERE turn_id = 'tn-1'"},
+		{"turns", "SELECT COUNT(*) FROM turns WHERE session_id = 'cs-1'"},
+		{"sessions", "SELECT COUNT(*) FROM sessions WHERE id = 'cs-1'"},
+	} {
+		var n int
+		if err := raw.QueryRowContext(ctx, tc.query).Scan(&n); err != nil {
+			t.Fatalf("count %s: %v", tc.table, err)
+		}
+		if n != 0 {
+			t.Fatalf("%s rows after DeleteAgent = %d, want 0", tc.table, n)
+		}
+	}
+	if _, err := st.AgentByID(ctx, agentID); !errors.Is(err, protocol.ErrNotFound) {
+		t.Fatalf("AgentByID after delete err = %v, want ErrNotFound", err)
+	}
+}

@@ -10,6 +10,7 @@ import (
 	"os/signal"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -103,7 +104,7 @@ func (a *app) askCmd() *cobra.Command {
 				enc := json.NewEncoder(os.Stdout)
 				end, err := c.StreamAgentMessage(cmd.Context(), agent.ID, prompt, sessionID, func(ev protocol.Event) error {
 					return enc.Encode(ev)
-				})
+				}, nil)
 				if err != nil {
 					return err
 				}
@@ -130,7 +131,7 @@ func (a *app) askCmd() *cobra.Command {
 					}
 				}
 				return nil
-			})
+			}, nil)
 			fmt.Println()
 			if err != nil {
 				return err
@@ -232,14 +233,15 @@ func (a *app) chatCmd() *cobra.Command {
 				cancelMu.Unlock()
 
 				var sawText bool
+				var meta client.StreamMeta
 				var stream func() (protocol.EndFrame, error)
 				if sessionID != "" {
 					stream = func() (protocol.EndFrame, error) {
-						return c.StreamSessionMessage(turnCtx, sessionID, line, a.renderEvent(&sawText))
+						return c.StreamSessionMessage(turnCtx, sessionID, line, a.renderEvent(&sawText), &meta)
 					}
 				} else {
 					stream = func() (protocol.EndFrame, error) {
-						return c.StreamAgentMessage(turnCtx, agent.ID, line, "", a.renderEvent(&sawText))
+						return c.StreamAgentMessage(turnCtx, agent.ID, line, "", a.renderEvent(&sawText), &meta)
 					}
 				}
 				end, err := stream()
@@ -247,7 +249,7 @@ func (a *app) chatCmd() *cobra.Command {
 
 				switch {
 				case errors.Is(err, context.Canceled):
-					fmt.Fprintln(os.Stderr, "\n[turn interrupted]")
+					a.cancelTurn(c, meta.TurnID)
 					continue
 				case err != nil:
 					fmt.Fprintf(os.Stderr, "error: %v\n", err)
@@ -265,6 +267,23 @@ func (a *app) chatCmd() *cobra.Command {
 	}
 	cmd.Flags().StringVar(&sessionID, "session", "", "continue an existing session")
 	return cmd
+}
+
+// cancelTurn tells the hub to stop a turn the user interrupted. The turn
+// keeps running server-side after the client disconnects (design §7.1.4), so
+// Ctrl-C must cancel it explicitly (design §7.1.5).
+func (a *app) cancelTurn(c *client.Client, turnID string) {
+	if turnID == "" {
+		fmt.Fprintln(os.Stderr, "\n[turn interrupted]")
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := c.CancelTurn(ctx, turnID); err != nil {
+		fmt.Fprintf(os.Stderr, "\n[turn interrupted: cancel failed: %v]\n", err)
+		return
+	}
+	fmt.Fprintln(os.Stderr, "\n[turn canceled]")
 }
 
 // renderEvent returns the human-mode stream handler.

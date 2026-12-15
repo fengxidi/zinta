@@ -32,10 +32,10 @@ func newUser(db *gorm.DB, opts ...gen.DOOption) user {
 	_user.Name = field.NewString(tableName, "name")
 	_user.IsAdmin = field.NewBool(tableName, "is_admin")
 	_user.IsDisabled = field.NewBool(tableName, "is_disabled")
-	_user.GitHubID = field.NewInt64(tableName, "git_hub_id")
-	_user.GitHubLogin = field.NewString(tableName, "git_hub_login")
-	_user.OIDCIssuer = field.NewString(tableName, "o_id_c_issuer")
-	_user.OIDCSubject = field.NewString(tableName, "o_id_c_subject")
+	_user.GitHubID = field.NewInt64(tableName, "github_id")
+	_user.GitHubLogin = field.NewString(tableName, "github_login")
+	_user.OIDCIssuer = field.NewString(tableName, "oidc_issuer")
+	_user.OIDCSubject = field.NewString(tableName, "oidc_subject")
 	_user.CreatedAt = field.NewTime(tableName, "created_at")
 
 	_user.fillFieldMap()
@@ -76,10 +76,10 @@ func (u *user) updateTableName(table string) *user {
 	u.Name = field.NewString(table, "name")
 	u.IsAdmin = field.NewBool(table, "is_admin")
 	u.IsDisabled = field.NewBool(table, "is_disabled")
-	u.GitHubID = field.NewInt64(table, "git_hub_id")
-	u.GitHubLogin = field.NewString(table, "git_hub_login")
-	u.OIDCIssuer = field.NewString(table, "o_id_c_issuer")
-	u.OIDCSubject = field.NewString(table, "o_id_c_subject")
+	u.GitHubID = field.NewInt64(table, "github_id")
+	u.GitHubLogin = field.NewString(table, "github_login")
+	u.OIDCIssuer = field.NewString(table, "oidc_issuer")
+	u.OIDCSubject = field.NewString(table, "oidc_subject")
 	u.CreatedAt = field.NewTime(table, "created_at")
 
 	u.fillFieldMap()
@@ -110,10 +110,10 @@ func (u *user) fillFieldMap() {
 	u.fieldMap["name"] = u.Name
 	u.fieldMap["is_admin"] = u.IsAdmin
 	u.fieldMap["is_disabled"] = u.IsDisabled
-	u.fieldMap["git_hub_id"] = u.GitHubID
-	u.fieldMap["git_hub_login"] = u.GitHubLogin
-	u.fieldMap["o_id_c_issuer"] = u.OIDCIssuer
-	u.fieldMap["o_id_c_subject"] = u.OIDCSubject
+	u.fieldMap["github_id"] = u.GitHubID
+	u.fieldMap["github_login"] = u.GitHubLogin
+	u.fieldMap["oidc_issuer"] = u.OIDCIssuer
+	u.fieldMap["oidc_subject"] = u.OIDCSubject
 	u.fieldMap["created_at"] = u.CreatedAt
 }
 

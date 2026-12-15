@@ -12,6 +12,7 @@ import (
 	gmysql "github.com/go-sql-driver/mysql"
 	"gorm.io/driver/mysql"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 	gormLogger "gorm.io/gorm/logger"
 
 	"agentregistry/internal/protocol"
@@ -78,6 +79,7 @@ func Open(ctx context.Context, dsn string) (*MySQL, error) {
 		&protocol.Agent{},
 		&protocol.Session{},
 		&protocol.Turn{},
+		&protocol.TurnEvent{},
 		&protocol.AuditEntry{},
 		&protocol.AgentShareRecord{},
 	); err != nil {
@@ -257,8 +259,9 @@ func (m *MySQL) ListUsers(ctx context.Context, limit int, cursor string) (protoc
 		if err != nil {
 			return protocol.Page[protocol.User]{}, fmt.Errorf("%w: %v", protocol.ErrBadRequest, err)
 		}
-		q = q.Where(query.User.CreatedAt.Lt(cur.At)).
-			Or(query.User.CreatedAt.Eq(cur.At), query.User.ID.Lt(cur.ID))
+		q = q.Where(m.q().WithContext(ctx).User.
+			Where(query.User.CreatedAt.Lt(cur.At)).
+			Or(query.User.CreatedAt.Eq(cur.At), query.User.ID.Lt(cur.ID)))
 	}
 	limit = ClampLimit(limit)
 	users, err := q.Order(query.User.CreatedAt.Desc(), query.User.ID.Desc()).Limit(limit + 1).Find()
@@ -607,14 +610,31 @@ func (m *MySQL) ListOnlineAgentIDs(ctx context.Context) ([]string, error) {
 }
 
 func (m *MySQL) DeleteAgent(ctx context.Context, id string) error {
-	info, err := m.q().WithContext(ctx).Agent.Where(query.Agent.ID.Eq(id)).Delete()
-	if err != nil {
-		return err
-	}
-	if info.RowsAffected == 0 {
-		return wrapNotFound(fmt.Sprintf("agent %q", id))
-	}
-	return nil
+	// Delete children explicitly instead of relying on FK cascades: a database
+	// bootstrapped by AutoMigrate alone has no foreign keys, and turn_events is
+	// always created that way (design §3.6).
+	return m.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		sessions := tx.Model(&protocol.Session{}).Select("id").Where("agent_id = ?", id)
+		if err := tx.Exec(`DELETE FROM turn_events WHERE turn_id IN (
+			SELECT id FROM turns WHERE session_id IN (?)
+		)`, sessions).Error; err != nil {
+			return err
+		}
+		if err := tx.Exec(`DELETE FROM turns WHERE session_id IN (?)`, sessions).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("agent_id = ?", id).Delete(&protocol.Session{}).Error; err != nil {
+			return err
+		}
+		res := tx.Where("id = ?", id).Delete(&protocol.Agent{})
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected == 0 {
+			return wrapNotFound(fmt.Sprintf("agent %q", id))
+		}
+		return nil
+	})
 }
 
 // ---- Agent shares ----
@@ -715,8 +735,9 @@ func (m *MySQL) ListSessions(ctx context.Context, userID, agentID string, limit 
 		if err != nil {
 			return protocol.Page[protocol.Session]{}, fmt.Errorf("%w: %v", protocol.ErrBadRequest, err)
 		}
-		q = q.Where(query.Session.CreatedAt.Lt(cur.At)).
-			Or(query.Session.CreatedAt.Eq(cur.At), query.Session.ID.Lt(cur.ID))
+		q = q.Where(m.q().WithContext(ctx).Session.
+			Where(query.Session.CreatedAt.Lt(cur.At)).
+			Or(query.Session.CreatedAt.Eq(cur.At), query.Session.ID.Lt(cur.ID)))
 	}
 	limit = ClampLimit(limit)
 	sessions, err := q.Order(query.Session.CreatedAt.Desc(), query.Session.ID.Desc()).Limit(limit + 1).Find()
@@ -773,6 +794,46 @@ func (m *MySQL) CreateTurn(ctx context.Context, t protocol.Turn) error {
 	return m.q().WithContext(ctx).Turn.Create(&t)
 }
 
+func (m *MySQL) TurnByID(ctx context.Context, id string) (protocol.Turn, error) {
+	t, err := m.q().WithContext(ctx).Turn.Where(query.Turn.ID.Eq(id)).First()
+	if err != nil {
+		if isNotFound(err) {
+			return protocol.Turn{}, wrapNotFound("turn")
+		}
+		return protocol.Turn{}, err
+	}
+	return *t, nil
+}
+
+func (m *MySQL) ListTurns(ctx context.Context, sessionID string, limit int, cursor string) (protocol.Page[protocol.Turn], error) {
+	q := m.q().WithContext(ctx).Turn.Where(query.Turn.SessionID.Eq(sessionID))
+	if cursor != "" {
+		cur, err := decodeCursor(cursor)
+		if err != nil {
+			return protocol.Page[protocol.Turn]{}, fmt.Errorf("%w: %v", protocol.ErrBadRequest, err)
+		}
+		q = q.Where(m.q().WithContext(ctx).Turn.
+			Where(query.Turn.CreatedAt.Lt(cur.At)).
+			Or(query.Turn.CreatedAt.Eq(cur.At), query.Turn.ID.Lt(cur.ID)))
+	}
+	limit = ClampLimit(limit)
+	turns, err := q.Order(query.Turn.CreatedAt.Desc(), query.Turn.ID.Desc()).Limit(limit + 1).Find()
+	if err != nil {
+		return protocol.Page[protocol.Turn]{}, err
+	}
+	items := make([]protocol.Turn, len(turns))
+	for i, t := range turns {
+		items[i] = *t
+	}
+	page := protocol.Page[protocol.Turn]{Items: items}
+	if len(page.Items) > limit {
+		last := page.Items[limit-1]
+		page.NextCursor = encodeCursor(cursorKey{At: last.CreatedAt, ID: last.ID})
+		page.Items = page.Items[:limit]
+	}
+	return page, nil
+}
+
 func (m *MySQL) MaxTurnSeq(ctx context.Context, sessionID string) (int, error) {
 	var n *int64
 	err := m.db.WithContext(ctx).Model(&protocol.Turn{}).
@@ -803,6 +864,68 @@ func (m *MySQL) FinishTurn(ctx context.Context, id, status, errMsg string, event
 			"finished_at":  at,
 		})
 	return err
+}
+
+func (m *MySQL) FinishTurnAndSession(ctx context.Context, turnID, sessionID, status, errMsg string, events, textLen int, at time.Time, nativeSessionID string) error {
+	return m.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		res := tx.Model(&protocol.Turn{}).Where("id = ?", turnID).Updates(map[string]any{
+			"status":       status,
+			"error":        errMsg,
+			"events_count": events,
+			"text_len":     textLen,
+			"finished_at":  at,
+		})
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected == 0 {
+			return wrapNotFound("turn")
+		}
+		if status != protocol.TurnDone {
+			return nil
+		}
+		updates := map[string]any{
+			"turns":      gorm.Expr("turns + 1"),
+			"updated_at": at,
+		}
+		if nativeSessionID != "" {
+			updates["native_session_id"] = nativeSessionID
+		}
+		return tx.Model(&protocol.Session{}).Where("id = ?", sessionID).Updates(updates).Error
+	})
+}
+
+// ---- Turn events ----
+
+func (m *MySQL) AppendTurnEvent(ctx context.Context, ev protocol.TurnEvent) error {
+	if ev.CreatedAt.IsZero() {
+		ev.CreatedAt = protocol.Now()
+	}
+	// A retried write of the same (turn, seq) overwrites instead of failing:
+	// persistence is best-effort and must never break the stream (design §7.1.4).
+	return m.db.WithContext(ctx).Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "turn_id"}, {Name: "seq"}},
+		DoUpdates: clause.AssignmentColumns([]string{"type", "text", "tool_name", "session_id", "created_at"}),
+	}).Create(&ev).Error
+}
+
+func (m *MySQL) ListTurnEvents(ctx context.Context, turnID string, afterSeq, limit int) ([]protocol.TurnEvent, error) {
+	q := m.q().WithContext(ctx).TurnEvent.Where(query.TurnEvent.TurnID.Eq(turnID))
+	if afterSeq > 0 {
+		q = q.Where(query.TurnEvent.Seq.Gt(afterSeq))
+	}
+	if limit <= 0 || limit > MaxLimit {
+		limit = MaxLimit
+	}
+	rows, err := q.Order(query.TurnEvent.Seq.Asc()).Limit(limit).Find()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]protocol.TurnEvent, len(rows))
+	for i, r := range rows {
+		out[i] = *r
+	}
+	return out, nil
 }
 
 // ---- Audit ----

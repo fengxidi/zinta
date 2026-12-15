@@ -23,6 +23,7 @@ var (
 	AuditEntry       *auditEntry
 	Session          *session
 	Turn             *turn
+	TurnEvent        *turnEvent
 	User             *user
 )
 
@@ -34,6 +35,7 @@ func SetDefault(db *gorm.DB, opts ...gen.DOOption) {
 	AuditEntry = &Q.AuditEntry
 	Session = &Q.Session
 	Turn = &Q.Turn
+	TurnEvent = &Q.TurnEvent
 	User = &Q.User
 }
 
@@ -46,6 +48,7 @@ func Use(db *gorm.DB, opts ...gen.DOOption) *Query {
 		AuditEntry:       newAuditEntry(db, opts...),
 		Session:          newSession(db, opts...),
 		Turn:             newTurn(db, opts...),
+		TurnEvent:        newTurnEvent(db, opts...),
 		User:             newUser(db, opts...),
 	}
 }
@@ -59,6 +62,7 @@ type Query struct {
 	AuditEntry       auditEntry
 	Session          session
 	Turn             turn
+	TurnEvent        turnEvent
 	User             user
 }
 
@@ -75,6 +79,7 @@ func (q *Query) clone(db *gorm.DB) *Query {
 		AuditEntry:       q.AuditEntry.clone(db),
 		Session:          q.Session.clone(db),
 		Turn:             q.Turn.clone(db),
+		TurnEvent:        q.TurnEvent.clone(db),
 		User:             q.User.clone(db),
 	}
 }
@@ -96,6 +101,7 @@ func (q *Query) ReplaceDB(db *gorm.DB) *Query {
 		AuditEntry:       q.AuditEntry.replaceDB(db),
 		Session:          q.Session.replaceDB(db),
 		Turn:             q.Turn.replaceDB(db),
+		TurnEvent:        q.TurnEvent.replaceDB(db),
 		User:             q.User.replaceDB(db),
 	}
 }
@@ -107,6 +113,7 @@ type queryCtx struct {
 	AuditEntry       IAuditEntryDo
 	Session          ISessionDo
 	Turn             ITurnDo
+	TurnEvent        ITurnEventDo
 	User             IUserDo
 }
 
@@ -118,6 +125,7 @@ func (q *Query) WithContext(ctx context.Context) *queryCtx {
 		AuditEntry:       q.AuditEntry.WithContext(ctx),
 		Session:          q.Session.WithContext(ctx),
 		Turn:             q.Turn.WithContext(ctx),
+		TurnEvent:        q.TurnEvent.WithContext(ctx),
 		User:             q.User.WithContext(ctx),
 	}
 }

@@ -20,6 +20,7 @@ func main() {
 		protocol.Agent{},
 		protocol.Session{},
 		protocol.Turn{},
+		protocol.TurnEvent{},
 		protocol.AuditEntry{},
 		protocol.AgentShareRecord{},
 	)

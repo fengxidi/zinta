@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -210,26 +211,34 @@ func (c *Client) CheckAgent(ctx context.Context, id string) (protocol.LastCheck,
 
 // ---- chat streams ----
 
+// StreamMeta identifies the turn and session a streaming response is attached
+// to. It is filled from the response headers as soon as the hub accepts the
+// call, so it is available even if the first event never arrives.
+type StreamMeta struct {
+	TurnID    string
+	SessionID string
+}
+
 // StreamHandler receives every event of a turn in order.
 type StreamHandler func(ev protocol.Event) error
 
 // StreamAgentMessage posts to /agents/{id}/messages and relays the NDJSON
 // stream. It returns the terminal end frame.
-func (c *Client) StreamAgentMessage(ctx context.Context, agentID, prompt, sessionID string, h StreamHandler) (protocol.EndFrame, error) {
+func (c *Client) StreamAgentMessage(ctx context.Context, agentID, prompt, sessionID string, h StreamHandler, meta *StreamMeta) (protocol.EndFrame, error) {
 	body := map[string]any{"prompt": prompt}
 	if sessionID != "" {
 		body["sessionId"] = sessionID
 	}
-	return c.streamMessages(ctx, "/api/v1/agents/"+url.PathEscape(agentID)+"/messages", body, h)
+	return c.streamMessages(ctx, "/api/v1/agents/"+url.PathEscape(agentID)+"/messages", body, h, meta)
 }
 
 // StreamSessionMessage continues an existing session.
-func (c *Client) StreamSessionMessage(ctx context.Context, sessionID, prompt string, h StreamHandler) (protocol.EndFrame, error) {
+func (c *Client) StreamSessionMessage(ctx context.Context, sessionID, prompt string, h StreamHandler, meta *StreamMeta) (protocol.EndFrame, error) {
 	body := map[string]any{"prompt": prompt}
-	return c.streamMessages(ctx, "/api/v1/sessions/"+url.PathEscape(sessionID)+"/messages", body, h)
+	return c.streamMessages(ctx, "/api/v1/sessions/"+url.PathEscape(sessionID)+"/messages", body, h, meta)
 }
 
-func (c *Client) streamMessages(ctx context.Context, path string, body map[string]any, h StreamHandler) (protocol.EndFrame, error) {
+func (c *Client) streamMessages(ctx context.Context, path string, body map[string]any, h StreamHandler, meta *StreamMeta) (protocol.EndFrame, error) {
 	buf, err := json.Marshal(body)
 	if err != nil {
 		return protocol.EndFrame{}, err
@@ -251,6 +260,10 @@ func (c *Client) streamMessages(ctx context.Context, path string, body map[strin
 	defer resp.Body.Close()
 	if resp.StatusCode >= 300 {
 		return protocol.EndFrame{}, decodeError(resp)
+	}
+	if meta != nil {
+		meta.TurnID = resp.Header.Get("X-Turn-Id")
+		meta.SessionID = resp.Header.Get("X-Session-Id")
 	}
 
 	var end protocol.EndFrame
@@ -361,6 +374,100 @@ func (c *Client) GetSession(ctx context.Context, id string) (protocol.Session, e
 
 func (c *Client) CloseSession(ctx context.Context, id string) error {
 	return c.do(ctx, http.MethodDelete, "/api/v1/sessions/"+url.PathEscape(id), nil, nil)
+}
+
+// ---- turns (design §7.1.4) ----
+
+// GetTurn returns one turn record.
+func (c *Client) GetTurn(ctx context.Context, turnID string) (protocol.Turn, error) {
+	var out protocol.Turn
+	err := c.do(ctx, http.MethodGet, "/api/v1/turns/"+url.PathEscape(turnID), nil, &out)
+	return out, err
+}
+
+// ListSessionTurns lists a session's turns, newest first.
+func (c *Client) ListSessionTurns(ctx context.Context, sessionID string, limit int, cursor string) (protocol.Page[protocol.Turn], error) {
+	var out protocol.Page[protocol.Turn]
+	if limit <= 0 {
+		limit = 50
+	}
+	q := url.Values{"limit": {strconv.Itoa(limit)}}
+	if cursor != "" {
+		q.Set("cursor", cursor)
+	}
+	err := c.do(ctx, http.MethodGet, "/api/v1/sessions/"+url.PathEscape(sessionID)+"/turns?"+q.Encode(), nil, &out)
+	return out, err
+}
+
+// CancelTurn asks the hub to stop a running turn.
+func (c *Client) CancelTurn(ctx context.Context, turnID string) error {
+	return c.do(ctx, http.MethodPost, "/api/v1/turns/"+url.PathEscape(turnID)+"/cancel", nil, nil)
+}
+
+// TurnEvents replays a turn's persisted events after seq after. The returned
+// end frame is zero while more events remain (the replay was truncated by
+// limit); call again with after set to the last seq.
+func (c *Client) TurnEvents(ctx context.Context, turnID string, after, limit int) ([]protocol.Event, protocol.EndFrame, error) {
+	q := url.Values{}
+	if after > 0 {
+		q.Set("after", strconv.Itoa(after))
+	}
+	if limit > 0 {
+		q.Set("limit", strconv.Itoa(limit))
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
+		c.BaseURL+"/api/v1/turns/"+url.PathEscape(turnID)+"/events?"+q.Encode(), nil)
+	if err != nil {
+		return nil, protocol.EndFrame{}, err
+	}
+	if c.Token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.Token)
+	}
+	req.Header.Set("Accept", "application/x-ndjson")
+
+	httpClient := &http.Client{Transport: c.HTTP.Transport}
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		return nil, protocol.EndFrame{}, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		return nil, protocol.EndFrame{}, decodeError(resp)
+	}
+
+	var (
+		events []protocol.Event
+		end    protocol.EndFrame
+	)
+	scanner := bufio.NewScanner(resp.Body)
+	scanner.Buffer(make([]byte, 0, 64<<10), 8<<20)
+	for scanner.Scan() {
+		line := bytes.TrimSpace(scanner.Bytes())
+		if len(line) == 0 {
+			continue
+		}
+		var head struct {
+			Type string `json:"type"`
+		}
+		if err := json.Unmarshal(line, &head); err != nil {
+			continue
+		}
+		if head.Type == "end" {
+			if err := json.Unmarshal(line, &end); err != nil {
+				return events, protocol.EndFrame{}, fmt.Errorf("decode end frame: %w", err)
+			}
+			continue
+		}
+		var ev protocol.Event
+		if err := json.Unmarshal(line, &ev); err != nil {
+			continue
+		}
+		events = append(events, ev)
+	}
+	if err := scanner.Err(); err != nil {
+		return events, end, err
+	}
+	return events, end, nil
 }
 
 // ---- api keys ----

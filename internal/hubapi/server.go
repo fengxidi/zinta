@@ -135,6 +135,12 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /api/v1/sessions/{id}", s.authUser(s.handleGetSession))
 	mux.Handle("DELETE /api/v1/sessions/{id}", s.authUser(s.handleCloseSession))
 	mux.Handle("POST /api/v1/sessions/{id}/messages", s.authUser(s.handleSessionMessages))
+	mux.Handle("GET /api/v1/sessions/{id}/turns", s.authUser(s.handleSessionTurns))
+
+	// Durable turns: replay, attach and cancel (design §7.1.4, §7.1.5).
+	mux.Handle("GET /api/v1/turns/{id}", s.authUser(s.handleGetTurn))
+	mux.Handle("GET /api/v1/turns/{id}/events", s.authUser(s.handleTurnEvents))
+	mux.Handle("POST /api/v1/turns/{id}/cancel", s.authUser(s.handleCancelTurn))
 
 	// API keys (self-service).
 	mux.Handle("POST /api/v1/api-keys", s.authUser(s.handleCreateKey))

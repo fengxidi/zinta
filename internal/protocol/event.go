@@ -13,11 +13,17 @@ const (
 
 // Event is one streaming item of a chat turn, shared by adapters, the WS
 // frames and the NDJSON endpoint.
+//
+// Seq and TurnID are assigned by the hub when an event is persisted, so a
+// client that reconnects can resume from the last seq it saw and always know
+// which turn an event belongs to.
 type Event struct {
 	Type      EventKind `json:"type"`
 	Text      string    `json:"text"`
 	ToolName  string    `json:"toolName,omitempty"`  // tool_call
 	SessionID string    `json:"sessionId,omitempty"` // result: native session id for backfill
+	Seq       int       `json:"seq,omitempty"`       // 1-based position inside the turn
+	TurnID    string    `json:"turnId,omitempty"`
 }
 
 // EndFrame terminates every NDJSON message stream; exactly one per response

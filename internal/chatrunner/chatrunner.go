@@ -2,6 +2,11 @@
 // concurrency control, timeouts, native session id backfill and audit
 // (design §7.1, §10). Execution is delegated to a runner over hubws for
 // ws-connector agents, or to the http driver in-process for http-direct ones.
+//
+// Turns are durable: every event is persisted before it is mirrored to the
+// caller, and a turn keeps running when the HTTP client disconnects. Callers
+// can therefore replay a finished turn or re-attach to a running one from any
+// seq (design §7.1.4).
 package chatrunner
 
 import (
@@ -24,6 +29,10 @@ const DefaultTimeout = 10 * time.Minute
 // digestLimit bounds the stored prompt excerpt (design §3.4).
 const digestLimit = 512
 
+// writeTimeout bounds one bookkeeping write so a stuck database cannot stall a
+// turn forever.
+const writeTimeout = 5 * time.Second
+
 // Service coordinates turns between the API layer and runners.
 type Service struct {
 	st        store.Store
@@ -31,8 +40,9 @@ type Service struct {
 	log       *slog.Logger
 	startedAt time.Time
 
-	mu   sync.Mutex
-	busy map[string]bool // sessionID -> turn in flight
+	mu      sync.Mutex
+	busy    map[string]bool    // sessionID -> turn in flight
+	running map[string]*Stream // turnID -> live turn
 }
 
 // New builds the service.
@@ -46,6 +56,7 @@ func New(st store.Store, hub *hubws.Hub, log *slog.Logger) *Service {
 		log:       log,
 		startedAt: protocol.Now(),
 		busy:      map[string]bool{},
+		running:   map[string]*Stream{},
 	}
 }
 
@@ -58,16 +69,20 @@ type Request struct {
 	IP        string // for audit
 }
 
-// Stream is the API-layer view of a running turn.
+// Stream is the API-layer view of a running turn. It keeps the full event log
+// of the turn in memory (events are also persisted), so the original caller,
+// a reconnecting client and a replay request can all read it from any seq.
 type Stream struct {
-	Events    <-chan protocol.Event
 	TurnID    string
 	SessionID string
 
-	done  chan struct{}
-	state EndState
-
-	svc *Service
+	mu      sync.Mutex
+	log     []protocol.Event
+	state   EndState
+	done    bool
+	changed chan struct{} // closed and replaced on every append/finish (broadcast)
+	doneCh  chan struct{}
+	cancel  context.CancelFunc
 }
 
 // EndState is the final outcome of a turn.
@@ -79,13 +94,72 @@ type EndState struct {
 
 // Wait blocks until the turn finished and returns its final state.
 func (s *Stream) Wait() EndState {
-	<-s.done
+	<-s.doneCh
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	return s.state
 }
 
+// Recv returns the next event after the caller has consumed `after` events
+// (i.e. the event with Seq == after+1). It blocks until an event is available,
+// the turn finishes or ctx is done. ok is false when no event remains and the
+// turn already finished; err is non-nil when ctx ended first.
+func (s *Stream) Recv(ctx context.Context, after int) (protocol.Event, bool, error) {
+	for {
+		s.mu.Lock()
+		if after >= 0 && after < len(s.log) {
+			ev := s.log[after]
+			s.mu.Unlock()
+			return ev, true, nil
+		}
+		if s.done {
+			s.mu.Unlock()
+			return protocol.Event{}, false, nil
+		}
+		changed := s.changed
+		s.mu.Unlock()
+		select {
+		case <-changed:
+		case <-ctx.Done():
+			return protocol.Event{}, false, ctx.Err()
+		}
+	}
+}
+
+// Cancel asks the running turn to stop; the turn settles as canceled.
+func (s *Stream) Cancel() {
+	if s.cancel != nil {
+		s.cancel()
+	}
+}
+
+// publish appends one event to the in-memory log and wakes every reader.
+func (s *Stream) publish(ev protocol.Event) {
+	s.mu.Lock()
+	s.log = append(s.log, ev)
+	close(s.changed)
+	s.changed = make(chan struct{})
+	s.mu.Unlock()
+}
+
+// finish records the terminal state exactly once and wakes readers.
+func (s *Stream) finish(state EndState) {
+	s.mu.Lock()
+	if s.done {
+		s.mu.Unlock()
+		return
+	}
+	s.state = state
+	s.done = true
+	close(s.changed)
+	s.changed = make(chan struct{})
+	s.mu.Unlock()
+	close(s.doneCh)
+}
+
 // Start validates the request, creates bookkeeping records and launches the
-// turn. The returned Stream must be drained (or its context cancelled) by the
-// caller; Wait() releases the session lock.
+// turn. The returned Stream must be drained or left behind; the turn keeps
+// running in the background either way. Wait() releases the session lock.
 func (s *Service) Start(ctx context.Context, req Request) (*Stream, error) {
 	session, err := s.resolveSession(ctx, req)
 	if err != nil {
@@ -126,29 +200,68 @@ func (s *Service) Start(ctx context.Context, req Request) (*Stream, error) {
 	}); err != nil {
 		s.log.Warn("chatrunner: audit write failed", "turn", turn.ID, "err", err)
 	}
+
+	// Detach the turn from the HTTP request: a client disconnect stops the
+	// mirror, never the execution (design §7.1.4).
 	timeout := agentTimeout(req.Agent)
-	tctx, cancel := context.WithTimeout(ctx, timeout)
+	tctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
 
 	src, err := s.dispatch(tctx, req, session, turn)
 	if err != nil {
 		cancel()
 		now := protocol.Now()
-		_ = s.st.FinishTurn(ctx, turn.ID, protocol.TurnError, err.Error(), 0, 0, now)
+		if ferr := s.st.FinishTurnAndSession(context.WithoutCancel(ctx), turn.ID, session.ID,
+			protocol.TurnError, err.Error(), 0, 0, now, ""); ferr != nil {
+			s.log.Warn("chatrunner: finish failed turn", "turn", turn.ID, "err", ferr)
+		}
 		s.unlockSession(session.ID)
 		return nil, err
 	}
 
-	events := make(chan protocol.Event, 64)
 	st := &Stream{
-		Events:    events,
 		TurnID:    turn.ID,
 		SessionID: session.ID,
-		done:      make(chan struct{}),
-		svc:       s,
+		changed:   make(chan struct{}),
+		doneCh:    make(chan struct{}),
+		cancel:    cancel,
 	}
+	s.mu.Lock()
+	s.running[turn.ID] = st
+	s.mu.Unlock()
 
-	go s.consume(tctx, cancel, req, session, turn, src, events, st)
+	go s.consume(tctx, cancel, req, session, turn, src, st)
 	return st, nil
+}
+
+// Attach returns the live stream of a running turn.
+func (s *Service) Attach(turnID string) (*Stream, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	st, ok := s.running[turnID]
+	return st, ok
+}
+
+// Cancel stops a running turn owned by userID (design §7.1.5).
+func (s *Service) Cancel(ctx context.Context, userID, turnID string) error {
+	turn, err := s.st.TurnByID(ctx, turnID)
+	if err != nil {
+		return err
+	}
+	session, err := s.st.SessionByID(ctx, turn.SessionID)
+	if err != nil {
+		return err
+	}
+	if session.UserID != userID {
+		return fmt.Errorf("%w: turn %q", protocol.ErrNotFound, turnID)
+	}
+	s.mu.Lock()
+	st := s.running[turnID]
+	s.mu.Unlock()
+	if st == nil {
+		return fmt.Errorf("%w: turn %q is not running", protocol.ErrConflict, turnID)
+	}
+	st.Cancel()
+	return nil
 }
 
 // dispatch picks the execution path for the agent type.
@@ -191,19 +304,20 @@ func (s *Service) dispatchHTTP(ctx context.Context, req Request, session protoco
 	return out, nil
 }
 
-// consume drains upstream events, mirrors them to the API layer, and settles
-// the turn bookkeeping exactly once.
+// consume drains upstream events, persists and mirrors them, and settles the
+// turn bookkeeping exactly once.
 func (s *Service) consume(ctx context.Context, cancel context.CancelFunc, req Request,
-	session protocol.Session, turn protocol.Turn, src <-chan protocol.Event,
-	events chan<- protocol.Event, st *Stream) {
+	session protocol.Session, turn protocol.Turn, src <-chan protocol.Event, st *Stream) {
 
 	defer cancel()
-	defer close(st.done)
-	defer close(events)
 	defer s.unlockSession(session.ID)
+	defer func() {
+		s.mu.Lock()
+		delete(s.running, turn.ID)
+		s.mu.Unlock()
+	}()
 
-	started := protocol.Now()
-	if err := s.st.MarkTurnStarted(context.Background(), turn.ID, started); err != nil {
+	if err := s.st.MarkTurnStarted(context.WithoutCancel(ctx), turn.ID, protocol.Now()); err != nil {
 		s.log.Warn("chatrunner: mark started", "turn", turn.ID, "err", err)
 	}
 
@@ -215,6 +329,9 @@ func (s *Service) consume(ctx context.Context, cancel context.CancelFunc, req Re
 	)
 
 	for ev := range src {
+		count++
+		ev.Seq = count
+		ev.TurnID = turn.ID
 		switch ev.Type {
 		case protocol.EventResult:
 			if ev.SessionID != "" {
@@ -226,43 +343,35 @@ func (s *Service) consume(ctx context.Context, cancel context.CancelFunc, req Re
 		case protocol.EventText:
 			textLen += len(ev.Text)
 		}
-		count++
-		select {
-		case events <- ev:
-		case <-ctx.Done():
-			// Downstream (client) went away: keep draining upstream so the
-			// runner finishes cleanly, but stop mirroring.
-		}
+		s.persistEvent(ctx, turn.ID, ev)
+		st.publish(ev)
 	}
 
-	status := protocol.TurnDone
-	end := protocol.EndDone
+	status, end := protocol.TurnDone, protocol.EndDone
 	switch {
 	case errors.Is(ctx.Err(), context.Canceled):
 		status, end = protocol.TurnCanceled, protocol.EndCanceled
-		if errMsg == "" {
-			errMsg = "canceled"
-		}
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
-		status, end = protocol.TurnError, protocol.EndTimeout
-		if errMsg == "" {
-			errMsg = "turn timed out"
-		}
+		status, end = protocol.TurnTimeout, protocol.EndTimeout
 	case errMsg != "":
 		status, end = protocol.TurnError, protocol.EndError
 	}
+	if errMsg == "" {
+		switch end {
+		case protocol.EndCanceled:
+			errMsg = "canceled"
+		case protocol.EndTimeout:
+			errMsg = "turn timed out"
+		}
+	}
 
 	now := protocol.Now()
-	bg, cancelBg := context.WithTimeout(context.Background(), 5*time.Second)
+	bg, cancelBg := context.WithTimeout(context.WithoutCancel(ctx), writeTimeout)
 	defer cancelBg()
-	if err := s.st.FinishTurn(bg, turn.ID, status, errMsg, count, textLen, now); err != nil {
+	if err := s.st.FinishTurnAndSession(bg, turn.ID, session.ID, status, errMsg, count, textLen, now, nativeID); err != nil {
 		s.log.Warn("chatrunner: finish turn", "turn", turn.ID, "err", err)
 	}
-	if status == protocol.TurnDone {
-		if err := s.st.RecordTurnDone(bg, session.ID, nativeID, now); err != nil {
-			s.log.Warn("chatrunner: record session", "session", session.ID, "err", err)
-		}
-	} else {
+	if status != protocol.TurnDone {
 		s.st.AppendAudit(bg, protocol.AuditEntry{
 			At: now, UserID: req.User.ID, Action: protocol.AuditTurnError,
 			Target: req.Agent.ID,
@@ -270,7 +379,17 @@ func (s *Service) consume(ctx context.Context, cancel context.CancelFunc, req Re
 		})
 	}
 
-	st.state = EndState{Status: end, Error: errMsg, NativeSessionID: nativeID}
+	st.finish(EndState{Status: end, Error: errMsg, NativeSessionID: nativeID})
+}
+
+// persistEvent writes one event durably before it is mirrored to callers. A
+// failed write is logged, never fatal: the turn must keep running.
+func (s *Service) persistEvent(ctx context.Context, turnID string, ev protocol.Event) {
+	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), writeTimeout)
+	defer cancel()
+	if err := s.st.AppendTurnEvent(wctx, protocol.NewTurnEvent(turnID, ev, protocol.Now())); err != nil {
+		s.log.Warn("chatrunner: persist event", "turn", turnID, "seq", ev.Seq, "err", err)
+	}
 }
 
 // resolveSession finds or creates the session this turn belongs to.

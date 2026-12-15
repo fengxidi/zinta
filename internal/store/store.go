@@ -86,9 +86,21 @@ type Store interface {
 
 	// Turns
 	CreateTurn(ctx context.Context, t protocol.Turn) error
+	TurnByID(ctx context.Context, id string) (protocol.Turn, error)
+	// ListTurns returns a session's turns newest-first. Cursor pagination uses
+	// the same opaque (created_at, id) scheme as ListSessions.
+	ListTurns(ctx context.Context, sessionID string, limit int, cursor string) (protocol.Page[protocol.Turn], error)
 	MaxTurnSeq(ctx context.Context, sessionID string) (int, error)
 	MarkTurnStarted(ctx context.Context, id string, at time.Time) error
 	FinishTurn(ctx context.Context, id, status, errMsg string, events, textLen int, at time.Time) error
+	// FinishTurnAndSession settles a turn and, on success, its session rollup
+	// in one transaction so a crash can never leave a done turn without the
+	// matching session counters / native session id.
+	FinishTurnAndSession(ctx context.Context, turnID, sessionID, status, errMsg string, events, textLen int, at time.Time, nativeSessionID string) error
+
+	// Turn events (durable replay, design §7.1.4)
+	AppendTurnEvent(ctx context.Context, ev protocol.TurnEvent) error
+	ListTurnEvents(ctx context.Context, turnID string, afterSeq, limit int) ([]protocol.TurnEvent, error)
 
 	// Audit
 	AppendAudit(ctx context.Context, e protocol.AuditEntry) error

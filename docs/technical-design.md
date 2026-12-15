@@ -135,12 +135,13 @@ Token 形态 `agt_<32B base62>`,只存哈希;创建时明文**仅展示一次**�
 ### 3.4 Turn + Audit
 
 ```
-turns: id, sessionId, seq, userPrompt(截断 512B 存摘要), status(queued|streaming|done|error|canceled),
+turns: id, sessionId, seq, promptDigest(截断 512B 摘要), status(queued|streaming|done|error|canceled|timeout),
        error, eventsCount, textLen, createdAt, startedAt, finishedAt
+turn_events: turnId, seq, type(text|tool_call|result|error|status), text, toolName, sessionId, createdAt
 audit_log: id, at, userId, action(register|unregister|chat|turn_error|mcp_tool_call|...), target, ip, meta
 ```
 
-对话全文 v1 **不落盘**(无界膨胀 + 敏感内容驻留中心),`turns.userPrompt` 摘要 + 计数足够排障;全文持久化列 v2 待决(§12)。
+每个 `Event` 在镜像给调用方之前先写入 `turn_events`(以 `(turn_id, seq)` 为主键,同 seq 幂等覆盖),因此 turn 与 HTTP 连接解耦:客户端断线后 turn 继续执行,事件可回放,运行中的 turn 也能从任意 `seq` 重新挂接(§7.1.5)。turn 收尾时状态、`eventsCount`/`textLen`、session 的 `turns` 计数与 `nativeSessionId` 在同一事务内完成。
 
 ### 3.5 Hub 持久化布局
 
@@ -225,7 +226,7 @@ CREATE TABLE turns (
   session_id    VARCHAR(32)  NOT NULL,
   seq           INT          NOT NULL,        -- session 内自增
   prompt_digest VARCHAR(512) NOT NULL,        -- 前 512B 截断摘要
-  status        ENUM('queued','streaming','done','error','canceled') NOT NULL,
+  status        ENUM('queued','streaming','done','error','canceled','timeout') NOT NULL,
   error         VARCHAR(1024) NULL,
   events_count  INT          NOT NULL DEFAULT 0,
   text_len      INT          NOT NULL DEFAULT 0,
@@ -235,6 +236,18 @@ CREATE TABLE turns (
   PRIMARY KEY (id),
   UNIQUE KEY uk_turns_session_seq (session_id, seq),
   CONSTRAINT fk_turns_session FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE turn_events (
+  turn_id    VARCHAR(32)  NOT NULL,           -- tn-<base62>
+  seq        INT          NOT NULL,           -- turn 内自增,从 1 开始
+  type       VARCHAR(16)  NOT NULL,           -- text|tool_call|result|error|status
+  text       MEDIUMTEXT   NULL,
+  tool_name  VARCHAR(128) NULL,
+  session_id VARCHAR(191) NULL,               -- result 事件携带的 native session id
+  created_at DATETIME(3)  NOT NULL,
+  PRIMARY KEY (turn_id, seq),
+  CONSTRAINT fk_turn_events_turn FOREIGN KEY (turn_id) REFERENCES turns(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 CREATE TABLE audit_log (
@@ -257,6 +270,8 @@ CREATE TABLE schema_migrations (
 ```
 
 - **级联语义**:删 user → 其 keys/agents/sessions 级联删除(InnoDB 外键);`DELETE /agents/{id}?force` 同理级联 sessions/turns(§7.1)。
+- **外键例外**:`turn_events → turns` 用 `ON DELETE CASCADE`(本表不参与分库分表)。注意 `AutoMigrate` 不创建任何外键:纯 AutoMigrate 引导的库没有级联,业务路径必须自己清理——`DeleteAgent` 已在事务内显式删除该 agent 的 `turn_events`/`turns`/`sessions`。
+- **显式列名**:带缩写前缀的字段(`github_id`、`oidc_issuer` 等)必须写 `gorm:"column:..."`,否则 GORM 默认命名会拆成 `git_hub_id`/`o_id_c_issuer`,与本节 DDL 和生成查询不一致(历史库里若残留这类列可手工 `DROP`)。
 - **并发与一致性**:InnoDB 行级锁 + 事务;turn 状态机流转用条件更新(如 `UPDATE turns SET status='streaming' WHERE id=? AND status='queued'`)做乐观并发;审计追加高频写入与主流程解耦(独立连接或批量提交);`memstore` 仅测试用(§10)。
 
 ## 4. Runner 生命周期
@@ -461,6 +476,10 @@ import (
 | POST             | `/agents/{id}/messages`                                                        | 一次性提问 → **200 NDJSON**(`Event` 逐行 + 结束帧)             |
 | POST             | `/sessions` / GET `/sessions` / GET `/sessions/{id}` / DELETE `/sessions/{id}` | 会话管理                                                       |
 | POST             | `/sessions/{id}/messages`                                                      | 续轮 → NDJSON;同 session 并发 turn → 409 busy                  |
+| GET              | `/sessions/{id}/turns`                                                         | 会话内 turn 列表(新→旧,分页,§7.1.1)                          |
+| GET              | `/turns/{id}`                                                                  | 单条 turn 记录(owner)                                          |
+| GET              | `/turns/{id}/events?after=&limit=`                                             | 事件回放/实时续传 → NDJSON + end 帧(§7.1.5)                    |
+| POST             | `/turns/{id}/cancel`                                                           | 取消运行中的 turn → 202(§7.1.5)                                |
 | POST             | `/api-keys` / DELETE `/api-keys/{id}`                                          | 用户自助管理凭证                                               |
 
 **admin 端点(admin-token Bearer,不经用户 key)**:`POST /admin/users`(建用户,响应含一次性 key,§9)、`POST /admin/runner-keys`(签发 runner key,§4)、`GET /admin/runners`(runner 连接与运行时指标,§7.2.4)、`GET /admin/metrics`(hub 级指标,§15.2)、`GET /admin/audit`(审计查询,§15.3)。
@@ -500,9 +519,18 @@ POST /api/v1/agents/ag-k3f9d2/messages
 #### 7.1.3 传输帧与 end 帧(NDJSON 协议)
 
 - 流内每行是 `Event`(§6.1)或 **end 帧**;end 帧是传输层帧,不进 `EventKind`。
+- 事件帧由 hub 统一赋值 `turnId` 与 `seq`(turn 内自增),调用方可据此判断断点位置。
 - `{"type":"end","turnId","sessionId","status","error"?}`,`status ∈ done|error|canceled|timeout`;每个消息端点响应**恰好一条** end 帧收尾。
 - HTTP 状态在流开始前确定:参数/鉴权错误在流前以普通 JSON 错误返回(4xx);turn 中途失败无法改状态码,以 `status=error` 的 end 帧表达。
 - 续话:凭 `sessionId` 调 `POST /sessions/{id}/messages`;首次调用 `POST /agents/{id}/messages` 省略会话时由服务端建会话,`sessionId` 随 end 帧返回。
+- 断开不终止执行:客户端断线只停止镜像,turn 继续跑到终点并可回放(§7.1.5)。消息端点的响应头带 `X-Turn-Id`/`X-Session-Id`。
+
+#### 7.1.5 断线、重放与取消(durable turn)
+
+- **turn 与 HTTP 请求解耦**:hub 以独立超时上下文执行 turn(agent `timeout` 优先,默认 10m),调用方断开不影响执行。
+- `GET /turns/{id}/events?after=&limit=`:owner 可回放已结束的 turn,也可在 turn 运行中从任意 `seq` 续传——运行中的 turn 从内存事件日志实时推送,结束后的从 `turn_events` 读取;响应仍是 NDJSON,末尾跟一条 end 帧。`len(events)==limit` 表示可能还有下一页,用最后一条 `seq` 作为 `after` 继续。
+- `POST /turns/{id}/cancel`:owner 取消运行中的 turn,返回 202,turn 以 `canceled` 收尾并回写(事件日志保留);对已结束的 turn 返回 409 `conflict`。CLI 交互模式的 Ctrl-C 走此接口,而不是静默断流。
+- 保留策略:`turn_events` 随 turn/session/agent 级联删除;按保留期清理见 §12.3。
 
 #### 7.1.4 错误响应与状态映射
 
@@ -850,7 +878,7 @@ agent-registry/
 | 项                      | 影响                                  | 缓解                                   | 计划                      |
 | ----------------------- | ------------------------------------- | -------------------------------------- | ------------------------- |
 | opencode adapter 已适配 | 事件格式已验证(step_finish/tool_use/text/error);parseLine + Validate 测试覆盖 | 已去除 experimental 标注;文档已更新 | — |
-| 对话全文不持久化        | 无法回溯历史对话;排障依赖日志         | turn 摘要 + audit log 足够短期排障     | v2 引入全文存储 + TTL     |
+| 事件全文已持久化(交付)  | `turn_events` 随 turn 增长,无保留期   | 回放/续传/断线恢复已可用;级联删除     | v2 增加保留期/TTL 与按 agent 开关 |
 | 单点 Hub                | 无高可用;宕机即全停                   | 单机足够小规模(50 runner);DB 用 mysqldump/主从备份 | v3 引入集群               |
 | Web UI(已交付)         | v0.1 起内置 /ui 管理面板(Vue3 嵌入二进制,见 [frontend-design.md](frontend-design.md)) | 覆盖 agents/runners/审计/用户/凭证管理 | 已交付                    |
 | 无指标聚合              | 仅运行时内存指标;无历史趋势           | `/healthz?verbose` 足够调试            | v2 引入 Prometheus export |

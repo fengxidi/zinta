@@ -28,6 +28,8 @@ type MemStore struct {
 
 	sessions map[string]protocol.Session
 	turns    map[string]protocol.Turn
+	// turnEvents keeps persisted streaming events per turn in seq order.
+	turnEvents map[string][]protocol.TurnEvent
 
 	audit    []protocol.AuditEntry
 	auditSeq int64
@@ -36,15 +38,16 @@ type MemStore struct {
 // NewMem returns an empty in-memory store.
 func NewMem() *MemStore {
 	return &MemStore{
-		users:     map[string]protocol.User{},
-		userName:  map[string]string{},
-		keys:      map[string]protocol.APIKey{},
-		keyHash:   map[string]string{},
-		agents:    map[string]protocol.Agent{},
-		agentName: map[string]string{},
-		shares:    map[string]map[string]protocol.AgentShare{},
-		sessions:  map[string]protocol.Session{},
-		turns:     map[string]protocol.Turn{},
+		users:      map[string]protocol.User{},
+		userName:   map[string]string{},
+		keys:       map[string]protocol.APIKey{},
+		keyHash:    map[string]string{},
+		agents:     map[string]protocol.Agent{},
+		agentName:  map[string]string{},
+		shares:     map[string]map[string]protocol.AgentShare{},
+		sessions:   map[string]protocol.Session{},
+		turns:      map[string]protocol.Turn{},
+		turnEvents: map[string][]protocol.TurnEvent{},
 	}
 }
 
@@ -210,6 +213,7 @@ func (m *MemStore) DeleteUser(_ context.Context, id string) error {
 	for tid, t := range m.turns {
 		if _, ok := m.sessions[t.SessionID]; !ok {
 			delete(m.turns, tid)
+			delete(m.turnEvents, tid)
 		}
 	}
 	return nil
@@ -571,6 +575,7 @@ func (m *MemStore) DeleteAgent(_ context.Context, id string) error {
 	for tid, t := range m.turns {
 		if _, ok := m.sessions[t.SessionID]; !ok {
 			delete(m.turns, tid)
+			delete(m.turnEvents, tid)
 		}
 	}
 	return nil
@@ -765,6 +770,54 @@ func (m *MemStore) CreateTurn(_ context.Context, t protocol.Turn) error {
 	return nil
 }
 
+func (m *MemStore) TurnByID(_ context.Context, id string) (protocol.Turn, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	t, ok := m.turns[id]
+	if !ok {
+		return protocol.Turn{}, fmt.Errorf("%w: turn %q", protocol.ErrNotFound, id)
+	}
+	return t, nil
+}
+
+func (m *MemStore) ListTurns(_ context.Context, sessionID string, limit int, cursor string) (protocol.Page[protocol.Turn], error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	var cur cursorKey
+	if cursor != "" {
+		k, err := decodeCursor(cursor)
+		if err != nil {
+			return protocol.Page[protocol.Turn]{}, fmt.Errorf("%w: %v", protocol.ErrBadRequest, err)
+		}
+		cur = k
+	}
+	var all []protocol.Turn
+	for _, t := range m.turns {
+		if t.SessionID != sessionID {
+			continue
+		}
+		if cursor != "" && !after(t.CreatedAt, t.ID, cur) {
+			continue
+		}
+		all = append(all, t)
+	}
+	sort.Slice(all, func(i, j int) bool {
+		if !all[i].CreatedAt.Equal(all[j].CreatedAt) {
+			return all[i].CreatedAt.After(all[j].CreatedAt)
+		}
+		return all[i].ID > all[j].ID
+	})
+	limit = ClampLimit(limit)
+	page := protocol.Page[protocol.Turn]{}
+	if len(all) > limit {
+		last := all[limit-1]
+		page.NextCursor = encodeCursor(cursorKey{At: last.CreatedAt, ID: last.ID})
+		all = all[:limit]
+	}
+	page.Items = all
+	return page, nil
+}
+
 func (m *MemStore) MaxTurnSeq(_ context.Context, sessionID string) (int, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -804,6 +857,69 @@ func (m *MemStore) FinishTurn(_ context.Context, id, status, errMsg string, even
 	t.FinishedAt = &at
 	m.turns[id] = t
 	return nil
+}
+
+func (m *MemStore) FinishTurnAndSession(_ context.Context, turnID, sessionID, status, errMsg string, events, textLen int, at time.Time, nativeSessionID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	t, ok := m.turns[turnID]
+	if !ok {
+		return fmt.Errorf("%w: turn %q", protocol.ErrNotFound, turnID)
+	}
+	t.Status = status
+	t.Error = errMsg
+	t.EventsCount = events
+	t.TextLen = textLen
+	t.FinishedAt = &at
+	m.turns[turnID] = t
+	if status != protocol.TurnDone {
+		return nil
+	}
+	s, ok := m.sessions[sessionID]
+	if !ok {
+		return fmt.Errorf("%w: session %q", protocol.ErrNotFound, sessionID)
+	}
+	s.Turns++
+	s.UpdatedAt = at
+	if nativeSessionID != "" {
+		s.NativeSessionID = nativeSessionID
+	}
+	m.sessions[sessionID] = s
+	return nil
+}
+
+func (m *MemStore) AppendTurnEvent(_ context.Context, ev protocol.TurnEvent) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	list := m.turnEvents[ev.TurnID]
+	for i := range list {
+		if list[i].Seq == ev.Seq { // idempotent on retry
+			list[i] = ev
+			m.turnEvents[ev.TurnID] = list
+			return nil
+		}
+	}
+	m.turnEvents[ev.TurnID] = append(list, ev)
+	return nil
+}
+
+func (m *MemStore) ListTurnEvents(_ context.Context, turnID string, afterSeq, limit int) ([]protocol.TurnEvent, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if limit <= 0 || limit > MaxLimit {
+		limit = MaxLimit
+	}
+	var out []protocol.TurnEvent
+	for _, ev := range m.turnEvents[turnID] {
+		if ev.Seq <= afterSeq {
+			continue
+		}
+		out = append(out, ev)
+		if len(out) == limit {
+			break
+		}
+	}
+	return out, nil
 }
 
 // ---- Audit ----
