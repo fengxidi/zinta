@@ -330,3 +330,37 @@ func TestMySQLIdempotencyAndInterruptedTurns(t *testing.T) {
 		t.Fatalf("settled turn = %+v", settled)
 	}
 }
+
+// TestMySQLAgentsWithoutShareLinks: share_token is nullable and agents
+// without a link must insert NULL, otherwise the unique index turns one
+// legacy "" row into a global conflict for every later agent.
+func TestMySQLAgentsWithoutShareLinks(t *testing.T) {
+	st, raw, ctx := newTestMySQL(t)
+	owner := mkUser(t, st, ctx, "owner", protocol.Now())
+	// A legacy row holding the empty string (the exact production shape).
+	if _, err := raw.ExecContext(ctx,
+		`INSERT INTO agents (id, name, owner_id, type, visibility, conn, share_token, status, created_at, updated_at)
+		 VALUES (?, ?, ?, 'mock', 'private', '{"mode":"ws-connector"}', '', 'offline', NOW(3), NOW(3))`,
+		protocol.NewID("ag"), "legacy-empty", owner); err != nil {
+		t.Fatalf("seed legacy row: %v", err)
+	}
+	for i, name := range []string{"no-link-a", "no-link-b", "no-link-c"} {
+		ag := protocol.Agent{
+			ID: protocol.NewID("ag"), Name: name, OwnerID: owner, OwnerName: "owner",
+			Type: "mock", Visibility: protocol.VisibilityPrivate,
+			Conn:   protocol.Conn{Mode: protocol.ConnModeWS, Native: map[string]any{}},
+			Status: protocol.StatusOffline, CreatedAt: protocol.Now(), UpdatedAt: protocol.Now(),
+		}
+		if err := st.CreateAgent(ctx, ag); err != nil {
+			t.Fatalf("create agent %d (%s): %v", i, name, err)
+		}
+	}
+	var nulls int
+	if err := raw.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM agents WHERE share_token IS NULL`).Scan(&nulls); err != nil {
+		t.Fatalf("count null share tokens: %v", err)
+	}
+	if nulls != 3 {
+		t.Fatalf("agents without links with NULL share_token = %d, want 3", nulls)
+	}
+}

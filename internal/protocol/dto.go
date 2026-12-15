@@ -71,20 +71,23 @@ type LastCheck struct {
 
 // Agent is a registration record.
 type Agent struct {
-	ID          string     `gorm:"primaryKey;size:32" json:"id"`
-	Name        string     `gorm:"size:64;not null;uniqueIndex:uk_agents_owner_name" json:"name"`
-	OwnerID     string     `gorm:"size:32;not null;uniqueIndex:uk_agents_owner_name" json:"ownerId"`
-	OwnerName   string     `gorm:"-" json:"owner,omitempty"` // display helper, filled by the hub
-	Type        string     `gorm:"size:32;not null" json:"type"`
-	Description string     `gorm:"size:512;not null;default:''" json:"description"`
-	Visibility  string     `gorm:"size:16;not null;default:'private';index:idx_agents_list" json:"visibility"`
-	Conn        Conn       `gorm:"serializer:json" json:"conn"`
-	ShareToken  string     `gorm:"uniqueIndex:idx_agents_share_token;size:48" json:"shareToken,omitempty"`
-	Status      string     `gorm:"size:16;not null;default:'offline';index:idx_agents_list" json:"status"`
-	RunnerID    string     `gorm:"size:32" json:"runnerId,omitempty"`
-	LastCheck   *LastCheck `gorm:"serializer:json" json:"lastCheck,omitempty"`
-	CreatedAt   time.Time  `gorm:"not null" json:"createdAt"`
-	UpdatedAt   time.Time  `gorm:"not null" json:"updatedAt"`
+	ID          string `gorm:"primaryKey;size:32" json:"id"`
+	Name        string `gorm:"size:64;not null;uniqueIndex:uk_agents_owner_name" json:"name"`
+	OwnerID     string `gorm:"size:32;not null;uniqueIndex:uk_agents_owner_name" json:"ownerId"`
+	OwnerName   string `gorm:"-" json:"owner,omitempty"` // display helper, filled by the hub
+	Type        string `gorm:"size:32;not null" json:"type"`
+	Description string `gorm:"size:512;not null;default:''" json:"description"`
+	Visibility  string `gorm:"size:16;not null;default:'private';index:idx_agents_list" json:"visibility"`
+	Conn        Conn   `gorm:"serializer:json" json:"conn"`
+	// share_token is nullable on purpose: empty must be NULL, because a
+	// unique index allows only one "" (legacy rows already hold one) and the
+	// column would otherwise conflict on every agent created without a link.
+	ShareToken string     `gorm:"uniqueIndex:idx_agents_share_token;size:48;default:null" json:"shareToken,omitempty"`
+	Status     string     `gorm:"size:16;not null;default:'offline';index:idx_agents_list" json:"status"`
+	RunnerID   string     `gorm:"size:32" json:"runnerId,omitempty"`
+	LastCheck  *LastCheck `gorm:"serializer:json" json:"lastCheck,omitempty"`
+	CreatedAt  time.Time  `gorm:"not null" json:"createdAt"`
+	UpdatedAt  time.Time  `gorm:"not null" json:"updatedAt"`
 }
 
 func (Agent) TableName() string { return "agents" }
