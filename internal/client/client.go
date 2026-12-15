@@ -393,6 +393,30 @@ func (c *Client) CloseSession(ctx context.Context, id string) error {
 	return c.do(ctx, http.MethodDelete, "/api/v1/sessions/"+url.PathEscape(id), nil, nil)
 }
 
+// SessionShare is the result of creating a read-only transcript link.
+type SessionShare struct {
+	Token     string     `json:"token"`
+	ExpiresAt *time.Time `json:"expiresAt,omitempty"`
+	Path      string     `json:"path"`
+}
+
+// ShareSession creates (or replaces) an expiring read-only transcript link
+// for a session. ttl <= 0 lets the server pick its default.
+func (c *Client) ShareSession(ctx context.Context, sessionID string, ttl time.Duration) (SessionShare, error) {
+	body := map[string]any{}
+	if ttl > 0 {
+		body["ttlSeconds"] = int(ttl.Seconds())
+	}
+	var out SessionShare
+	err := c.do(ctx, http.MethodPut, "/api/v1/sessions/"+url.PathEscape(sessionID)+"/share", body, &out)
+	return out, err
+}
+
+// UnshareSession revokes a session's transcript link.
+func (c *Client) UnshareSession(ctx context.Context, sessionID string) error {
+	return c.do(ctx, http.MethodDelete, "/api/v1/sessions/"+url.PathEscape(sessionID)+"/share", nil, nil)
+}
+
 // ---- turns (design §7.1.4) ----
 
 // GetTurn returns one turn record.

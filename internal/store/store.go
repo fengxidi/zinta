@@ -80,6 +80,12 @@ type Store interface {
 	ListSessions(ctx context.Context, userID, agentID string, limit int, cursor string) (protocol.Page[protocol.Session], error)
 	CountActiveSessionsByAgent(ctx context.Context, agentID string) (int, error)
 	CloseSession(ctx context.Context, id string) error
+	// SetSessionShare sets (or clears, with an empty token) the expiring
+	// read-only transcript link of a session (design §7.1.7).
+	SetSessionShare(ctx context.Context, sessionID, token string, expires *time.Time) error
+	// SessionByShareToken resolves a share link; an expired link yields
+	// protocol.ErrGone so callers cannot distinguish it from a valid one.
+	SessionByShareToken(ctx context.Context, token string) (protocol.Session, error)
 	// RecordTurnDone bumps turns, stores the adapter-reported native session
 	// id (when non-empty) and refreshes updated_at after a finished turn.
 	RecordTurnDone(ctx context.Context, sessionID, nativeSessionID string, at time.Time) error

@@ -778,6 +778,41 @@ func (m *MySQL) CloseSession(ctx context.Context, id string) error {
 	return nil
 }
 
+func (m *MySQL) SetSessionShare(ctx context.Context, sessionID, token string, expires *time.Time) error {
+	var tokenVal any
+	if token != "" {
+		tokenVal = token
+	}
+	res := m.db.WithContext(ctx).Model(&protocol.Session{}).Where("id = ?", sessionID).
+		Updates(map[string]any{"share_token": tokenVal, "share_expires_at": expires})
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected == 0 {
+		if _, err := m.SessionByID(ctx, sessionID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (m *MySQL) SessionByShareToken(ctx context.Context, token string) (protocol.Session, error) {
+	if token == "" {
+		return protocol.Session{}, wrapNotFound("session")
+	}
+	s, err := m.q().WithContext(ctx).Session.Where(query.Session.ShareToken.Eq(token)).First()
+	if err != nil {
+		if isNotFound(err) {
+			return protocol.Session{}, wrapNotFound("session")
+		}
+		return protocol.Session{}, err
+	}
+	if s.ShareExpiresAt != nil && protocol.Now().After(*s.ShareExpiresAt) {
+		return protocol.Session{}, fmt.Errorf("%w: share link expired", protocol.ErrGone)
+	}
+	return *s, nil
+}
+
 func (m *MySQL) RecordTurnDone(ctx context.Context, sessionID, nativeSessionID string, at time.Time) error {
 	updates := map[string]any{
 		"turns":      gorm.Expr("turns + 1"),

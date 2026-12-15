@@ -398,6 +398,47 @@ func (a *app) sessionsCmd() *cobra.Command {
 		},
 	}
 
-	cmd.AddCommand(list, show, closeCmd)
+	var shareTTL time.Duration
+	share := &cobra.Command{
+		Use:   "share <session-id> [--ttl 24h]",
+		Short: "Create an expiring read-only transcript link",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			c, err := a.resolve()
+			if err != nil {
+				return err
+			}
+			share, err := c.ShareSession(cmd.Context(), args[0], shareTTL)
+			if err != nil {
+				return err
+			}
+			if a.jsonOut {
+				return a.printJSON(share)
+			}
+			fmt.Fprintf(os.Stderr, "expires: %s\n", share.ExpiresAt.Format(time.RFC3339))
+			fmt.Println(share.Path)
+			return nil
+		},
+	}
+	share.Flags().DurationVar(&shareTTL, "ttl", 24*time.Hour, "link lifetime (max 720h)")
+
+	unshare := &cobra.Command{
+		Use:   "unshare <session-id>",
+		Short: "Revoke a session's transcript link",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			c, err := a.resolve()
+			if err != nil {
+				return err
+			}
+			if err := c.UnshareSession(cmd.Context(), args[0]); err != nil {
+				return err
+			}
+			fmt.Println("unshared " + args[0])
+			return nil
+		},
+	}
+
+	cmd.AddCommand(list, show, closeCmd, share, unshare)
 	return cmd
 }

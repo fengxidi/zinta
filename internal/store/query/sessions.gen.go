@@ -35,6 +35,8 @@ func newSession(db *gorm.DB, opts ...gen.DOOption) session {
 	_session.Status = field.NewString(tableName, "status")
 	_session.Title = field.NewString(tableName, "title")
 	_session.Turns = field.NewInt(tableName, "turns")
+	_session.ShareToken = field.NewString(tableName, "share_token")
+	_session.ShareExpiresAt = field.NewTime(tableName, "share_expires_at")
 	_session.CreatedAt = field.NewTime(tableName, "created_at")
 	_session.UpdatedAt = field.NewTime(tableName, "updated_at")
 
@@ -54,6 +56,8 @@ type session struct {
 	Status          field.String
 	Title           field.String
 	Turns           field.Int
+	ShareToken      field.String
+	ShareExpiresAt  field.Time
 	CreatedAt       field.Time
 	UpdatedAt       field.Time
 
@@ -79,6 +83,8 @@ func (s *session) updateTableName(table string) *session {
 	s.Status = field.NewString(table, "status")
 	s.Title = field.NewString(table, "title")
 	s.Turns = field.NewInt(table, "turns")
+	s.ShareToken = field.NewString(table, "share_token")
+	s.ShareExpiresAt = field.NewTime(table, "share_expires_at")
 	s.CreatedAt = field.NewTime(table, "created_at")
 	s.UpdatedAt = field.NewTime(table, "updated_at")
 
@@ -105,7 +111,7 @@ func (s *session) GetFieldByName(fieldName string) (field.OrderExpr, bool) {
 }
 
 func (s *session) fillFieldMap() {
-	s.fieldMap = make(map[string]field.Expr, 9)
+	s.fieldMap = make(map[string]field.Expr, 11)
 	s.fieldMap["id"] = s.ID
 	s.fieldMap["agent_id"] = s.AgentID
 	s.fieldMap["user_id"] = s.UserID
@@ -113,6 +119,8 @@ func (s *session) fillFieldMap() {
 	s.fieldMap["status"] = s.Status
 	s.fieldMap["title"] = s.Title
 	s.fieldMap["turns"] = s.Turns
+	s.fieldMap["share_token"] = s.ShareToken
+	s.fieldMap["share_expires_at"] = s.ShareExpiresAt
 	s.fieldMap["created_at"] = s.CreatedAt
 	s.fieldMap["updated_at"] = s.UpdatedAt
 }

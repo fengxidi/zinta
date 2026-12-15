@@ -121,6 +121,8 @@ agentctl agents                          # 自己的 agent 全量视图(含 last
 agentctl sessions list [--agent alice/my-claude]
 agentctl sessions show cs-7f3a9c
 agentctl sessions close cs-7f3a9c
+agentctl sessions share cs-7f3a9c --ttl 24h   # 生成只读分享链接(默认 24h,最长 720h)
+agentctl sessions unshare cs-7f3a9c           # 撤销链接
 agentctl api-key create laptop           # 输出一次性 token
 agentctl api-key create mcp-readonly --scope mcp:read   # MCP 只读:mcp:read;可再加 --scope mcp:chat
 agentctl api-key list                    # MCP TOOLS 列显示 full / mcp:read / mcp:chat

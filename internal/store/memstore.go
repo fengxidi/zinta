@@ -748,6 +748,37 @@ func (m *MemStore) CloseSession(_ context.Context, id string) error {
 	return nil
 }
 
+func (m *MemStore) SetSessionShare(_ context.Context, sessionID, token string, expires *time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s, ok := m.sessions[sessionID]
+	if !ok {
+		return fmt.Errorf("%w: session %q", protocol.ErrNotFound, sessionID)
+	}
+	s.ShareToken = token
+	s.ShareExpiresAt = expires
+	m.sessions[sessionID] = s
+	return nil
+}
+
+func (m *MemStore) SessionByShareToken(_ context.Context, token string) (protocol.Session, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if token == "" {
+		return protocol.Session{}, fmt.Errorf("%w: session", protocol.ErrNotFound)
+	}
+	for _, s := range m.sessions {
+		if s.ShareToken != token {
+			continue
+		}
+		if s.ShareExpiresAt != nil && protocol.Now().After(*s.ShareExpiresAt) {
+			return protocol.Session{}, fmt.Errorf("%w: share link expired", protocol.ErrGone)
+		}
+		return s, nil
+	}
+	return protocol.Session{}, fmt.Errorf("%w: session", protocol.ErrNotFound)
+}
+
 func (m *MemStore) RecordTurnDone(_ context.Context, sessionID, nativeSessionID string, at time.Time) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()

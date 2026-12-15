@@ -116,8 +116,12 @@ type Session struct {
 	Status          string    `gorm:"size:16;not null;default:'active'" json:"status"`
 	Title           string    `gorm:"size:256;not null;default:''" json:"title"`
 	Turns           int       `gorm:"not null;default:0" json:"turns"`
-	CreatedAt       time.Time `gorm:"not null" json:"createdAt"`
-	UpdatedAt       time.Time `gorm:"not null" json:"updatedAt"`
+	// ShareToken is an optional expiring read-only transcript link. Nullable:
+	// "" must never be inserted into the unique index (same trap as agents).
+	ShareToken     string     `gorm:"uniqueIndex:idx_sessions_share_token;size:48;default:null" json:"shareToken,omitempty"`
+	ShareExpiresAt *time.Time `json:"shareExpiresAt,omitempty"`
+	CreatedAt      time.Time  `gorm:"not null" json:"createdAt"`
+	UpdatedAt      time.Time  `gorm:"not null" json:"updatedAt"`
 }
 
 func (Session) TableName() string { return "sessions" }

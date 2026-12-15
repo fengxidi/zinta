@@ -8,6 +8,7 @@ const (
 	CodeUnauthorized     = "unauthorized"       // 401
 	CodeForbidden        = "forbidden"          // 403
 	CodeNotFound         = "not_found"          // 404
+	CodeGone             = "gone"               // 410
 	CodeBadRequest       = "bad_request"        // 400
 	CodeMethodNotAllowed = "method_not_allowed" // 405
 	CodeConflict         = "conflict"           // 409
@@ -39,6 +40,7 @@ func (e Error) Error() string { return e.Code + ": " + e.Message }
 // (design §10). Wrap them with fmt.Errorf("...: %w", ErrX).
 var (
 	ErrNotFound      = errors.New("not found")
+	ErrGone          = errors.New("gone")
 	ErrConflict      = errors.New("conflict")
 	ErrForbidden     = errors.New("forbidden")
 	ErrUnauthorized  = errors.New("unauthorized")
@@ -61,6 +63,8 @@ func CodeOf(err error) string {
 		return ""
 	case errors.Is(err, ErrNotFound):
 		return CodeNotFound
+	case errors.Is(err, ErrGone):
+		return CodeGone
 	case errors.Is(err, ErrConflict):
 		return CodeConflict
 	case errors.Is(err, ErrForbidden):

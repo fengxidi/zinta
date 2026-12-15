@@ -18,6 +18,8 @@ func statusFor(code string) int {
 		return http.StatusForbidden
 	case protocol.CodeNotFound:
 		return http.StatusNotFound
+	case protocol.CodeGone:
+		return http.StatusGone
 	case protocol.CodeBadRequest:
 		return http.StatusBadRequest
 	case protocol.CodeMethodNotAllowed:

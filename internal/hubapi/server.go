@@ -135,10 +135,17 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /api/v1/sessions/{id}", s.authUser(s.handleGetSession))
 	mux.Handle("DELETE /api/v1/sessions/{id}", s.authUser(s.handleCloseSession))
 	mux.Handle("POST /api/v1/sessions/{id}/messages", s.authUser(s.handleSessionMessages))
+	mux.Handle("PUT /api/v1/sessions/{id}/share", s.authUser(s.handleSessionShare))
+	mux.Handle("DELETE /api/v1/sessions/{id}/share", s.authUser(s.handleSessionUnshare))
 	mux.Handle("GET /api/v1/sessions/{id}/turns", s.authUser(s.handleSessionTurns))
 
 	// Durable turns: replay, attach and cancel (design §7.1.4, §7.1.5).
 	mux.Handle("GET /api/v1/turns/{id}", s.authUser(s.handleGetTurn))
+
+	// Public read-only transcript links (no bearer token; the token in the
+	// path is the credential).
+	mux.HandleFunc("GET /api/v1/shared/sessions/{token}", s.handleSharedSession)
+	mux.HandleFunc("GET /api/v1/shared/sessions/{token}/turns/{id}/events", s.handleSharedSessionTurnEvents)
 	mux.Handle("GET /api/v1/turns/{id}/events", s.authUser(s.handleTurnEvents))
 	mux.Handle("POST /api/v1/turns/{id}/cancel", s.authUser(s.handleCancelTurn))
 

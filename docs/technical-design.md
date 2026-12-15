@@ -490,6 +490,7 @@ import (
 | POST             | `/sessions` / GET `/sessions` / GET `/sessions/{id}` / DELETE `/sessions/{id}` | 会话管理                                                       |
 | POST             | `/sessions/{id}/messages`                                                      | 续轮 → NDJSON;同 session 并发 turn → 409 busy;幂等见 §7.1.6    |
 | GET              | `/sessions/{id}/turns`                                                         | 会话内 turn 列表(新→旧,分页,§7.1.1)                          |
+| PUT/DELETE       | `/sessions/{id}/share`                                                         | 生成/撤销只读分享链接(§7.1.7)                                  |
 | GET              | `/turns/{id}`                                                                  | 单条 turn 记录(owner)                                          |
 | GET              | `/turns/{id}/events?after=&limit=`                                             | 事件回放/实时续传 → NDJSON + end 帧(§7.1.5)                    |
 | POST             | `/turns/{id}/cancel`                                                           | 取消运行中的 turn → 202(§7.1.5)                                |
@@ -546,6 +547,13 @@ POST /api/v1/agents/ag-k3f9d2/messages
 - **进程重启收尾**:hub 启动时把上一个进程遗留的 `queued|streaming` turn 统一置为 `error`(error 文本 `interrupted by hub restart`),否则它们既无 runner 也可能无连接,回放时永远非终态。
 - 保留策略:`turn_events` 随 turn/session/agent 级联删除;按保留期清理见 §12.3。
 
+#### 7.1.7 只读分享链接(transcript share)
+
+- `PUT /sessions/{id}/share {ttlSeconds}`(owner)生成 **expiring read-only link**,返回 `{"token","expiresAt","path"}`;默认 24h,最小 1m,最大 720h;重复调用即轮换 token(旧链接立即失效)。`DELETE /sessions/{id}/share` 撤销。
+- 公开端点**不要求 Bearer**:`GET /api/v1/shared/sessions/{token}` 返回会话摘要 + agent 名(owner/name)与类型 + turn 列表(prompt 摘要、状态、错误、事件计数);`GET /api/v1/shared/sessions/{token}/turns/{id}/events` 以 NDJSON 回放该 turn 的持久化事件(仅终态 turn 追加 end 帧,运行中的 turn 由调用方带 `after` 轮询)。
+- 脱敏边界:分享视图只暴露会话/轮次/文本,**永不**包含 `conn`(adapter 配置)、`nativeSessionId`、`shareToken` 本身或用户凭证;链接过期返回 410 `gone`,撤销后 404。
+- 用途:把"我的 agent 干了什么"发给同事看,不需要给对方发 token;与 MCP/REST 的 live chat 无关,不产生副作用。
+
 #### 7.1.6 幂等(Idempotency-Key)
 
 - 两个消息端点接受 `Idempotency-Key` 请求头(大小写敏感,≤128B)。作用域是 `(调用者, agent)`:同一 scope 内同 key 的重复请求**不会**新建 turn。
@@ -577,6 +585,7 @@ POST /api/v1/agents/ag-k3f9d2/messages
 | `timeout` | 504 | turn 超时(agent `timeout` 或 hub deadline) |
 | `adapter_error` | 502 | runner 侧 adapter 执行失败(上游进程非零退出等) |
 | `internal` | 500 | 兜底;仅在无更精确 code 时使用 |
+| `gone` | 410 | 分享链接已过期(§7.1.7) |
 
 ### 7.2 WS 反向通道(`/ws/runner`,Bearer runner-key)
 

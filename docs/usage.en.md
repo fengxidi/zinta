@@ -131,6 +131,8 @@ agentctl agents                          # Your agents, including IDs and last-c
 agentctl sessions list [--agent alice/my-claude]
 agentctl sessions show cs-7f3a9c
 agentctl sessions close cs-7f3a9c
+agentctl sessions share cs-7f3a9c --ttl 24h   # expiring read-only transcript link
+agentctl sessions unshare cs-7f3a9c           # revoke the link
 agentctl api-key create laptop           # The new token is shown only once
 agentctl api-key create mcp-readonly --scope mcp:read   # MCP read-only; add --scope mcp:chat as well
 agentctl api-key list                    # MCP TOOLS column shows full / mcp:read / mcp:chat
