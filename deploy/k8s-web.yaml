@@ -82,7 +82,8 @@ spec:
 ---
 # ── APISIX 对外入口(面板域名 agent-registry.ai)──────────────────
 # ui: 静态页面 + /api 反代(nginx 代理到 Hub);
-# ws: runner 反向 WebSocket 通道直连 Hub(面板不承载 WS)。
+# ws: runner 反向 WebSocket 通道直连 Hub(面板不承载 WS);
+# hub: /mcp、/oauth/*、/.well-known/*、/healthz 直连 Hub(MCP 客户端与 OAuth 发现端点)。
 apiVersion: apisix.apache.org/v2
 kind: ApisixRoute
 metadata:
@@ -101,6 +102,10 @@ spec:
           - /ui/*
           - /api/*
       websocket: false                      # 面板不承载 WS(CRD 要求显式声明布尔值)
+      timeout:
+        connect: 10s
+        read: 1h
+        send: 1h
       backends:
         - serviceName: agent-web
           servicePort: 80
@@ -112,6 +117,28 @@ spec:
         paths:
           - /ws/*
       websocket: true                       # runner 反向通道
+      timeout:
+        connect: 10s
+        read: 1h
+        send: 1h
+      backends:
+        - serviceName: agent-hub
+          servicePort: 7788
+          weight: 100
+    - name: hub
+      match:
+        hosts:
+          - agent-registry.ai
+        paths:
+          - /mcp
+          - /oauth/*
+          - /.well-known/*
+          - /healthz
+      websocket: false
+      timeout:
+        connect: 10s
+        read: 1h                             # chat 为阻塞调用(上限 10m),流式响应不设短超时
+        send: 1h
       backends:
         - serviceName: agent-hub
           servicePort: 7788
