@@ -20,6 +20,7 @@ import Audit from './views/Audit.vue'
 import Users from './views/Users.vue'
 import Keys from './views/Keys.vue'
 import Chat from './views/Chat.vue'
+import Shared from './views/Shared.vue'
 
 const { t } = useI18n()
 
@@ -47,9 +48,11 @@ function currentView() {
 }
 
 const view = ref(currentView())
+const sharedMode = ref(/^#\/shared(\?|\/|$)/.test(location.hash))
 
 function onHash() {
   view.value = currentView()
+  sharedMode.value = /^#\/shared(\?|\/|$)/.test(location.hash)
 }
 onMounted(() => window.addEventListener('hashchange', onHash))
 onUnmounted(() => window.removeEventListener('hashchange', onHash))
@@ -190,8 +193,17 @@ async function handleShareAccept() {
 </script>
 
 <template>
+  <!-- 公开只读分享页(无需登录) -->
+  <div v-if="sharedMode" class="shell-full">
+    <main class="content-full">
+      <Shared />
+    </main>
+    <div class="toasts">
+      <div v-for="t in toasts" :key="t.id" class="toast" :class="t.kind">{{ t.message }}</div>
+    </div>
+  </div>
   <!-- 未登录:登录页 -->
-  <div v-if="!authed" class="login-wrap">
+  <div v-else-if="!authed" class="login-wrap">
     <Login @success="afterLogin" />
     <div class="toasts">
       <div v-for="t in toasts" :key="t.id" class="toast" :class="t.kind">{{ t.message }}</div>

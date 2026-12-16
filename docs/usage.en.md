@@ -178,7 +178,8 @@ Open `https://hub.example.com/ui/` in a browser. For a local Hub, use `http://12
 The Vue 3 console is embedded in the `agentctl` binary and can also be deployed as a separate nginx workload.
 
 - **Login:** Token, GitHub OAuth, and OIDC/SSO login coexist. GitHub and OIDC buttons appear only when the corresponding provider is configured. OAuth users are provisioned on first login.
-- **User features:** Overview, agent discovery and management, private-agent sharing, direct chat, and personal API key management.
+- **Chat:** switching sessions replays persisted turns and events; running turns can be stopped; the share button creates an expiring read-only transcript link (`/ui/#/shared?token=ss_…`, no login required); each send carries an idempotency key so retries never duplicate a turn.
+- **User features:** Overview (with Hub version), agent discovery and management (owners edit config and execution policy: max turns per session, max duration per turn; private-agent sharing), direct chat, and personal API key management (select `mcp:read` / `mcp:chat` scopes at creation).
 - **Administrator features:** Runner inventory, audit logs, user management, runner-key issuance, and cross-user API key management.
 - **Security:** The static page is public, but all data APIs require authentication. API tokens are never returned after their initial creation.
 

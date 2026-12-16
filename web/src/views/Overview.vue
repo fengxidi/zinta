@@ -1,13 +1,14 @@
 <script setup>
 import { inject, onMounted, onUnmounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { api } from '../api.js'
+import { api, fetchMeta } from '../api.js'
 
 const { t } = useI18n()
 const isAdmin = inject('isAdmin')
 
 const metrics = ref(null)
 const stats = ref(null)
+const meta = ref(null)
 const err = ref('')
 let timer = null
 
@@ -42,6 +43,7 @@ function fmtUptime(sec) {
 
 onMounted(() => {
   load()
+  fetchMeta().then((m) => { meta.value = m }).catch(() => {})
   timer = setInterval(load, 10000)
 })
 onUnmounted(() => clearInterval(timer))
@@ -49,6 +51,9 @@ onUnmounted(() => clearInterval(timer))
 
 <template>
   <div class="row" style="justify-content: flex-end; margin-bottom: 12px">
+    <span v-if="meta" class="muted" style="font-size: 12px; margin-right: auto">
+      {{ t('overview.hubVersion', { version: meta.version, protocol: meta.protocolVersion }) }}
+    </span>
     <span class="muted" style="font-size: 12px">{{ t('overview.autoRefresh') }}</span>
     <button class="btn sm" @click="load">{{ t('common.refresh') }}</button>
   </div>

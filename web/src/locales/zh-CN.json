@@ -64,7 +64,8 @@
     "active": "进行中",
     "uptime": "Hub 运行时长",
     "visibleAgents": "可见 Agents",
-    "userHint": "当前为普通用户 token:仅统计你的可见范围;Hub 级指标(runners/turns)需 admin token 登录。"
+    "userHint": "当前为普通用户 token:仅统计你的可见范围;Hub 级指标(runners/turns)需 admin token 登录。",
+    "hubVersion": "Hub {version} · protocol v{protocol}"
   },
   "agents": {
     "title": "Agents",
@@ -120,7 +121,18 @@
     "cfgKey": "Key",
     "cfgValue": "Value",
     "cfgAddRow": "添加行",
-    "cfgSaved": "配置已更新"
+    "cfgSaved": "配置已更新",
+    "policy": "策略",
+    "policyTitle": "执行策略 — {name}",
+    "policyHint": "限制该 agent 每个会话的总轮数与单轮最长时长;0 表示不限。",
+    "policyMaxTurns": "每会话最大轮数",
+    "policyMaxTurnsHint": "0 = 不限轮数",
+    "policyMaxDuration": "单轮最长时长(秒)",
+    "policyMaxDurationHint": "0 = 仅使用 agent 自身超时(默认 10 分钟)",
+    "policyInvalid": "请输入有效的非负整数(轮数 ≤100000,时长 ≤86400 秒)",
+    "policySaved": "执行策略已更新",
+    "policyTurns": "≤{n} 轮",
+    "policyDuration": "≤{v}"
   },
   "runners": {
     "title": "Runner 连接",
@@ -216,7 +228,10 @@
       "createdAt": "创建时间",
       "lastUsed": "最近使用",
       "user": "用户"
-    }
+    },
+    "scopesLabel": "MCP 权限范围:",
+    "scopesHint": "留空 = 完整权限;仅对用户 key 生效",
+    "scopeFull": "完整权限"
   },
   "chat": {
     "back": "← 返回",
@@ -237,7 +252,29 @@
     "loadFailed": "加载 Agent 信息失败",
     "sessionClosed": "已关闭会话",
     "history": "_(历史会话 {n} 轮 — 消息内容不保留,继续对话即可)_",
-    "chatTitle": "对话 #{id}"
+    "chatTitle": "对话 #{id}",
+    "loadingHistory": "正在加载历史消息…",
+    "loadHistoryFailed": "加载历史失败",
+    "canceled": "已取消",
+    "timeout": "已超时",
+    "unfinished": "未正常结束",
+    "cancelRequested": "已请求取消",
+    "stop": "停止",
+    "canceling": "取消中…",
+    "share": "分享",
+    "shared": "已分享",
+    "shareTitle": "分享此会话",
+    "shareDesc": "生成一个只读链接:打开者无需登录即可查看此会话完整转录,到期自动失效。",
+    "shareGenerate": "生成分享链接",
+    "shareCreated": "分享链接已生成",
+    "shareRevoke": "撤销分享链接",
+    "shareRevoked": "分享链接已撤销",
+    "shareExpires": "有效期至 {at}",
+    "shareTtl": "链接有效期",
+    "ttl1h": "1 小时",
+    "ttl1d": "24 小时",
+    "ttl7d": "7 天",
+    "ttl30d": "30 天"
   },
   "api": {
     "networkError": "无法连接 Hub: {msg}",
@@ -245,5 +282,15 @@
     "tokenInvalid": "token 无效",
     "hubError": "Hub 响应异常: {msg}",
     "streamError": "流式响应未正常结束"
+  },
+  "shared": {
+    "title": "会话分享(只读)",
+    "loading": "正在加载对话…",
+    "notFound": "分享链接不存在、已过期或已被撤销",
+    "invalid": "无效的分享链接",
+    "empty": "此会话没有可展示的对话",
+    "readonly": "只读分享页面 · 由 Agent Registry 生成",
+    "openConsole": "打开管理面板",
+    "createdAt": "创建于 {at}"
   }
 }

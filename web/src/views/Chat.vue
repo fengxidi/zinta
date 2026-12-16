@@ -1,34 +1,36 @@
 <script setup>
 import { ref, computed, nextTick, onMounted, watch, inject } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { api, streamMessage } from '../api.js'
-import { marked } from 'marked'
-import hljs from 'highlight.js'
+import {
+  api,
+  streamMessage,
+  replayTurnEvents,
+  listSessionTurns,
+  cancelTurn,
+  shareSession,
+  unshareSession,
+} from '../api.js'
+import { renderMarkdown } from '../markdown.js'
+import { copyText, fmtTime } from '../utils.js'
 
 const { t } = useI18n()
 const toast = inject('toast')
-
-/* ---------- marked 配置 ---------- */
-marked.setOptions({
-  breaks: true,
-  gfm: true,
-  highlight(code, lang) {
-    if (lang && hljs.getLanguage(lang)) {
-      try { return hljs.highlight(code, { language: lang }).value } catch { /* ignore */ }
-    }
-    return hljs.highlightAuto(code).value
-  },
-})
 
 /* ---------- 状态 ---------- */
 const agentId = ref('')
 const agent = ref(null)
 const sessions = ref([])
 const activeSessionId = ref(null)
-const messages = ref([]) // {role: 'user'|'assistant', content: string, status: string}
+const messages = ref([]) // {role: 'user'|'assistant', content: string, status: string, turnId?}
 const prompt = ref('')
 const sending = ref(false)
+const loadingHistory = ref(false)
+const activeTurnId = ref('')
+const canceling = ref(false)
 const chatAreaRef = ref(null)
+
+// 切换会话/新建时递增:异步回放与流回调据此丢弃过期结果
+let viewToken = 0
 
 /* ---------- 路由参数解析 ---------- */
 function parseAgentId() {
@@ -60,24 +62,185 @@ async function loadSessions() {
 
 /* ---------- 新建对话 ---------- */
 async function newSession() {
+  viewToken++
   activeSessionId.value = null
   messages.value = []
   prompt.value = ''
+  sending.value = false
+  canceling.value = false
+  activeTurnId.value = ''
+  loadingHistory.value = false
 }
 
 /* ---------- 切换到已有会话 ---------- */
-function switchSession(s) {
+async function switchSession(s) {
+  if (sending.value || activeSessionId.value === s.id) {
+    if (activeSessionId.value === s.id) return
+  }
+  viewToken++
+  const token = viewToken
   activeSessionId.value = s.id
-  messages.value = [
-    { role: 'assistant', content: t('chat.history', { n: s.turns }), status: 'done' },
-  ]
+  messages.value = []
+  sending.value = false
+  canceling.value = false
+  activeTurnId.value = ''
+  await loadHistory(s.id, token)
+}
+
+/* ---------- 历史回放 ---------- */
+function isRunningStatus(status) {
+  return status === 'queued' || status === 'streaming'
+}
+
+async function fetchAllTurns(sessionId) {
+  const turns = []
+  let cursor = ''
+  for (let i = 0; i < 20; i++) {
+    const page = await listSessionTurns(sessionId, { limit: 100, cursor })
+    turns.push(...(page.items || []))
+    cursor = page.nextCursor || ''
+    if (!cursor) break
+  }
+  return turns
+}
+
+function initialStatus(turn) {
+  if (turn.status === 'done') return 'done'
+  if (isRunningStatus(turn.status)) return 'streaming'
+  return 'error'
+}
+
+async function loadHistory(sessionId, token) {
+  loadingHistory.value = true
+  try {
+    const turns = await fetchAllTurns(sessionId)
+    if (token !== viewToken) return
+    turns.sort((a, b) => a.seq - b.seq)
+    const entries = []
+    for (const turn of turns) {
+      messages.value.push({ role: 'user', content: turn.promptDigest || '', status: 'done' })
+      const assistant = { role: 'assistant', content: '', status: initialStatus(turn), turnId: turn.id }
+      messages.value.push(assistant)
+      entries.push({ turn, idx: messages.value.length - 1 })
+    }
+    await scrollToBottom()
+    await Promise.all(entries.map((e) => replayHistoryTurn(e.turn, e.idx, token)))
+  } catch (e) {
+    if (token === viewToken) toast(t('chat.loadHistoryFailed') + ': ' + e.message, 'err')
+  } finally {
+    if (token === viewToken) loadingHistory.value = false
+  }
+}
+
+async function replayHistoryTurn(turn, idx, token) {
+  const running = isRunningStatus(turn.status)
+  if (running) {
+    sending.value = true
+    activeTurnId.value = turn.id
+    canceling.value = false
+  }
+  try {
+    const endFrame = await replayTurnEvents(turn.id, (ev) => {
+      if (token !== viewToken) return
+      const msg = messages.value[idx]
+      if (!msg) return
+      applyEvent(msg, ev)
+      scrollToBottom()
+    })
+    if (token !== viewToken) return
+    const msg = messages.value[idx]
+    if (!msg) return
+    if (endFrame) {
+      applyEnd(msg, endFrame)
+    } else if (!running) {
+      msg.status = 'error'
+    } else {
+      // 运行中的 turn 被中断/无结束帧:按已持久化状态收尾
+      applyTurnStatus(msg, turn)
+    }
+  } catch (e) {
+    if (token !== viewToken) return
+    const msg = messages.value[idx]
+    if (msg) {
+      msg.status = 'error'
+      if (running) applyTurnStatus(msg, turn)
+      else msg.content += (msg.content ? '\n\n' : '') + `> **${t('chat.sendFailed')}**: ${e.message}`
+    }
+  } finally {
+    if (token === viewToken && running) {
+      sending.value = false
+      activeTurnId.value = ''
+      canceling.value = false
+      await scrollToBottom()
+    }
+  }
+}
+
+/* ---------- 事件应用 ---------- */
+function applyEvent(msg, ev) {
+  switch (ev.type) {
+    case 'text':
+      if (ev.text) msg.content += ev.text
+      break
+    case 'tool_call':
+      msg.content += `\n\n> **${t('chat.toolCall')}**: \`${ev.toolName || 'tool'}\`\n\n`
+      break
+    case 'result':
+      if (ev.text) msg.content = ev.text
+      break
+    case 'status':
+      if (ev.text === 'queued' && !msg.content) msg.content = t('chat.queued') + '\n\n'
+      break
+    case 'error':
+      if (ev.text) {
+        if (msg.content && !msg.content.endsWith('\n\n')) msg.content += '\n\n'
+        msg.content += `> **${t('chat.sendFailed')}**: ${ev.text}`
+      }
+      break
+  }
+}
+
+function appendNote(msg, note) {
+  if (msg.content && !msg.content.endsWith('\n\n')) msg.content += '\n\n'
+  msg.content += `> _${note}_`
+}
+
+function applyEnd(msg, endFrame) {
+  if (!endFrame) return
+  if (endFrame.status === 'done') {
+    msg.status = 'done'
+    return
+  }
+  msg.status = endFrame.status || 'error'
+  if (endFrame.status === 'canceled') {
+    appendNote(msg, t('chat.canceled'))
+  } else if (endFrame.status === 'timeout') {
+    appendNote(msg, t('chat.timeout') + (endFrame.error ? ': ' + endFrame.error : ''))
+  } else {
+    appendNote(msg, `${t('chat.sendFailed')}: ${endFrame.error || ''}`)
+  }
+}
+
+function applyTurnStatus(msg, turn) {
+  if (turn.status === 'done') {
+    msg.status = 'done'
+  } else if (turn.status === 'canceled') {
+    msg.status = 'canceled'
+    appendNote(msg, t('chat.canceled'))
+  } else if (turn.status === 'timeout') {
+    msg.status = 'timeout'
+    appendNote(msg, t('chat.timeout') + (turn.error ? ': ' + turn.error : ''))
+  } else {
+    msg.status = 'error'
+    appendNote(msg, `${t('chat.sendFailed')}: ${turn.error || t('chat.unfinished')}`)
+  }
 }
 
 /* ---------- 关闭会话 ---------- */
 async function closeSession(s) {
   try {
     await api(`/api/v1/sessions/${s.id}`, { method: 'DELETE' })
-    sessions.value = sessions.value.filter(x => x.id !== s.id)
+    sessions.value = sessions.value.filter((x) => x.id !== s.id)
     if (activeSessionId.value === s.id) {
       await newSession()
     }
@@ -88,16 +251,24 @@ async function closeSession(s) {
 }
 
 /* ---------- 发送消息 ---------- */
+function newIdempotencyKey() {
+  if (crypto.randomUUID) return crypto.randomUUID()
+  return 'k-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 12)
+}
+
 async function send() {
   const text = prompt.value.trim()
   if (!text || sending.value) return
 
+  const token = viewToken
   messages.value.push({ role: 'user', content: text, status: 'done' })
-  prompt.value = ''
-  sending.value = true
-
   const assistantMsg = { role: 'assistant', content: '', status: 'streaming' }
   messages.value.push(assistantMsg)
+  const idx = messages.value.length - 1
+  prompt.value = ''
+  sending.value = true
+  canceling.value = false
+  activeTurnId.value = ''
   await scrollToBottom()
 
   try {
@@ -105,46 +276,123 @@ async function send() {
       ? `/api/v1/sessions/${activeSessionId.value}/messages`
       : `/api/v1/agents/${agentId.value}/messages`
     const body = { prompt: text }
-    if (!activeSessionId.value) {
-      body.sessionId = activeSessionId.value || undefined
-    }
+    if (activeSessionId.value) body.sessionId = activeSessionId.value
 
-    const endFrame = await streamMessage(path, body, (ev) => {
-      switch (ev.type) {
-        case 'text':
-          assistantMsg.content += ev.text
-          scrollToBottom()
-          break
-        case 'tool_call':
-          assistantMsg.content += `\n\n> **${t('chat.toolCall')}**: \`${ev.toolName || 'tool'}\`\n\n`
-          break
-        case 'result':
-          if (ev.text) assistantMsg.content = ev.text
-          break
-        case 'status':
-          if (ev.text === 'queued') {
-            assistantMsg.content = t('chat.queued') + '\n\n'
-          }
-          break
+    const endFrame = await streamMessage(
+      path,
+      body,
+      (ev) => {
+        if (token !== viewToken) return
+        if (ev.turnId) activeTurnId.value = ev.turnId
+        applyEvent(messages.value[idx], ev)
+        scrollToBottom()
+      },
+      {
+        idempotencyKey: newIdempotencyKey(),
+        onStart: ({ turnId }) => {
+          if (token === viewToken && turnId) activeTurnId.value = turnId
+        },
+      },
+    )
+
+    if (token === viewToken) {
+      applyEnd(messages.value[idx], endFrame)
+      if (endFrame.sessionId && !activeSessionId.value) {
+        activeSessionId.value = endFrame.sessionId
       }
-    })
-
-    assistantMsg.status = endFrame.status === 'done' ? 'done' : 'error'
-    if (endFrame.status !== 'done' && endFrame.error) {
-      assistantMsg.content += `\n\n> **${t('chat.sendFailed')}**: ${endFrame.error}`
-    }
-    if (endFrame.sessionId && !activeSessionId.value) {
-      activeSessionId.value = endFrame.sessionId
     }
 
     await loadSessions()
   } catch (e) {
-    assistantMsg.status = 'error'
-    assistantMsg.content = `> **${t('chat.sendFailed')}**: ${e.message}`
+    if (token === viewToken) {
+      const msg = messages.value[idx]
+      msg.status = 'error'
+      appendNote(msg, `${t('chat.sendFailed')}: ${e.message}`)
+    }
   } finally {
-    sending.value = false
-    await scrollToBottom()
+    if (token === viewToken) {
+      sending.value = false
+      canceling.value = false
+      activeTurnId.value = ''
+      await scrollToBottom()
+    }
   }
+}
+
+/* ---------- 取消运行中的 turn ---------- */
+async function stopTurn() {
+  if (!activeTurnId.value || canceling.value) return
+  canceling.value = true
+  try {
+    await cancelTurn(activeTurnId.value)
+    toast(t('chat.cancelRequested'), 'ok')
+  } catch (e) {
+    canceling.value = false
+    toast(e.message, 'err')
+  }
+}
+
+/* ---------- 会话分享 ---------- */
+const shareModal = ref(false)
+const shareTtl = ref(86400)
+const shareBusy = ref(false)
+const shareToken = ref('')
+const shareExpiresAt = ref('')
+
+const activeSession = computed(() => sessions.value.find((s) => s.id === activeSessionId.value) || null)
+
+function openShare() {
+  if (!activeSessionId.value) return
+  shareToken.value = activeSession.value?.shareToken || ''
+  shareExpiresAt.value = activeSession.value?.shareExpiresAt || ''
+  shareTtl.value = 86400
+  shareModal.value = true
+}
+
+function shareUrl() {
+  return shareToken.value ? `${location.origin}/ui/#/shared?token=${shareToken.value}` : ''
+}
+
+function patchSession(fields) {
+  const s = sessions.value.find((x) => x.id === activeSessionId.value)
+  if (s) Object.assign(s, fields)
+}
+
+async function genShare() {
+  if (!activeSessionId.value) return
+  shareBusy.value = true
+  try {
+    const res = await shareSession(activeSessionId.value, Number(shareTtl.value))
+    shareToken.value = res.token
+    shareExpiresAt.value = res.expiresAt
+    patchSession({ shareToken: res.token, shareExpiresAt: res.expiresAt })
+    toast(t('chat.shareCreated'), 'ok')
+  } catch (e) {
+    toast(e.message, 'err')
+  } finally {
+    shareBusy.value = false
+  }
+}
+
+async function revokeShare() {
+  if (!activeSessionId.value) return
+  shareBusy.value = true
+  try {
+    await unshareSession(activeSessionId.value)
+    shareToken.value = ''
+    shareExpiresAt.value = ''
+    patchSession({ shareToken: '', shareExpiresAt: null })
+    toast(t('chat.shareRevoked'), 'ok')
+  } catch (e) {
+    toast(e.message, 'err')
+  } finally {
+    shareBusy.value = false
+  }
+}
+
+async function copyShareUrl() {
+  const ok = await copyText(shareUrl())
+  toast(ok ? t('common.copied') : t('common.copyFailed'), ok ? 'ok' : 'err')
 }
 
 /* ---------- 键盘处理 ---------- */
@@ -161,22 +409,6 @@ async function scrollToBottom() {
   if (chatAreaRef.value) {
     chatAreaRef.value.scrollTop = chatAreaRef.value.scrollHeight
   }
-}
-
-/* ---------- Markdown 渲染 ---------- */
-function renderMarkdown(text) {
-  if (!text) return ''
-  return marked.parse(text)
-}
-
-/* ---------- 时间格式化 ---------- */
-function fmtTimeLocal(tStr) {
-  if (!tStr) return ''
-  const d = new Date(tStr)
-  const now = new Date()
-  const isToday = d.toDateString() === now.toDateString()
-  if (isToday) return d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })
-  return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) + ' ' + d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })
 }
 
 /* ---------- 返回 Agents 页 ---------- */
@@ -196,16 +428,18 @@ onMounted(async () => {
   await loadSessions()
 })
 
-watch(() => location.hash, () => {
-  const newId = parseAgentId()
-  if (newId && newId !== agentId.value) {
-    agentId.value = newId
-    activeSessionId.value = null
-    messages.value = []
-    loadAgent()
-    loadSessions()
-  }
-})
+watch(
+  () => location.hash,
+  () => {
+    const newId = parseAgentId()
+    if (newId && newId !== agentId.value) {
+      agentId.value = newId
+      newSession()
+      loadAgent()
+      loadSessions()
+    }
+  },
+)
 </script>
 
 <template>
@@ -230,7 +464,8 @@ watch(() => location.hash, () => {
           </div>
           <div class="chat-session-meta">
             <span>{{ t('chat.turns', { n: s.turns }) }}</span>
-            <span>{{ fmtTimeLocal(s.updatedAt || s.createdAt) }}</span>
+            <span v-if="s.shareToken" :title="t('chat.shared')">🔗</span>
+            <span>{{ fmtTime(s.updatedAt || s.createdAt) }}</span>
             <button class="btn-icon" :title="t('common.close')" @click.stop="closeSession(s)">×</button>
           </div>
         </div>
@@ -248,20 +483,22 @@ watch(() => location.hash, () => {
         <span v-if="agent.status !== 'online'" class="muted" style="margin-left: 8px">
           ({{ agent.status === 'offline' ? t('chat.offlineHint') : agent.status }})
         </span>
+        <span class="grow"></span>
+        <button v-if="activeSessionId" class="btn sm" :title="t('chat.share')" @click="openShare">
+          {{ t('chat.share') }}
+        </button>
       </div>
 
       <!-- 消息区 -->
       <div class="chat-area" ref="chatAreaRef">
-        <div v-if="!messages.length" class="chat-empty">
+        <div v-if="loadingHistory && !messages.length" class="chat-empty">
+          <p class="muted">{{ t('chat.loadingHistory') }}</p>
+        </div>
+        <div v-else-if="!messages.length" class="chat-empty">
           <p>{{ t('chat.empty1', { name: agent ? agent.name : 'Agent' }) }}</p>
           <p class="muted">{{ t('chat.empty2') }}</p>
         </div>
-        <div
-          v-for="(msg, i) in messages"
-          :key="i"
-          class="chat-msg"
-          :class="msg.role"
-        >
+        <div v-for="(msg, i) in messages" :key="i" class="chat-msg" :class="msg.role">
           <div class="chat-msg-bubble">
             <div v-if="msg.role === 'assistant'" class="chat-msg-md" v-html="renderMarkdown(msg.content)"></div>
             <pre v-else class="chat-msg-text">{{ msg.content }}</pre>
@@ -280,9 +517,57 @@ watch(() => location.hash, () => {
           :disabled="sending"
           @keydown="onKeydown"
         ></textarea>
+        <button
+          v-if="sending"
+          class="btn chat-stop-btn"
+          :disabled="!activeTurnId || canceling"
+          :title="t('chat.stop')"
+          @click="stopTurn"
+        >
+          {{ canceling ? t('chat.canceling') : t('chat.stop') }}
+        </button>
         <button class="btn primary chat-send-btn" :disabled="sending || !prompt.trim()" @click="send">
           {{ sending ? t('chat.sending') : t('chat.send') }}
         </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 会话分享弹窗 -->
+  <div v-if="shareModal" class="modal-mask" @click.self="shareModal = false">
+    <div class="modal">
+      <div class="modal-hd">{{ t('chat.shareTitle') }}</div>
+      <p class="muted" style="font-size: 12.5px; margin: 4px 0 10px">
+        {{ t('chat.shareDesc') }}
+      </p>
+      <div v-if="shareToken">
+        <div class="row" style="gap: 6px">
+          <input :value="shareUrl()" readonly style="flex: 1; font-size: 12px" @click="$event.target.select()" />
+          <button class="btn sm" @click="copyShareUrl">{{ t('common.copy') }}</button>
+        </div>
+        <p v-if="shareExpiresAt" class="muted" style="font-size: 12px; margin-top: 6px">
+          {{ t('chat.shareExpires', { at: fmtTime(shareExpiresAt) }) }}
+        </p>
+        <div class="row" style="justify-content: flex-end; margin-top: 12px">
+          <button class="btn sm danger" :disabled="shareBusy" @click="revokeShare">{{ t('chat.shareRevoke') }}</button>
+          <button class="btn" @click="shareModal = false">{{ t('common.close') }}</button>
+        </div>
+      </div>
+      <div v-else>
+        <label class="muted" style="font-size: 12.5px">{{ t('chat.shareTtl') }}</label>
+        <div class="row" style="margin-top: 6px">
+          <select v-model="shareTtl">
+            <option :value="3600">{{ t('chat.ttl1h') }}</option>
+            <option :value="86400">{{ t('chat.ttl1d') }}</option>
+            <option :value="604800">{{ t('chat.ttl7d') }}</option>
+            <option :value="2592000">{{ t('chat.ttl30d') }}</option>
+          </select>
+          <span class="grow"></span>
+          <button class="btn" @click="shareModal = false">{{ t('common.cancel') }}</button>
+          <button class="btn primary" :disabled="shareBusy" @click="genShare">
+            {{ shareBusy ? t('common.loading') : t('chat.shareGenerate') }}
+          </button>
+        </div>
       </div>
     </div>
   </div>

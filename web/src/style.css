@@ -859,3 +859,53 @@ label.fld {
   background: rgba(220, 38, 38, 0.08);
   color: var(--err);
 }
+
+/* ---------- 停止按钮 ---------- */
+.chat-stop-btn {
+  min-width: 72px;
+  padding: 8px 12px;
+  border-radius: 8px;
+}
+
+/* ---------- 公开只读会话分享页 ---------- */
+.shared-page {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  background: var(--bg);
+}
+.shared-topbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--border);
+  background: var(--panel);
+  font-size: 13px;
+}
+.shared-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 16px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  width: 100%;
+  max-width: 900px;
+  margin: 0 auto;
+}
+.shared-meta {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 14px;
+}
+.shared-turn {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.shared-footer {
+  border-top: 1px solid var(--border);
+  background: var(--panel);
+}

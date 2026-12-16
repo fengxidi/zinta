@@ -102,19 +102,89 @@ export async function detectAdmin() {
   }
 }
 
+/** Parse an error response body into an ApiError. */
+async function errorFromResponse(res) {
+  const text = await res.text()
+  let data = null
+  try { data = JSON.parse(text) } catch { data = null }
+  const code = (data && data.error && data.error.code) || 'http_' + res.status
+  const message = (data && data.error && data.error.message) || res.statusText
+  return new ApiError(code, message, res.status)
+}
+
+/**
+ * Read an NDJSON response, invoking onEvent for each non-terminal frame.
+ * Returns {endFrame, lastSeq, count}.
+ */
+async function readNDJSON(res, onEvent) {
+  const reader = res.body.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ''
+  let endFrame = null
+  let lastSeq = 0
+  let count = 0
+
+  const consume = (line) => {
+    const trimmed = line.trim()
+    if (!trimmed) return
+    let obj
+    try { obj = JSON.parse(trimmed) } catch { return }
+    if (obj.type === 'end') {
+      endFrame = obj
+      return
+    }
+    if (obj.seq) lastSeq = Math.max(lastSeq, obj.seq)
+    count++
+    if (onEvent) onEvent(obj)
+  }
+
+  while (true) {
+    const { done, value } = await reader.read()
+    if (done) break
+    buffer += decoder.decode(value, { stream: true })
+    const lines = buffer.split('\n')
+    buffer = lines.pop() // keep the unfinished line
+    for (const line of lines) consume(line)
+  }
+  if (buffer.trim()) consume(buffer)
+  return { endFrame, lastSeq, count }
+}
+
+/** Read an authenticated NDJSON endpoint (GET). */
+async function getNDJSON(path, onEvent, signal) {
+  let res
+  try {
+    res = await fetch(path, {
+      headers: { Authorization: 'Bearer ' + getToken(), Accept: 'application/x-ndjson' },
+      signal,
+    })
+  } catch (e) {
+    if (e && e.name === 'AbortError') throw e
+    throw new ApiError('network_error', t('api.networkError', { msg: e.message }), 0)
+  }
+  if (res.status === 401) {
+    if (onUnauthorized) onUnauthorized()
+    throw new ApiError('unauthorized', t('api.unauthorized'), 401)
+  }
+  if (!res.ok) throw await errorFromResponse(res)
+  return readNDJSON(res, onEvent)
+}
+
 /**
  * 向 chat 端点发送消息并逐行读取 NDJSON 流式响应。
  * @param {string} path - API 路径,如 /api/v1/agents/{id}/messages
  * @param {object} body - 请求体 {prompt, sessionId?}
  * @param {function} onEvent - 每收到一个事件时调用(event) => void
+ * @param {object} opts - {idempotencyKey?: string, onStart?: ({turnId, sessionId, replayed}) => void}
  * @returns {Promise<object>} end frame 对象 {type:'end', turnId, sessionId, status, error?}
  */
-export async function streamMessage(path, body, onEvent) {
+export async function streamMessage(path, body, onEvent, opts = {}) {
   const headers = {
     Authorization: 'Bearer ' + getToken(),
     'Content-Type': 'application/json',
     Accept: 'application/x-ndjson',
   }
+  if (opts.idempotencyKey) headers['Idempotency-Key'] = opts.idempotencyKey
 
   let res
   try {
@@ -127,53 +197,92 @@ export async function streamMessage(path, body, onEvent) {
     if (onUnauthorized) onUnauthorized()
     throw new ApiError('unauthorized', t('api.unauthorized'), 401)
   }
-  if (!res.ok) {
-    const text = await res.text()
-    let data = null
-    try { data = JSON.parse(text) } catch { data = null }
-    const code = (data && data.error && data.error.code) || 'http_' + res.status
-    const message = (data && data.error && data.error.message) || res.statusText
-    throw new ApiError(code, message, res.status)
+  if (!res.ok) throw await errorFromResponse(res)
+
+  if (opts.onStart) {
+    opts.onStart({
+      turnId: res.headers.get('X-Turn-Id') || '',
+      sessionId: res.headers.get('X-Session-Id') || '',
+      replayed: res.headers.get('X-Idempotent-Replay') === 'true',
+    })
   }
 
-  const reader = res.body.getReader()
-  const decoder = new TextDecoder()
-  let buffer = ''
-  let endFrame = null
-
-  while (true) {
-    const { done, value } = await reader.read()
-    if (done) break
-    buffer += decoder.decode(value, { stream: true })
-
-    const lines = buffer.split('\n')
-    buffer = lines.pop() // 保留未完成的行
-
-    for (const line of lines) {
-      const trimmed = line.trim()
-      if (!trimmed) continue
-      let obj
-      try { obj = JSON.parse(trimmed) } catch { continue }
-      if (obj.type === 'end') {
-        endFrame = obj
-      } else if (onEvent) {
-        onEvent(obj)
-      }
-    }
-  }
-
-  // 处理 buffer 中剩余内容
-  if (buffer.trim()) {
-    try {
-      const obj = JSON.parse(buffer.trim())
-      if (obj.type === 'end') endFrame = obj
-      else if (onEvent) onEvent(obj)
-    } catch { /* ignore */ }
-  }
-
+  const { endFrame } = await readNDJSON(res, onEvent)
   if (!endFrame) {
     throw new ApiError('stream_error', t('api.streamError'), 0)
   }
+  return endFrame
+}
+
+/**
+ * Replay (or live-attach to) a turn's events from `after`. Follows pagination
+ * when the server truncated the response (no end frame), so callers always
+ * observe every event and the terminal end frame.
+ */
+export async function replayTurnEvents(turnId, onEvent, { after = 0, limit = 5000, signal } = {}) {
+  let cursor = after
+  let lastEnd = null
+  for (;;) {
+    const q = new URLSearchParams({ limit: String(limit) })
+    if (cursor) q.set('after', String(cursor))
+    const { endFrame, lastSeq } = await getNDJSON(
+      `/api/v1/turns/${encodeURIComponent(turnId)}/events?${q.toString()}`,
+      onEvent,
+      signal,
+    )
+    if (endFrame) lastEnd = endFrame
+    if (endFrame || lastSeq <= cursor) return lastEnd || endFrame
+    cursor = lastSeq
+  }
+}
+
+/** Paginated turn list of one of the caller's sessions. */
+export async function listSessionTurns(sessionId, { limit = 100, cursor = '' } = {}) {
+  const q = new URLSearchParams({ limit: String(limit) })
+  if (cursor) q.set('cursor', cursor)
+  return api(`/api/v1/sessions/${encodeURIComponent(sessionId)}/turns?${q.toString()}`)
+}
+
+/** Request cancellation of a running turn. */
+export async function cancelTurn(turnId) {
+  return api(`/api/v1/turns/${encodeURIComponent(turnId)}/cancel`, { method: 'POST' })
+}
+
+/** Create / rotate the expiring read-only share link of a session. */
+export async function shareSession(sessionId, ttlSeconds) {
+  return api(`/api/v1/sessions/${encodeURIComponent(sessionId)}/share`, {
+    method: 'PUT',
+    body: { ttlSeconds },
+  })
+}
+
+/** Revoke the share link of a session. */
+export async function unshareSession(sessionId) {
+  await api(`/api/v1/sessions/${encodeURIComponent(sessionId)}/share`, { method: 'DELETE' })
+}
+
+/** Public capability document (no auth). */
+export async function fetchMeta() {
+  const res = await fetch('/api/v1/meta')
+  if (!res.ok) throw await errorFromResponse(res)
+  return res.json()
+}
+
+/** Public read-only session transcript (no auth). */
+export async function fetchSharedSession(token) {
+  const res = await fetch(`/api/v1/shared/sessions/${encodeURIComponent(token)}`)
+  if (!res.ok) throw await errorFromResponse(res)
+  return res.json()
+}
+
+/** Public replay of one turn's events (no auth; terminal turns end with `end`). */
+export async function replaySharedTurnEvents(token, turnId, onEvent) {
+  const res = await fetch(
+    `/api/v1/shared/sessions/${encodeURIComponent(token)}/turns/${encodeURIComponent(turnId)}/events`,
+    { headers: { Accept: 'application/x-ndjson' } },
+  )
+  if (!res.ok) throw await errorFromResponse(res)
+  const { endFrame } = await readNDJSON(res, onEvent)
   return endFrame
 }
 

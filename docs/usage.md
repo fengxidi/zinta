@@ -169,7 +169,8 @@ B 的 Claude 会话中即出现三个工具:
 Hub 内置管理面板(Vue3,静态资源已嵌入 agentctl 二进制),浏览器访问 `https://hub.example.com/ui/` 即可(本地冒烟: `http://127.0.0.1:7788/ui/`)。
 
 - **登录**:三种方式并存——① 「使用 SSO 登录」(hub 配置 OIDC/Keycloak 后显示,按钮名为 `--oidc-name`);② 「使用 GitHub 登录」(配置后显示);③ 输入 token(用户 key `agt_…` 或 hub 的 admin token)。OIDC/GitHub 首次登录自动建号。凭证仅保存在本浏览器 localStorage。
-- **普通用户**:概览(可见范围统计)、Agents(查看/检查/删除自己的 agent;private agent 可「分享」给指定用户)、凭证(自助管理 API key)。
+- **普通用户**:概览(可见范围统计 + Hub 版本)、Agents(查看/检查/删除自己的 agent;owner 可编辑配置与执行策略(每会话最大轮数、单轮最长时长);private agent 可「分享」给指定用户)、凭证(自助管理 API key,创建时可勾选 `mcp:read` / `mcp:chat` 限定 MCP 权限)。
+- **对话页**:切换会话时自动回放持久化的历史 turns 与事件;运行中可点「停止」取消;顶栏「分享」可生成带有效期的只读会话链接(`/ui/#/shared?token=ss_…`,打开者无需登录,到期自动失效);每次发送带幂等键,重试不会产生重复 turn。
 - **admin token**:额外获得 Runners(连接时长/流量/认领列表)、审计(流水查询与过滤)、用户(用户列表、创建用户、禁用/启用、删除(级联)、签发 runner key;一次性 token 复制)、以及凭证页的「全部用户凭证」总览(按用户过滤/吊销任意 key;**不返回也不可回显 token**)。
 
 面板与 CLI/MCP 共用同一套 REST API 与鉴权:页面本身不含数据,所有数据请求都需有效 token;前端源码在 `web/`(开发 `make web-dev`,构建 `make web-build`,产物由 Go embed 提交进仓库)。

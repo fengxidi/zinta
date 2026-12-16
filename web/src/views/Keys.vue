@@ -14,6 +14,8 @@ const err = ref('')
 const newName = ref('')
 const creating = ref(false)
 const createdToken = ref('')
+const newScopes = ref([])
+const SCOPE_OPTIONS = ['mcp:read', 'mcp:chat']
 
 // admin:全量用户凭证总览
 const adminKeys = ref([])
@@ -52,9 +54,11 @@ async function doCreateKey(scope) {
   try {
     const body = { name }
     if (scope) body.scope = scope
+    if (scope !== 'runner' && newScopes.value.length) body.scopes = [...newScopes.value]
     const res = await api('/api/v1/api-keys', { method: 'POST', body })
     createdToken.value = res.token
     newName.value = ''
+    newScopes.value = []
     toast(t('keys.created'), 'ok')
     load()
   } catch (e) {
@@ -127,6 +131,14 @@ onMounted(() => {
           {{ t('keys.createRunnerBtn') }}
         </button>
       </div>
+      <div class="row" style="margin-top: 8px; gap: 10px">
+        <span class="muted" style="font-size: 12px">{{ t('keys.scopesLabel') }}</span>
+        <label v-for="sc in SCOPE_OPTIONS" :key="sc" style="font-size: 12px; display: flex; align-items: center; gap: 4px">
+          <input v-model="newScopes" type="checkbox" :value="sc" />
+          {{ sc }}
+        </label>
+        <span class="hint">{{ t('keys.scopesHint') }}</span>
+      </div>
 
       <div v-if="createdToken" class="tokenbox">
         <strong>{{ t('keys.generatedTitle') }}</strong>
@@ -155,7 +167,11 @@ onMounted(() => {
         <tr v-for="k in keys" :key="k.id">
           <td class="mono">{{ k.id }}</td>
           <td>{{ k.name }}</td>
-          <td><span class="badge">{{ k.scope }}</span></td>
+          <td>
+            <span class="badge">{{ k.scope }}</span>
+            <span v-for="sc in (k.scopes || [])" :key="sc" class="badge" style="margin-left: 4px">{{ sc }}</span>
+            <span v-if="k.scope === 'user' && !(k.scopes && k.scopes.length)" class="muted" style="font-size: 11px; margin-left: 4px">{{ t('keys.scopeFull') }}</span>
+          </td>
           <td class="muted">{{ fmtTime(k.createdAt) }}</td>
           <td class="muted">{{ k.lastUsedAt ? fmtTime(k.lastUsedAt) : t('keys.neverUsed') }}</td>
           <td>
@@ -199,7 +215,11 @@ onMounted(() => {
           <td>{{ v.userName }}</td>
           <td class="mono">{{ v.key.id }}</td>
           <td>{{ v.key.name }}</td>
-          <td><span class="badge">{{ v.key.scope }}</span></td>
+          <td>
+            <span class="badge">{{ v.key.scope }}</span>
+            <span v-for="sc in (v.key.scopes || [])" :key="sc" class="badge" style="margin-left: 4px">{{ sc }}</span>
+            <span v-if="v.key.scope === 'user' && !(v.key.scopes && v.key.scopes.length)" class="muted" style="font-size: 11px; margin-left: 4px">{{ t('keys.scopeFull') }}</span>
+          </td>
           <td class="muted">{{ fmtTime(v.key.createdAt) }}</td>
           <td class="muted">{{ v.key.lastUsedAt ? fmtTime(v.key.lastUsedAt) : t('keys.neverUsed') }}</td>
           <td>

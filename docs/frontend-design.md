@@ -94,4 +94,22 @@ internal/hubui/
 
 - **M1(已完成 2026-09-16)**:Vue3 工程 + hubui embed 静态路由 + 登录 + 概览 + Agents + Runners + 审计 + 用户 + 凭证 + e2e 断言(TestUIServed)。
 - **后续扩展(已完成 2026-09-17)**:GitHub OAuth 与通用 OIDC(Keycloak)登录接入(见 [github-auth-design.md](github-auth-design.md) / [oidc-auth-design.md](oidc-auth-design.md))。
-- **M2(可选,后续)**:Runners/审计/用户页细化、概览轮询、对话试用页(流式渲染 `POST /agents/{id}/messages`)。
+- **M2(已完成)**:概览轮询、对话页(流式渲染 `POST /agents/{id}/messages`)。
+- **M3(已完成 2026-12-16)**:与后端 F1–F6 能力同步,见 §9。
+
+## 9. 对话与 MCP 能力同步(2026-12-16)
+
+后端 F1–F6(durable turns、幂等键、capabilities、agent 执行策略、会话只读分享、MCP OAuth/scopes、ACP adapter)完成后,Web 控制台补齐:
+
+| 功能 | 前端位置 | 端点 |
+| --- | --- | --- |
+| 会话历史回放 | Chat 页切换会话时按 `seq` 回放 turns 与事件;运行中 turn 自动 attach;超过分页上限时用 `after` 续读 | `GET /api/v1/sessions/{id}/turns`、`GET /api/v1/turns/{id}/events` |
+| 停止运行中的 turn | 输入区「停止」按钮;turnId 来自响应头 `X-Turn-Id` 或事件 `turnId` | `POST /api/v1/turns/{id}/cancel` |
+| 幂等发送 | 每次发送生成 UUID 作为 `Idempotency-Key` | `POST .../messages` 请求头 |
+| 会话分享 | Chat 顶栏「分享」弹窗:有效期(1h/24h/7d/30d)、生成/复制/撤销;会话列表显示 🔗 | `PUT/DELETE /api/v1/sessions/{id}/share` |
+| 公开只读页 | `#/shared?token=ss_...` 独立渲染(无需登录),按 turn 回放只读转录;复用对话消息样式 | `GET /api/v1/shared/sessions/{token}` 及其 `/turns/{id}/events` |
+| 执行策略 | Agents 页 owner 操作「策略」弹窗(每会话最大轮数、单轮最长秒数);配置列显示策略摘要 | `PATCH /api/v1/agents/{id}` 带 `{policy}` |
+| MCP scopes | 凭证页创建 key 时勾选 `mcp:read` / `mcp:chat`;列表展示 scopes,空 = 完整权限 | `POST /api/v1/api-keys` 带 `{scopes}` |
+| Hub 版本 | 概览页读取能力文档显示 `Hub {version} · protocol v{n}` | `GET /api/v1/meta`(免鉴权) |
+
+新增 `web/src/markdown.js`(Chat 与 Shared 共用的 marked + highlight 配置)与 `web/src/views/Shared.vue`;`api.js` 新增 `streamMessage(..., { idempotencyKey, onStart })`、`replayTurnEvents`、`listSessionTurns`、`cancelTurn`、`shareSession`、`unshareSession`、`fetchMeta`、`fetchSharedSession`、`replaySharedTurnEvents`。构建产物仍提交进 `internal/hubui/static/`。

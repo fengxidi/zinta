@@ -257,6 +257,59 @@ function applyModelPreset(model) {
   }
 }
 
+// ---- Agent 执行策略 ----
+
+const policyTarget = ref(null)
+const policyTurns = ref(0)
+const policyDuration = ref(0)
+const policyBusy = ref(false)
+
+function openPolicy(a) {
+  policyTarget.value = a
+  policyTurns.value = a.policy?.maxTurnsPerSession || 0
+  policyDuration.value = a.policy?.maxDurationSeconds || 0
+}
+
+function fmtDuration(sec) {
+  if (sec % 3600 === 0) return sec / 3600 + 'h'
+  if (sec % 60 === 0) return sec / 60 + 'm'
+  return sec + 's'
+}
+
+function policySummary(a) {
+  const p = a.policy || {}
+  const parts = []
+  if (p.maxTurnsPerSession) parts.push(t('agents.policyTurns', { n: p.maxTurnsPerSession }))
+  if (p.maxDurationSeconds) parts.push(t('agents.policyDuration', { v: fmtDuration(p.maxDurationSeconds) }))
+  return parts.join(' ')
+}
+
+async function savePolicy() {
+  if (!policyTarget.value) return
+  const turns = Number(policyTurns.value)
+  const duration = Number(policyDuration.value)
+  if (!Number.isInteger(turns) || turns < 0 || turns > 100000 ||
+      !Number.isInteger(duration) || duration < 0 || duration > 86400) {
+    toast(t('agents.policyInvalid'), 'err')
+    return
+  }
+  policyBusy.value = true
+  try {
+    const updated = await api(`/api/v1/agents/${policyTarget.value.id}`, {
+      method: 'PATCH',
+      body: { policy: { maxTurnsPerSession: turns, maxDurationSeconds: duration } },
+    })
+    const idx = agents.value.findIndex((x) => x.id === updated.id)
+    if (idx >= 0) agents.value[idx] = updated
+    policyTarget.value = null
+    toast(t('agents.policySaved'), 'ok')
+  } catch (e) {
+    toast(e.message, 'err')
+  } finally {
+    policyBusy.value = false
+  }
+}
+
 function cfgSummary(a) {
   const native = a.conn?.native
   if (!native) return '-'
@@ -323,7 +376,10 @@ onMounted(() => load(''))
             <span class="mono">{{ a.owner }}/{{ a.name }}</span>
           </td>
           <td><span class="badge">{{ a.type }}</span></td>
-          <td class="mono" style="font-size: 12px; max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap" :title="cfgSummary(a)">{{ cfgSummary(a) }}</td>
+          <td class="mono" style="font-size: 12px; max-width: 180px; overflow: hidden; text-overflow: ellipsis">
+            <div :title="cfgSummary(a)">{{ cfgSummary(a) }}</div>
+            <div v-if="policySummary(a)" class="muted" style="font-size: 11px; font-family: inherit">{{ policySummary(a) }}</div>
+          </td>
           <td>
             <span class="dot" :class="statusClass(a.status)"></span>{{ a.status }}
           </td>
@@ -361,6 +417,7 @@ onMounted(() => load(''))
               </svg>
             </button>
             <template v-if="isOwner(a)">
+              <button class="btn sm" style="margin-left: 4px" :title="t('agents.policy')" @click="openPolicy(a)">{{ t('agents.policy') }}</button>
               <button class="btn sm" style="margin-left: 4px" @click="checkAgent(a)">{{ t('agents.check') }}</button>
               <button v-if="a.visibility !== 'public'" class="btn sm" style="margin-left: 4px" @click="openShare(a)">{{ t('agents.share') }}</button>
               <button class="btn sm danger" style="margin-left: 4px" @click="removeAgent(a)">{{ t('common.delete') }}</button>
@@ -482,6 +539,31 @@ onMounted(() => load(''))
         <button class="btn" @click="editCfgTarget = null">{{ t('common.cancel') }}</button>
         <button class="btn primary" :disabled="editCfgBusy" @click="saveCfg">
           {{ editCfgBusy ? t('common.loading') : t('common.confirm') }}
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 执行策略弹窗 -->
+  <div v-if="policyTarget" class="modal-mask" @click.self="policyTarget = null">
+    <div class="modal" style="width: 460px">
+      <div class="modal-hd">{{ t('agents.policyTitle', { name: policyTarget.name }) }}</div>
+      <p class="muted" style="font-size: 12.5px; margin: 4px 0 12px">{{ t('agents.policyHint') }}</p>
+      <div class="row">
+        <label style="font-size: 12.5px; min-width: 180px">{{ t('agents.policyMaxTurns') }}</label>
+        <input v-model.number="policyTurns" type="number" min="0" max="100000" step="1" style="width: 120px" />
+      </div>
+      <p class="muted" style="font-size: 11.5px; margin: 2px 0 10px">{{ t('agents.policyMaxTurnsHint') }}</p>
+      <div class="row">
+        <label style="font-size: 12.5px; min-width: 180px">{{ t('agents.policyMaxDuration') }}</label>
+        <input v-model.number="policyDuration" type="number" min="0" max="86400" step="1" style="width: 120px" />
+        <span class="muted" style="font-size: 11.5px">s</span>
+      </div>
+      <p class="muted" style="font-size: 11.5px; margin: 2px 0 10px">{{ t('agents.policyMaxDurationHint') }}</p>
+      <div class="row" style="justify-content: flex-end; margin-top: 6px">
+        <button class="btn" @click="policyTarget = null">{{ t('common.cancel') }}</button>
+        <button class="btn primary" :disabled="policyBusy" @click="savePolicy">
+          {{ policyBusy ? t('common.loading') : t('common.confirm') }}
         </button>
       </div>
     </div>
