@@ -76,7 +76,9 @@ func (s *Server) handleGetSession(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, session)
 }
 
-// handleCloseSession implements DELETE /api/v1/sessions/{id}.
+// handleCloseSession implements POST /api/v1/sessions/{id}/close. Closing is
+// the pause semantic: the session stays listed (with status "closed"), keeps
+// its transcript and refuses further turns.
 func (s *Server) handleCloseSession(w http.ResponseWriter, r *http.Request) {
 	u := userOf(r)
 	session, err := s.st.SessionByID(r.Context(), r.PathValue("id"))
@@ -90,4 +92,30 @@ func (s *Server) handleCloseSession(w http.ResponseWriter, r *http.Request) {
 	}
 	session.Status = protocol.SessionClosed
 	writeJSON(w, http.StatusOK, session)
+}
+
+// handleDeleteSession implements DELETE /api/v1/sessions/{id}: the destructive
+// counterpart of close. It refuses to delete while a turn is running so the
+// transcript cannot disappear mid-write (design §7.1.6).
+func (s *Server) handleDeleteSession(w http.ResponseWriter, r *http.Request) {
+	u := userOf(r)
+	session, err := s.st.SessionByID(r.Context(), r.PathValue("id"))
+	if err != nil || session.UserID != u.ID {
+		s.writeErr(w, r, protocol.ErrNotFound)
+		return
+	}
+	if s.chat.Busy(session.ID) {
+		s.writeErr(w, r, fmt.Errorf("%w: session has a running turn; stop it first", protocol.ErrBusy))
+		return
+	}
+	if err := s.st.DeleteSession(r.Context(), session.ID); err != nil {
+		s.writeErr(w, r, err)
+		return
+	}
+	s.audit(protocol.AuditEntry{
+		At: protocol.Now(), UserID: u.ID, Action: protocol.AuditSessionDeleted,
+		Target: session.ID, IP: clientIP(r),
+		Meta: map[string]any{"agent": session.AgentID},
+	})
+	w.WriteHeader(http.StatusNoContent)
 }

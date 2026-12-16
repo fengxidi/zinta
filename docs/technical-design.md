@@ -136,7 +136,7 @@ Token 形态 `agt_<32B base62>`,只存哈希;创建时明文**仅展示一次**�
 }
 ```
 
-会话状态机:`active → (DELETE /sessions/{id} | agent 注销级联) closed`。`nativeSessionId` 首轮 `result` 事件后由 adapter 回填并持久化(hub 侧),续话透传给 runner —— 这是 §0 实测的 claude `--resume` / opencode `-s` 能力的中心化管理。
+会话状态机:`active → (POST /sessions/{id}/close | agent 注销级联) closed`;`DELETE /sessions/{id}` 是独立的破坏性删除(§7.1.9)。`nativeSessionId` 首轮 `result` 事件后由 adapter 回填并持久化(hub 侧),续话透传给 runner —— 这是 §0 实测的 claude `--resume` / opencode `-s` 能力的中心化管理。
 
 ### 3.4 Turn + Audit
 
@@ -538,7 +538,9 @@ import (
 | GET/PATCH/DELETE | `/agents/{id}`                                                                 | owner 才可写;DELETE 有 active session → 409(`?force` 级联关闭) |
 | POST             | `/agents/{id}/check`                                                           | owner/runner 触发实时健康检查                                  |
 | POST             | `/agents/{id}/messages`                                                        | 一次性提问 → **200 NDJSON**(`Event` 逐行 + 结束帧);幂等见 §7.1.6 |
-| POST             | `/sessions` / GET `/sessions` / GET `/sessions/{id}` / DELETE `/sessions/{id}` | 会话管理                                                       |
+| POST             | `/sessions` / GET `/sessions` / GET `/sessions/{id}`                           | 会话管理                                                       |
+| POST             | `/sessions/{id}/close`                                                         | 暂停会话:保留记录、拒绝新 turn(§7.1.9)                        |
+| DELETE           | `/sessions/{id}`                                                               | 删除会话及其 turn/事件;运行中 409 busy(§7.1.9)                |
 | POST             | `/sessions/{id}/messages`                                                      | 续轮 → NDJSON;同 session 并发 turn → 409 busy;幂等见 §7.1.6    |
 | GET              | `/sessions/{id}/turns`                                                         | 会话内 turn 列表(新→旧,分页,§7.1.1)                          |
 | PUT/DELETE       | `/sessions/{id}/share`                                                         | 生成/撤销只读分享链接(§7.1.7)                                  |
@@ -618,6 +620,13 @@ POST /api/v1/agents/ag-k3f9d2/messages
   - prompt 与 `request_hash` 不一致 → 409 `conflict`(同 key 换请求视为客户端 bug)。
 - 并发竞争由主键唯一性解决:插入冲突时读取已存在记录并回放,不需要分布式锁。
 - 语义边界:重放的是**原始 turn 的完整输出**,不是"再执行一次";因此若 agent 有副作用,重试也不会重复触发。turn 只允许一个并发请求,幂等与 `409 busy` 不冲突(重试不持锁)。
+
+#### 7.1.9 会话生命周期:暂停与删除
+
+- **暂停 = `POST /sessions/{id}/close`**(owner):`status` 置 `closed`,会话与其 turn/事件仍可读、仍出现在会话列表(默认折叠);对已暂停会话续轮返回 409 `session_closed`。CLI 为 `agentctl sessions close`,Web 会话列表的 ⏸ 按钮走此接口。
+- **删除 = `DELETE /sessions/{id}`**(owner,破坏性):同一事务内按 `turn_events → turns → sessions` 顺序删除(MySQL 无外键,手工级联;MemStore 同语义)。删除后 `GET /sessions/{id}`、`GET /turns/{id}` 及其事件回放均为 404;审计写 `session_deleted`(meta 带 agent id)。
+- **运行中拒删**:hub 的 `chatrunner` 进程内 busy 表是单副本 hub 的权威判据,有 turn 运行时返回 409 `busy`,提示先调 `POST /turns/{id}/cancel` 停止再删,避免转录写到一半被清掉。
+- **兼容性**:旧的 `DELETE /sessions/{id}` 语义从"关闭"改为"删除",关闭迁移到 `POST /sessions/{id}/close`;管理台与 CLI 已同步(`sessions close` = 暂停,新增 `sessions delete`)。
 
 #### 7.1.4 错误响应与状态映射
 

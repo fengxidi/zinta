@@ -107,6 +107,7 @@ internal/hubui/
 | 停止运行中的 turn | 输入区「停止」按钮;turnId 来自响应头 `X-Turn-Id` 或事件 `turnId` | `POST /api/v1/turns/{id}/cancel` |
 | 幂等发送 | 每次发送生成 UUID 作为 `Idempotency-Key` | `POST .../messages` 请求头 |
 | 会话分享 | Chat 顶栏「分享」弹窗:有效期(1h/24h/7d/30d)、生成/复制/撤销;会话列表显示 🔗 | `PUT/DELETE /api/v1/sessions/{id}/share` |
+| 会话暂停/删除 | 会话列表 ⏸ = 暂停(记录保留、拒绝新消息,灰显 +「已暂停」徽章),× = 删除(二次确认);「显示已暂停 (n)」开关;暂停会话的输入框禁用 | `POST /api/v1/sessions/{id}/close`、`DELETE /api/v1/sessions/{id}` |
 | 公开只读页 | `#/shared?token=ss_...` 独立渲染(无需登录),按 turn 回放只读转录;复用对话消息样式 | `GET /api/v1/shared/sessions/{token}` 及其 `/turns/{id}/events` |
 | 执行策略 | Agents 页 owner 操作「策略」弹窗(每会话最大轮数、单轮最长秒数);配置列显示策略摘要 | `PATCH /api/v1/agents/{id}` 带 `{policy}` |
 | MCP scopes | 凭证页创建 key 时勾选 `mcp:read` / `mcp:chat`;列表展示 scopes,空 = 完整权限 | `POST /api/v1/api-keys` 带 `{scopes}` |

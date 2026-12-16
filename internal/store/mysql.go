@@ -803,6 +803,30 @@ func (m *MySQL) CloseSession(ctx context.Context, id string) error {
 	return nil
 }
 
+// DeleteSession removes a session with its turns and persisted events. Like
+// DeleteAgent it deletes children explicitly: a database bootstrapped by
+// AutoMigrate alone has no foreign keys (design §3.6).
+func (m *MySQL) DeleteSession(ctx context.Context, id string) error {
+	return m.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Exec(`DELETE FROM turn_events WHERE turn_id IN (
+			SELECT id FROM turns WHERE session_id = ?
+		)`, id).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("session_id = ?", id).Delete(&protocol.Turn{}).Error; err != nil {
+			return err
+		}
+		res := tx.Where("id = ?", id).Delete(&protocol.Session{})
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected == 0 {
+			return wrapNotFound(fmt.Sprintf("session %q", id))
+		}
+		return nil
+	})
+}
+
 func (m *MySQL) SetSessionShare(ctx context.Context, sessionID, token string, expires *time.Time) error {
 	var tokenVal any
 	if token != "" {

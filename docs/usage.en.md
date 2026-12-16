@@ -130,7 +130,8 @@ agentctl unregister <name> [--force]
 agentctl agents                          # Your agents, including IDs and last-check status
 agentctl sessions list [--agent alice/my-claude]
 agentctl sessions show cs-7f3a9c
-agentctl sessions close cs-7f3a9c
+agentctl sessions close cs-7f3a9c     # pause: keeps the transcript, refuses new turns
+agentctl sessions delete cs-7f3a9c    # delete: removes turns and events (stop a running turn first)
 agentctl sessions share cs-7f3a9c --ttl 24h   # expiring read-only transcript link
 agentctl sessions unshare cs-7f3a9c           # revoke the link
 agentctl api-key create laptop           # The new token is shown only once

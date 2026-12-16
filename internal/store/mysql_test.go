@@ -100,6 +100,38 @@ func mkTurn(t *testing.T, st *store.MySQL, ctx context.Context, id, sessionID st
 	}
 }
 
+// TestDeleteSessionRemovesTurnsAndEvents verifies the manual cascade: a
+// session delete also removes its turns and persisted turn events.
+func TestDeleteSessionRemovesTurnsAndEvents(t *testing.T) {
+	st, _, ctx := newTestMySQL(t)
+	at := protocol.Now()
+	owner := mkUser(t, st, ctx, "del-owner", at)
+	ag := mkAgent(t, st, ctx, owner, "del-agent")
+	mkSession(t, st, ctx, "cs-del", ag, owner, at)
+	mkTurn(t, st, ctx, "tn-del", "cs-del", 1, at)
+	if err := st.AppendTurnEvent(ctx, protocol.TurnEvent{
+		TurnID: "tn-del", Seq: 1, Type: string(protocol.EventText), Text: "hi", CreatedAt: at,
+	}); err != nil {
+		t.Fatalf("append event: %v", err)
+	}
+
+	if err := st.DeleteSession(ctx, "cs-del"); err != nil {
+		t.Fatalf("delete session: %v", err)
+	}
+	if _, err := st.SessionByID(ctx, "cs-del"); err == nil {
+		t.Fatal("session still present after delete")
+	}
+	if _, err := st.TurnByID(ctx, "tn-del"); err == nil {
+		t.Fatal("turn still present after session delete")
+	}
+	if events, err := st.ListTurnEvents(ctx, "tn-del", 0, 10); err != nil || len(events) != 0 {
+		t.Fatalf("events after delete = %d, err %v", len(events), err)
+	}
+	if err := st.DeleteSession(ctx, "cs-del"); err == nil {
+		t.Fatal("deleting a missing session should fail")
+	}
+}
+
 // TestCursorPaginationStaysInScope guards the SQL grouping of the cursor
 // predicate: `scope AND (created_at < c OR (created_at = c AND id < i))` must
 // not degrade to `scope AND created_at < c OR (...)` which would return rows

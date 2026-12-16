@@ -248,6 +248,16 @@ export async function cancelTurn(turnId) {
   return api(`/api/v1/turns/${encodeURIComponent(turnId)}/cancel`, { method: 'POST' })
 }
 
+/** Pause a session: the transcript is kept and further turns are refused. */
+export async function pauseSession(sessionId) {
+  return api(`/api/v1/sessions/${encodeURIComponent(sessionId)}/close`, { method: 'POST' })
+}
+
+/** Permanently delete a session together with its transcript. */
+export async function deleteSession(sessionId) {
+  await api(`/api/v1/sessions/${encodeURIComponent(sessionId)}`, { method: 'DELETE' })
+}
+
 /** Create / rotate the expiring read-only share link of a session. */
 export async function shareSession(sessionId, ttlSeconds) {
   return api(`/api/v1/sessions/${encodeURIComponent(sessionId)}/share`, {

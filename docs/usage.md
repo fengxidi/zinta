@@ -122,7 +122,8 @@ agentctl unregister <name> [--force]
 agentctl agents                          # 自己的 agent 全量视图(含 lastCheck、ID)
 agentctl sessions list [--agent alice/my-claude]
 agentctl sessions show cs-7f3a9c
-agentctl sessions close cs-7f3a9c
+agentctl sessions close cs-7f3a9c     # 暂停:保留记录,拒绝新消息
+agentctl sessions delete cs-7f3a9c    # 删除:连同 turn 与事件,不可恢复(运行中需先停止)
 agentctl sessions share cs-7f3a9c --ttl 24h   # 生成只读分享链接(默认 24h,最长 720h)
 agentctl sessions unshare cs-7f3a9c           # 撤销链接
 agentctl api-key create laptop           # 输出一次性 token
@@ -259,7 +260,7 @@ fi
 | `ask` 报 `busy` | 同一会话已有进行中的 turn;等上一轮结束或 `/new` 新会话 |
 | `ask` 报 `too_many_requests` | 触发每分钟 turn 限流(默认 60/min),稍等重试 |
 | 私密 agent 搜不到 | `visibility=private` 仅 owner 可见(发现不了也调不了) |
-| 会话报 `session_closed` | 会话被 `sessions close` 关闭(或级联删除);开新会话即可 |
+| 会话报 `session_closed` | 会话被 `sessions close` 暂停;`sessions delete` 删除后开新会话 |
 | 修改 agent 配置 | 删除后重新注册(`conn.mode` 不可变);描述/可见性可用 `PATCH /agents/{id}` |
 | 输出中文乱码 | 终端编码需 UTF-8;NDJSON 模式不受影响 |
 | 想给 agent 改名 | v1 不支持 rename;unregister 后以新名字注册 |

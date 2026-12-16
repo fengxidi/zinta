@@ -7,6 +7,8 @@ import {
   replayTurnEvents,
   listSessionTurns,
   cancelTurn,
+  pauseSession,
+  deleteSession,
   shareSession,
   unshareSession,
 } from '../api.js'
@@ -28,6 +30,15 @@ const loadingHistory = ref(false)
 const activeTurnId = ref('')
 const canceling = ref(false)
 const chatAreaRef = ref(null)
+const showClosed = ref(false)
+
+const closedCount = computed(() => sessions.value.filter((s) => s.status === 'closed').length)
+const visibleSessions = computed(() =>
+  showClosed.value ? sessions.value : sessions.value.filter((s) => s.status !== 'closed'),
+)
+const activeSessionClosed = computed(
+  () => !!sessions.value.find((s) => s.id === activeSessionId.value && s.status === 'closed'),
+)
 
 // 切换会话/新建时递增:异步回放与流回调据此丢弃过期结果
 let viewToken = 0
@@ -236,15 +247,28 @@ function applyTurnStatus(msg, turn) {
   }
 }
 
-/* ---------- 关闭会话 ---------- */
-async function closeSession(s) {
+/* ---------- 暂停会话(保留记录,拒绝新消息) ---------- */
+async function pauseSessionOf(s) {
   try {
-    await api(`/api/v1/sessions/${s.id}`, { method: 'DELETE' })
+    await pauseSession(s.id)
+    const item = sessions.value.find((x) => x.id === s.id)
+    if (item) item.status = 'closed'
+    toast(t('chat.sessionPaused'), 'ok')
+  } catch (e) {
+    toast(e.message, 'err')
+  }
+}
+
+/* ---------- 删除会话(连同记录,不可恢复) ---------- */
+async function removeSession(s) {
+  if (!window.confirm(t('chat.deleteConfirm', { title: s.title || s.id }))) return
+  try {
+    await deleteSession(s.id)
     sessions.value = sessions.value.filter((x) => x.id !== s.id)
     if (activeSessionId.value === s.id) {
       await newSession()
     }
-    toast(t('chat.sessionClosed'), 'ok')
+    toast(t('chat.sessionDeleted'), 'ok')
   } catch (e) {
     toast(e.message, 'err')
   }
@@ -258,7 +282,7 @@ function newIdempotencyKey() {
 
 async function send() {
   const text = prompt.value.trim()
-  if (!text || sending.value) return
+  if (!text || sending.value || activeSessionClosed.value) return
 
   const token = viewToken
   messages.value.push({ role: 'user', content: text, status: 'done' })
@@ -453,10 +477,10 @@ watch(
       <button class="btn primary chat-new-btn" @click="newSession">{{ t('chat.newChat') }}</button>
       <div class="chat-session-list">
         <div
-          v-for="s in sessions"
+          v-for="s in visibleSessions"
           :key="s.id"
           class="chat-session-item"
-          :class="{ active: activeSessionId === s.id }"
+          :class="{ active: activeSessionId === s.id, closed: s.status === 'closed' }"
           @click="switchSession(s)"
         >
           <div class="chat-session-title">
@@ -464,13 +488,26 @@ watch(
           </div>
           <div class="chat-session-meta">
             <span>{{ t('chat.turns', { n: s.turns }) }}</span>
+            <span v-if="s.status === 'closed'" class="chat-badge">{{ t('chat.paused') }}</span>
             <span v-if="s.shareToken" :title="t('chat.shared')">🔗</span>
             <span>{{ fmtTime(s.updatedAt || s.createdAt) }}</span>
-            <button class="btn-icon" :title="t('common.close')" @click.stop="closeSession(s)">×</button>
+            <button
+              v-if="s.status !== 'closed'"
+              class="btn-icon"
+              :title="t('chat.pause')"
+              @click.stop="pauseSessionOf(s)"
+            >
+              ⏸
+            </button>
+            <button class="btn-icon" :title="t('chat.delete')" @click.stop="removeSession(s)">×</button>
           </div>
         </div>
-        <div v-if="!sessions.length" class="empty">{{ t('chat.noSession') }}</div>
+        <div v-if="!visibleSessions.length" class="empty">{{ t('chat.noSession') }}</div>
       </div>
+      <label v-if="closedCount" class="chat-show-closed">
+        <input type="checkbox" v-model="showClosed" />
+        {{ t('chat.showPaused', { n: closedCount }) }}
+      </label>
     </aside>
 
     <!-- 右侧:对话区 -->
@@ -482,6 +519,9 @@ watch(
         <span class="muted">{{ agent.type }}</span>
         <span v-if="agent.status !== 'online'" class="muted" style="margin-left: 8px">
           ({{ agent.status === 'offline' ? t('chat.offlineHint') : agent.status }})
+        </span>
+        <span v-if="activeSessionClosed" class="chat-badge" style="margin-left: 8px">
+          {{ t('chat.paused') }}
         </span>
         <span class="grow"></span>
         <button v-if="activeSessionId" class="btn sm" :title="t('chat.share')" @click="openShare">
@@ -512,9 +552,9 @@ watch(
         <textarea
           v-model="prompt"
           class="chat-input"
-          :placeholder="t('chat.inputPlaceholder')"
+          :placeholder="activeSessionClosed ? t('chat.pausedInputHint') : t('chat.inputPlaceholder')"
           rows="2"
-          :disabled="sending"
+          :disabled="sending || activeSessionClosed"
           @keydown="onKeydown"
         ></textarea>
         <button
@@ -526,7 +566,11 @@ watch(
         >
           {{ canceling ? t('chat.canceling') : t('chat.stop') }}
         </button>
-        <button class="btn primary chat-send-btn" :disabled="sending || !prompt.trim()" @click="send">
+        <button
+          class="btn primary chat-send-btn"
+          :disabled="sending || !prompt.trim() || activeSessionClosed"
+          @click="send"
+        >
           {{ sending ? t('chat.sending') : t('chat.send') }}
         </button>
       </div>

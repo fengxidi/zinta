@@ -766,6 +766,23 @@ func (m *MemStore) CloseSession(_ context.Context, id string) error {
 	return nil
 }
 
+// DeleteSession removes a session with its turns and persisted events.
+func (m *MemStore) DeleteSession(_ context.Context, id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.sessions[id]; !ok {
+		return fmt.Errorf("%w: session %q", protocol.ErrNotFound, id)
+	}
+	delete(m.sessions, id)
+	for tid, t := range m.turns {
+		if t.SessionID == id {
+			delete(m.turns, tid)
+			delete(m.turnEvents, tid)
+		}
+	}
+	return nil
+}
+
 func (m *MemStore) SetSessionShare(_ context.Context, sessionID, token string, expires *time.Time) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()

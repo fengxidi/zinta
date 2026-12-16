@@ -245,19 +245,20 @@ func (AuditEntry) TableName() string { return "audit_log" }
 
 // Audit action names.
 const (
-	AuditRegister     = "register"
-	AuditUnregister   = "unregister"
-	AuditChat         = "chat"
-	AuditMCPToolCall  = "mcp_tool_call"
-	AuditTurnError    = "turn_error"
-	AuditAuthFail     = "auth_fail"
-	AuditKeyCreated   = "key_created"
-	AuditKeyDeleted   = "key_deleted"
-	AuditOAuthLogin   = "oauth_login"
-	AuditShareAdded   = "share_added"
-	AuditShareRemoved = "share_removed"
-	AuditUserDisabled = "user_disabled"
-	AuditUserDeleted  = "user_deleted"
+	AuditRegister       = "register"
+	AuditUnregister     = "unregister"
+	AuditChat           = "chat"
+	AuditMCPToolCall    = "mcp_tool_call"
+	AuditTurnError      = "turn_error"
+	AuditSessionDeleted = "session_deleted"
+	AuditAuthFail       = "auth_fail"
+	AuditKeyCreated     = "key_created"
+	AuditKeyDeleted     = "key_deleted"
+	AuditOAuthLogin     = "oauth_login"
+	AuditShareAdded     = "share_added"
+	AuditShareRemoved   = "share_removed"
+	AuditUserDisabled   = "user_disabled"
+	AuditUserDeleted    = "user_deleted"
 )
 
 // AgentShareRecord is the DB row for agent_shares (join table).

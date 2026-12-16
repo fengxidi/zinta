@@ -391,6 +391,11 @@ func (c *Client) GetSession(ctx context.Context, id string) (protocol.Session, e
 }
 
 func (c *Client) CloseSession(ctx context.Context, id string) error {
+	return c.do(ctx, http.MethodPost, "/api/v1/sessions/"+url.PathEscape(id)+"/close", nil, nil)
+}
+
+// DeleteSession permanently removes a session with its transcript.
+func (c *Client) DeleteSession(ctx context.Context, id string) error {
 	return c.do(ctx, http.MethodDelete, "/api/v1/sessions/"+url.PathEscape(id), nil, nil)
 }
 

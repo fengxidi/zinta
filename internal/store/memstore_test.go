@@ -422,3 +422,42 @@ func TestMemStoreOAuthCodesAndTokens(t *testing.T) {
 		t.Fatalf("revoked token err = %v", err)
 	}
 }
+
+// TestMemStoreDeleteSession verifies deleting a session also removes its turns
+// and persisted turn events.
+func TestMemStoreDeleteSession(t *testing.T) {
+	m := NewMem()
+	now := protocol.Now()
+	if err := m.CreateUser(context.Background(), protocol.User{ID: "u-1", Name: "u", CreatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.CreateAgent(context.Background(), protocol.Agent{ID: "ag-1", OwnerID: "u-1", Name: "a", Type: "mock", CreatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	session := protocol.Session{ID: "cs-1", AgentID: "ag-1", UserID: "u-1", Status: protocol.SessionActive, CreatedAt: now}
+	if err := m.CreateSession(context.Background(), session); err != nil {
+		t.Fatal(err)
+	}
+	turn := protocol.Turn{ID: "tn-1", SessionID: "cs-1", Seq: 1, Status: protocol.TurnDone, CreatedAt: now}
+	if err := m.CreateTurn(context.Background(), turn); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.AppendTurnEvent(context.Background(), protocol.TurnEvent{TurnID: "tn-1", Seq: 1, Type: string(protocol.EventText), Text: "hi", CreatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.DeleteSession(context.Background(), "cs-1"); err != nil {
+		t.Fatalf("delete session: %v", err)
+	}
+	if _, err := m.SessionByID(context.Background(), "cs-1"); err == nil {
+		t.Fatal("session still present after delete")
+	}
+	if _, err := m.TurnByID(context.Background(), "tn-1"); err == nil {
+		t.Fatal("turn still present after session delete")
+	}
+	if events, err := m.ListTurnEvents(context.Background(), "tn-1", 0, 10); err != nil || len(events) != 0 {
+		t.Fatalf("events after delete = %d, err %v", len(events), err)
+	}
+	if err := m.DeleteSession(context.Background(), "cs-missing"); err == nil {
+		t.Fatal("deleting an unknown session should fail")
+	}
+}

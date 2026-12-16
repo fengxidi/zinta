@@ -909,3 +909,38 @@ label.fld {
   border-top: 1px solid var(--border);
   background: var(--panel);
 }
+
+/* 会话暂停 / 删除:暂停徽章、灰显列表项与“显示已暂停”开关 */
+.chat-badge {
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 11px;
+  line-height: 16px;
+  color: #6b7280;
+  background: #f3f4f6;
+  border: 1px solid #e5e7eb;
+  white-space: nowrap;
+}
+
+.chat-session-item.closed {
+  opacity: 0.62;
+}
+
+.chat-session-item.closed .chat-session-title {
+  font-style: italic;
+}
+
+.chat-show-closed {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 12px;
+  font-size: 12px;
+  color: var(--muted, #6b7280);
+  cursor: pointer;
+  user-select: none;
+}
+
+.chat-show-closed input {
+  margin: 0;
+}

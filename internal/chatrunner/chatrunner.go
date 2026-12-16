@@ -556,6 +556,15 @@ func (s *Service) unlockSession(id string) {
 	s.mu.Unlock()
 }
 
+// Busy reports whether a turn is currently running for the session. The hub
+// uses it to refuse deleting a session mid-turn (the in-process registry is
+// authoritative on the single-replica hub).
+func (s *Service) Busy(sessionID string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.busy[sessionID]
+}
+
 // agentTimeout reads cfg.timeout interpreted by the owning driver.
 func agentTimeout(ag protocol.Agent) time.Duration {
 	raw, ok := ag.Conn.Native["timeout"].(string)

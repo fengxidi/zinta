@@ -383,7 +383,7 @@ func (a *app) sessionsCmd() *cobra.Command {
 
 	closeCmd := &cobra.Command{
 		Use:   "close <session-id>",
-		Short: "Close a session",
+		Short: "Pause a session (keeps the transcript)",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			c, err := a.resolve()
@@ -394,6 +394,23 @@ func (a *app) sessionsCmd() *cobra.Command {
 				return err
 			}
 			fmt.Println("closed " + args[0])
+			return nil
+		},
+	}
+
+	deleteCmd := &cobra.Command{
+		Use:   "delete <session-id>",
+		Short: "Permanently delete a session and its transcript",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			c, err := a.resolve()
+			if err != nil {
+				return err
+			}
+			if err := c.DeleteSession(cmd.Context(), args[0]); err != nil {
+				return err
+			}
+			fmt.Println("deleted " + args[0])
 			return nil
 		},
 	}
@@ -439,6 +456,6 @@ func (a *app) sessionsCmd() *cobra.Command {
 		},
 	}
 
-	cmd.AddCommand(list, show, closeCmd, share, unshare)
+	cmd.AddCommand(list, show, closeCmd, deleteCmd, share, unshare)
 	return cmd
 }

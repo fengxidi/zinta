@@ -80,6 +80,10 @@ type Store interface {
 	ListSessions(ctx context.Context, userID, agentID string, limit int, cursor string) (protocol.Page[protocol.Session], error)
 	CountActiveSessionsByAgent(ctx context.Context, agentID string) (int, error)
 	CloseSession(ctx context.Context, id string) error
+	// DeleteSession removes a session together with its turns and persisted
+	// turn events. Closing pauses a session; deletion is destructive and is
+	// deliberately a separate operation (design §7.1.6).
+	DeleteSession(ctx context.Context, id string) error
 	// SetSessionShare sets (or clears, with an empty token) the expiring
 	// read-only transcript link of a session (design §7.1.7).
 	SetSessionShare(ctx context.Context, sessionID, token string, expires *time.Time) error
