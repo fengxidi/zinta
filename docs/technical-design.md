@@ -1,6 +1,7 @@
 # Agent 注册中心 — 技术设计文档 v2
 
 > 状态:待评审 v2.2 · 日期:2026-09-15
+> v2.3:重新将内嵌 SQLite 作为默认快速部署存储,同时保留 MySQL 8.x 作为可选生产存储;Store 接口与业务语义保持一致
 > v2.2:存储引擎由内嵌 SQLite 改为 MySQL 8.x(go-sql-driver/mysql);同步修订 §0/§1/§2(D4)/§3.5/§3.6/§10–§14/§16/§17
 > v2.1 增补:§3.6 DDL、§5.4 CLI 命令全景、§7.1 admin 端点/分页/示例/end 帧/错误映射、§7.3 本地控制通道、§8 tool schema、§14–§17(配置/可观测/兼容/限流)、附录 A/B(术语/时序图)
 > 原始需求见 [design.md](design.md)。v1 把注册中心设计成本机 daemon,经评审指出**不符需求**:注册跨机器 —— 用户 A 注册开放 Agent,用户 B 发现后经 **CLI 或 MCP** 调用 A 的 Agent。v2 重写。
@@ -21,11 +22,11 @@
 | MCP Go SDK `github.com/modelcontextprotocol/go-sdk v1.8.0`:`mcp.NewServer` / `mcp.AddTool` / `mcp.NewStreamableHTTPHandler(func(*http.Request)*mcp.Server, opts)` / client `Connect→CallTool`                    | 源码确认        |
 | `opencode run --format json --session <id> --model p/m` 存在;但本机 opencode 因旧配置键(`providers`,`agents`)拒绝启动 → 归为 adapter `offline`,不阻塞                                                            | 实测            |
 | `codex exec --json` 输出 JSONL;`codex exec resume <id>` 续接线程;`thread.started` 含 `thread_id`,`item.completed/agent_message` 含回复文本                                                                                  | 0.165.0 `--help` + 官方文档 |
-| Go 1.26.2;内网 proxy 可达:`cobra v1.10.2`、`modelcontextprotocol/go-sdk v1.8.0`、`gorilla/websocket v1.5.3`、`github.com/go-sql-driver/mysql`(v2.2 存储改 MySQL 后引入,待补实测)                                                                 | 实测 `go get`   |
+| Go 1.26.2;内网 proxy 可达:`cobra v1.10.2`、`modelcontextprotocol/go-sdk v1.8.0`、`gorilla/websocket v1.5.3`、`github.com/go-sql-driver/mysql`、`github.com/glebarez/sqlite`(纯 Go SQLite 驱动) | 实测 `go get`   |
 
 ## 1. 目标与非目标
 
-**目标**:§0 R1–R4;单二进制三模式(`agentctl hub|runner|cli`)可部署;Hub 存储用 MySQL 8.x(DSN 配置,§14.1,复用部署方既有实例/云 RDS);跨机调用走**反向通道**(agent 宿主侧无需开入站端口、无需公网 IP)。
+**目标**:§0 R1–R4;单二进制三模式(`agentctl hub|runner|cli`)可部署;Hub 默认用内嵌 SQLite 快速启动,也可配置 MySQL 8.x(§14.1);跨机调用走**反向通道**(agent 宿主侧无需开入站端口、无需公网 IP)。
 
 **非目标(v1 明确不做)**
 
@@ -44,7 +45,7 @@
  │                    ▼    │   HTTPS/JSON+NDJSON│  ├─ api      REST /api/v1     │        │   --hub https://hub:7788  │
  │ agentctl chat/ask ──►───┼────────────────►│  ├─ mcp      /mcp (Streamable) │        │   (本机可: claude,        │
  │   (Bearer token)   ╌╌╄╡ │                 │  ├─ ws       /ws/runner 反向通道│◄╌╌╌╌╌╌╌│    opencode… adapters)    │
- └─────────────────────────┘   B 也可自跑     │  ├─ registry Store(MySQL)      │  单条WS │   config/密钥全留本机     │
+ └─────────────────────────┘   B 也可自跑     │  ├─ registry Store(SQLite/MySQL)│  单条WS │   config/密钥全留本机     │
                           agentctl hub(自用) │  ├─ router   turn 调度/超时     │  出站   │   adapter 执行 + 事件回传  │
                                              │  └─ auth/audit                │        └──────────────────────────┘
                                              └───────────────────────────────┘
@@ -63,7 +64,7 @@
 - **D1 注册 = "agent 描述(明文,中心存储)+ 宿主凭证 + adapter 配置(密文,仅宿主可解)"三段式。** claude code 这类 agent 没有 server 形态,不可能"自己来注册并接收请求";但其宿主的 `runner` 可以。注册动作经 CLI 完成,agent 本体零改造。openclaw 这类**已有 HTTP server** 的 agent 则注册 `http` 直连记录(§6.5),无 runner、无 WS。
 - **D2 反向通道(WS)而非入站回调。** A 暴露入站端口给中心服务调用的网络/安全成本远高于一条出站 WS(同 CI runner、kubectl exec 类模式)。协议细节见 §7:认证后**复用单条 WS**,每个 turn 一个子流;事件语义与 adapter.Event 一一对应(§6.1),hub 侧对 B 呈现的 NDJSON 与 runner 本地执行(自托管场景)**走同一渲染代码**。
 - **D3 MCP server 直接挂在 hub 上**(`https://hub/mcp`,Streamable HTTP),B 用 `claude mcp add --transport http registry https://hub:7788/mcp --header "Authorization: Bearer <token>"` 即可。B 的 claude 会话里每个"对 B 可见且 online"的 agent 自动呈现为一个 MCP tool;`chat` tool 带 `sessionId` 入参实现多轮。不强制 B 装 agentctl(§8 详设)。
-- **D4 Hub 存储用 MySQL 8.x(`github.com/go-sql-driver/mysql`,DSN 配置见 §14.1)**,取代 v1 单 JSON 文件:多用户并发写、审计日志追加、turn 状态机都需要真查询与事务;JSON 文件方案在多客户端下会退化成自制数据库。MySQL 属运维标准组件(备份/监控/主从生态成熟),由部署方以既有实例或云 RDS 承接;`Store` 是接口,单测用 `memstore`(§10),换其他 SQL 引擎属实现级替换。
+- **D4 Hub 通过 `Store` 接口持久化:默认使用纯 Go 内嵌 SQLite,零外部依赖即可部署;需要更高并发、既有数据库或集中备份时可通过 `--mysql-dsn` 切换 MySQL 8.x。** 两种 SQL Store 共用领域模型与语义;单测仍可用 `memstore`(§10)。SQLite 只支持本设计的单 Hub 实例,不支持把同一数据库文件挂到多个 Hub 进程。
 - **D5 adapter 接口是系统稳定扩展点(§6),但 ChatStream 执行位置在 runner。** hub 对 agent 类型完全无感知——它只路由 `ExecuteTurn` RPC。
 
 ## 3. 数据模型
@@ -152,18 +153,19 @@ audit_log: id, at, userId, action(register|unregister|chat|turn_error|mcp_tool_c
 ### 3.5 Hub 持久化布局
 
 ```
-~/.agent-hub/
+~/.agent-registry/
+├── agentregistry.db # 默认 SQLite 数据库
 ├── hub.log
-└── admin-token     # bootstrap 首次生成,0600
+└── admin-token      # bootstrap 首次生成,0600
 ```
 
-业务数据全部存 MySQL(DSN 见 §14.1,库表见 §3.6);`--data-dir` 仅承载本机运行时文件。
+业务数据默认存 `<data-dir>/agentregistry.db`(SQLite);配置 `--mysql-dsn` 时改存 MySQL。`--data-dir` 始终承载 admin token 等本机文件。
 
 Runner 本地:`~/.agent-runner/{runner.json(实例id/凭证), runner.log}`。
 
-### 3.6 MySQL schema(DDL)
+### 3.6 SQL schema(MySQL DDL;SQLite 使用相同模型)
 
-DSN 示例:`user:pass@tcp(mysql:3306)/agentregistry?parseTime=true&loc=UTC&charset=utf8mb4&timeout=5s`;连接池 `SetMaxOpenConns(20)/SetMaxIdleConns(10)/SetConnMaxLifetime(5m)`(可配);时间列 `DATETIME(3)` 按 UTC 直传直读;ID 为 `crypto/rand` 随机 + 类型前缀(`u-`/`k-`/`ag-`/`cs-`/`tn-`);schema 版本记录在 `schema_migrations` 表,hub 启动时按序执行内嵌迁移(幂等,§16.2)。
+MySQL DSN 示例:`user:pass@tcp(mysql:3306)/agentregistry?parseTime=true&loc=UTC&charset=utf8mb4&timeout=5s`;连接池 `SetMaxOpenConns(20)/SetMaxIdleConns(10)/SetConnMaxLifetime(5m)`。SQLite 默认启用 WAL、`busy_timeout=5000`、`synchronous=NORMAL` 与 immediate transaction。两者均由 GORM 在启动时 AutoMigrate 同一组模型、重复启动幂等;ID 为 `crypto/rand` 随机 + 类型前缀(`u-`/`k-`/`ag-`/`cs-`/`tn-`)。
 
 ```sql
 -- MySQL 8.x / InnoDB / utf8mb4;时间列 DATETIME(3),统一按 UTC 读写
@@ -624,7 +626,7 @@ POST /api/v1/agents/ag-k3f9d2/messages
 #### 7.1.9 会话生命周期:暂停与删除
 
 - **暂停 = `POST /sessions/{id}/close`**(owner):`status` 置 `closed`,会话与其 turn/事件仍可读、仍出现在会话列表(默认折叠);对已暂停会话续轮返回 409 `session_closed`。CLI 为 `agentctl sessions close`,Web 会话列表的 ⏸ 按钮走此接口。
-- **删除 = `DELETE /sessions/{id}`**(owner,破坏性):同一事务内按 `turn_events → turns → sessions` 顺序删除(MySQL 无外键,手工级联;MemStore 同语义)。删除后 `GET /sessions/{id}`、`GET /turns/{id}` 及其事件回放均为 404;审计写 `session_deleted`(meta 带 agent id)。
+- **删除 = `DELETE /sessions/{id}`**(owner,破坏性):同一事务内按 `turn_events → turns → sessions` 顺序删除(SQL Store 不依赖外键,手工级联;MemStore 同语义)。删除后 `GET /sessions/{id}`、`GET /turns/{id}` 及其事件回放均为 404;审计写 `session_deleted`(meta 带 agent id)。
 - **运行中拒删**:hub 的 `chatrunner` 进程内 busy 表是单副本 hub 的权威判据,有 turn 运行时返回 409 `busy`,提示先调 `POST /turns/{id}/cancel` 停止再删,避免转录写到一半被清掉。
 - **兼容性**:旧的 `DELETE /sessions/{id}` 语义从"关闭"改为"删除",关闭迁移到 `POST /sessions/{id}/close`;管理台与 CLI 已同步(`sessions close` = 暂停,新增 `sessions delete`)。
 
@@ -862,7 +864,7 @@ MCP 规范要求 HTTP 传输支持 OAuth;T3 Code 的 `/mcp` 就是"服务端即�
 - **使用**:`mcp_at_…` 走与 API key 相同的 `authUser`,但凭证 scope 记为 `mcp`:只能打 `/mcp`,**不能**调用 REST(403)。MCP tool 权限仍由 token 的 `scope` 决定(`mcp:read`/`mcp:chat`),落到 `auth.MCPAccess` 后与 §8.1 同一套校验。
 - **吊销**:`POST /oauth/revoke`(RFC 7009)按 token 值把 `revoked` 置真,未知 token 也回 200;令牌本身只存 sha256。
 - **审计**:`oauth_client_registered`、`oauth_token_issued` 写入 `audit_log`;同意页 token 校验失败记 `auth_fail`。
-- 限制:授权码/令牌都是不透明随机串(32 字节 base64url),不做 JWT;单 hub 部署下由 MySQL 唯一键保证一次性;多副本部署需要把限流/连接态一起外移(§12)。
+- 限制:授权码/令牌都是不透明随机串(32 字节 base64url),不做 JWT;单 hub 部署下由 SQL Store 唯一键保证一次性;多副本部署需要把限流/连接态一起外移(§12)。
 
 ## 9. 安全模型
 
@@ -922,7 +924,7 @@ func securityHeaders(next http.Handler) http.Handler {
 
 | 凭证类型     | 生成                                                          | 存储                                                  | 轮换                       | 撤销                    |
 | ------------ | ------------------------------------------------------------- | ----------------------------------------------------- | -------------------------- | ----------------------- |
-| Admin token  | 首启自动生成(32B 随机,base62)                                 | `~/.agent-hub/admin-token`(0600)                      | 手动:删除文件重启          | 删除文件重启            |
+| Admin token  | 首启自动生成(32B 随机,base62)                                 | `~/.agent-registry/admin-token`(0600)                      | 手动:删除文件重启          | 删除文件重启            |
 | User API key | `agentctl hub admin create-user` 或 `agentctl api-key create` | DB:仅 `tokenHash`(bcrypt/sha256);明文仅创建时返回一次 | 手动:delete 旧 + create 新 | `DELETE /api-keys/{id}` |
 | Runner key   | `agentctl hub admin runner-key`                               | DB:同 user key;`scope=runner`                         | 同 user key                | 同 user key             |
 
@@ -992,12 +994,12 @@ agent-registry/
 - context:`ctx` 作首参且只透传,不存进 struct;所有 I/O 与 exec 受 ctx 控制;取消必须终止子进程组(`exec.CommandContext` + `Setpgid` 杀 `−pgid`)。
 - 并发:store 以事务与条件更新保证一致性(InnoDB 行锁),进程内状态用 `sync` 原语且最小化锁面;turn 流式用 `iter.Seq` 而非裸 channel(见 §6.1);goroutine 生命周期由 ctx 界定,禁止无主 goroutine。
 - 日志:`log/slog` 结构化字段,`--debug`→`LevelDebug`;库层不打日志,只返回 error(调用方决定呈现)。
-- 测试:标准 `testing` + 表驱动 + `t.Parallel()`;golden 文件测解析器(`testdata/`);`memstore` 做测试替身,单测默认不连真 MySQL(store 集成测试由 `TEST_MYSQL_DSN` 门控,未设置即 skip);e2e 在 `internal/` 内以 `package e2e_test` 形式起进程内 hub/runner;断言辅助手写小 helper,不引 testify(保持依赖最小)。
+- 测试:标准 `testing` + 表驱动 + `t.Parallel()`;golden 文件测解析器(`testdata/`);`memstore` 做测试替身,SQLite 集成测试默认运行,MySQL 集成测试由 `AGENTREGISTRY_TEST_MYSQL_DSN` 门控;e2e 在 `internal/` 内以 `package e2e_test` 形式起进程内 hub/runner;断言辅助手写小 helper,不引 testify(保持依赖最小)。
 - 依赖:仅 cobra、gorilla/websocket、modelcontextprotocol/go-sdk、go-sql-driver/mysql;`go.mod` 不出现间接膨胀,提交前 `go mod tidy`。
 
 ## 11. 测试与验收
 
-**单元**:adapter 解析器(实测 NDJSON golden)、store(memstore;真库集成测试 `TEST_MYSQL_DSN` 可选)、auth、ws 帧编解码、router 超时/取消路径。
+**单元**:adapter 解析器(实测 NDJSON golden)、store(memstore;SQLite 文件/内存集成测试默认运行;MySQL 集成测试 `AGENTREGISTRY_TEST_MYSQL_DSN` 可选)、auth、ws 帧编解码、router 超时/取消路径。
 **e2e**(CI 可跑,全 mock,无真实模型):hub+runner 拉起 → A 注册 mock → B `discover/ask/chat` 多轮 → MCP client(`mcp.NewClient`+`CallTool`)对话 → 断线(杀 runner)→ offline 呈现 → 重连恢复 → 注销级联。
 **手工冒烟**:本机 hub(自用)+ claudecode runner,`agentctl chat` 真对话续话;`claude mcp add` 在真实 claude 会话里调 `registry__chat`。
 **性能预算**:单 hub ≥50 并发 runner、100 并发 turn;NDJSON 首 token 延迟 ≈ 真实 claude 首包时间(+<20ms 转发开销)。
@@ -1010,7 +1012,7 @@ agent-registry/
 | -------------------- | -------------------------------------------------------------------------------- | --------------------------------------- |
 | 单二进制 vs 多二进制 | 单二进制 `agentctl`(子命令 hub/runner/cli);可选 symlink `agenthub`/`agentrunner` | 部署简单;Go buildmode 一致;减少版本漂移 |
 | 默认端口             | 7788(hub,可配 `--addr`)                                                          | 未冲突;易记                             |
-| 存储引擎             | MySQL 8.x(InnoDB,go-sql-driver/mysql)                                            | 运维标准组件;备份/监控/主从生态成熟;并发上限高 |
+| 存储引擎             | SQLite(默认,纯 Go 驱动) / MySQL 8.x(可选,go-sql-driver/mysql)                  | 默认零运维快速部署;MySQL 提供集中备份、监控与更高并发上限 |
 | 协议格式             | REST:JSON;WS:JSON 帧;NDJSON 流                                                   | 通用;易调试;工具生态好                  |
 | Adapter 扩展机制     | Go package + init() 注册(仿 database/sql)                                        | 类型安全;零运行时开销;比 plugin 稳定    |
 | 鉴权方式             | Bearer token(API key + runner key)                                               | 简单;够用;无 SSO 复杂度                 |
@@ -1024,7 +1026,7 @@ agent-registry/
 | MCP per-agent tool 展开   | P3     | v2       | 量大时配 `--mcp-expand-top N`;当前两通用 tool 足够                  |
 | 宿主侧 prompt 策略引擎    | P1     | v1.1     | 见 §9.4;正则 allowlist/denylist;runner 本地执行                     |
 | config 信封加密(宿主公钥) | P1     | v1.1     | 威胁模型:中心不可信时才必需;当前明文存 DB(admin 可信)               |
-| Hub 集群/联邦             | P4     | v3       | Store 接口已隔离;当前单实例足够;MySQL 可先做主从/云 RDS,分片再评估   |
+| Hub 集群/联邦             | P4     | v3       | Store 接口已隔离;当前单实例足够;MySQL 可先做主从/云 RDS,SQLite 仅用于单 Hub 部署,分片再评估 |
 | 组织/命名空间             | P2     | v2       | 当前 `<owner>/<name>` 展示约定;无需改表;v2 引入 `orgId` 外键        |
 | Windows 支持              | P4     | 待定     | 需求驱动;adapter exec 需 `CreateProcess` 替代 `Setpgid`             |
 | 自助注册(邀请制)          | P3     | v2       | 当前 admin 手动发 key;v2 引入邀请码 + 邮箱验证                      |
@@ -1051,7 +1053,7 @@ agent-registry/
 **交付物**:
 
 - protocol:DTO、Event、错误码、WS 帧定义
-- store:MySQL 实现(go-sql-driver + 内嵌迁移) + memstore 测试替身
+- store:SQLite / MySQL 两套 SQL 实现(共享 GORM 查询逻辑与 AutoMigrate 模型) + memstore 测试替身
 - auth:token 生成/哈希/scope 校验
 - hubapi:REST handlers(注册/发现/对话/会话管理) + 中间件(auth/log/recover)
 - hubws:runner 通道(帧编解码、连接表、claim 逻辑)
@@ -1125,8 +1127,9 @@ agent-registry/
 | Flag | 默认 | 说明 |
 | ---- | ---- | ---- |
 | `--addr` | `:7788` | 监听地址 |
-| `--mysql-dsn` | (必填) | MySQL DSN:`user:pass@tcp(host:3306)/agentregistry?parseTime=true&loc=UTC&charset=utf8mb4` |
-| `--data-dir` | `~/.agent-hub` | 本机文件目录:日志/密钥(§3.5);业务数据在 MySQL |
+| `--sqlite-path` | `<data-dir>/agentregistry.db` | SQLite 数据库路径;默认存储,与 `--mysql-dsn` 互斥 |
+| `--mysql-dsn` | 空 | 可选 MySQL DSN:`user:pass@tcp(host:3306)/agentregistry?parseTime=true&loc=UTC&charset=utf8mb4` |
+| `--data-dir` | `~/.agent-registry` | 本机文件目录:SQLite 默认位置、日志、admin token(§3.5) |
 | `--tls-cert` / `--tls-key` | 空 | 成对提供即启用 TLS(生产必须,§9) |
 | `--rate-limit` | `60/min` | 每用户 turn 限流(§17) |
 | `--max-agents-per-user` | `50` | 注册配额(§17) |
@@ -1207,11 +1210,11 @@ type HubMetrics struct {
 
 - hub 校验 runner 的 `protocolVersion`:不等即拒绝连接,错误信息给"升级 runner"指引;协议演进时 hub 至少同时接受新旧两个版本一个发布周期。
 - `/api/v1` 承诺**只增不改**:新增字段/端点视为兼容;语义变更走 `/api/v2` 并行。
-- DB:`schema_migrations` 表(§3.6)记录版本;hub 启动按序执行内嵌迁移(幂等);不支持降级,回退需恢复备份。
+- DB:hub 启动时按相同模型执行幂等 AutoMigrate;不支持降级,回退需恢复相应 SQLite 文件或 MySQL 备份。
 
 ### 16.3 升级与回滚流程
 
-1. **备份**:`mysqldump --single-transaction agentregistry > backup.sql`(InnoDB 在线一致;云 RDS 用快照)。
+1. **备份**:SQLite 使用 `sqlite3 <db> ".backup backup.db"`(或停 Hub 后复制 `--data-dir`);MySQL 使用 `mysqldump --single-transaction agentregistry > backup.sql`(或云 RDS 快照)。
 2. **升级 hub**:停进程 → 换二进制 → 启动(自动迁移)→ 核对 `/healthz` 版本。
 3. **升级 runner**:逐台停 → 换二进制 → 启动(自动重连,§7.2.3-5);旧 runner 在协议兼容窗口内可继续工作。
 4. **回滚**:停新 hub → 恢复备份文件 → 换回旧二进制;期间 runner 处于 `Disconnected` 退避重连,自动恢复。

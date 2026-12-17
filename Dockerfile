@@ -3,8 +3,8 @@
 #
 # 用途:部署 Hub(默认角色)或 Runner:
 #   docker build -t agent-registry .
-#   docker run -p 7788:7788 -v ~/agent-hub-admin-token:/var/lib/agentctl/admin-token:ro \
-#     agent-registry hub --mysql-dsn 'user:pass@tcp(mysql:3306)/agentregistry?...'
+#   docker run -p 7788:7788 -v agent-registry-data:/var/lib/agentctl agent-registry hub
+#   可选 MySQL:追加 --mysql-dsn 'user:pass@tcp(mysql:3306)/agentregistry?...'
 #   docker run agent-registry runner --hub https://hub:7788
 #
 # 说明:Runner 容器需要能看到本机的 agent 二进制(如 claude)与工作目录,

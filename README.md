@@ -17,7 +17,7 @@ Agent 运行在各自的主机上。Runner 通过出站 WebSocket 连接 Hub，�
 - **远程 Runner：** 通过出站 WebSocket 接入 Runner，支持将 Agent 绑定到指定 Runner，以及在一台主机上运行多个相互隔离的 Runner。
 - **多种使用接口：** 支持 CLI、REST/NDJSON API、Streamable HTTP MCP 工具和内嵌 Web 管理面板。
 - **认证与管理：** 支持 API Token、GitHub OAuth、OIDC/SSO、Runner Key、用户管理和审计日志。
-- **Hub 状态持久化：** 使用 MySQL 存储用户、Agent、会话、轮次、密钥、分享和审计记录。
+- **Hub 状态持久化：** 默认使用内嵌 SQLite，零外部依赖即可启动；也可切换 MySQL 8.x 存储用户、Agent、会话、轮次、密钥、分享和审计记录。
 
 ## 架构
 
@@ -25,7 +25,7 @@ Agent 运行在各自的主机上。Runner 通过出站 WebSocket 连接 Hub，�
    CLI / MCP 客户端 / Web 管理面板
                   |
                   v
-          Hub（agentctl hub） -------- MySQL 8.x
+          Hub（agentctl hub） -------- SQLite / MySQL 8.x
                   ^
                   | 出站 WebSocket
                   |
@@ -58,7 +58,7 @@ Hub 当前是单副本有状态服务：WebSocket 连接、会话锁和限流器
 ### 环境要求
 
 - 从源码构建需要 Go 1.26 或更高版本。
-- Hub 需要 MySQL 8.x。
+- Hub 默认使用 SQLite，无需单独安装数据库；大规模或已有数据库环境可通过 `--mysql-dsn` 使用 MySQL 8.x。
 - 每台 Runner 主机需要安装并完成所选 Agent CLI 的认证。
 
 ### 1. 构建 `agentctl`
@@ -76,11 +76,10 @@ make build
 ```bash
 agentctl hub \
   --addr :7788 \
-  --data-dir ~/.agent-hub \
-  --mysql-dsn 'agentctl:password@tcp(127.0.0.1:3306)/agentregistry?parseTime=true&loc=UTC&charset=utf8mb4'
+  --data-dir ~/.agent-registry
 ```
 
-启动 Hub 前请先创建数据库。Hub 会自动执行数据库结构迁移。
+默认数据库位于 `~/.agent-registry/agentregistry.db`，Hub 首次启动会自动建表，无需准备外部数据库。可用 `--sqlite-path` 指定其他路径；若要改用 MySQL 8.x，传入 `--mysql-dsn` 并先创建数据库，Hub 同样会自动执行结构迁移。
 
 ### 3. 创建用户和 Runner Key
 
@@ -88,10 +87,10 @@ agentctl hub \
 
 ```bash
 agentctl --hub http://127.0.0.1:7788 \
-  hub admin create-user alice --data-dir ~/.agent-hub
+  hub admin create-user alice --data-dir ~/.agent-registry
 
 agentctl --hub http://127.0.0.1:7788 \
-  hub admin runner-key alice --data-dir ~/.agent-hub
+  hub admin runner-key alice --data-dir ~/.agent-registry
 ```
 
 请妥善保存返回的用户 Token 和 Runner Key。Token 仅在创建时显示。

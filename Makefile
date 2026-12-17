@@ -72,10 +72,10 @@ docker: ## 构建 Hub 镜像(<仓库>/agent-hub:<版本>)
 docker-push: docker ## 构建并推送 Hub 镜像到仓库(REGISTRY= 可覆盖)
 	docker push $(IMAGE)
 
-docker-hub: ## 容器方式启动 hub(需先设置 MYSQL_DSN 环境变量)
+docker-hub: ## 容器方式启动 hub(默认 SQLite;设置 MYSQL_DSN 可切换 MySQL)
 	docker run --rm -p 7788:7788 -v agent-registry-data:/var/lib/agentctl \
 	  $(IMAGE) hub --addr :7788 --data-dir /var/lib/agentctl \
-	  --mysql-dsn "$${MYSQL_DSN:?please export MYSQL_DSN first}"
+	  $(if $(MYSQL_DSN),--mysql-dsn "$(MYSQL_DSN)",)
 
 docker-web: ## 构建面板镜像(<仓库>/agent-web:<版本>,nginx 独立部署)
 	docker build --build-arg VERSION=$(VERSION) -t $(WEB_IMAGE) web

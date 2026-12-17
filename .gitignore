@@ -9,7 +9,7 @@ web/node_modules/
 .history/
 .qoder/
 .claude/
-
+.codex
 # 本地调试数据(如 --data-dir .debugdata 产生的 admin-token)
 .debugdata/
 data/

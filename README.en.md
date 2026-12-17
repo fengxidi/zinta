@@ -16,7 +16,7 @@ Agents run on their own hosts. Runners connect to the Hub over outbound WebSocke
 - **Remote runners:** Connect runners through outbound WebSockets, bind agents to specific runners, and run multiple isolated runners on one host.
 - **Multiple interfaces:** Use the CLI, REST/NDJSON APIs, Streamable HTTP MCP tools, or the embedded web console.
 - **Authentication and administration:** Support API tokens, GitHub OAuth, OIDC/SSO, runner keys, user management, and audit logs.
-- **Persistent Hub state:** Store users, agents, sessions, turns, keys, shares, and audit records in MySQL.
+- **Persistent Hub state:** Use embedded SQLite with no external database for quick deployments, or switch to MySQL 8.x for users, agents, sessions, turns, keys, shares, and audit records.
 
 ## Architecture
 
@@ -24,7 +24,7 @@ Agents run on their own hosts. Runners connect to the Hub over outbound WebSocke
  CLI / MCP clients / Web console
                 |
                 v
-        Hub (agentctl hub) -------- MySQL 8.x
+        Hub (agentctl hub) -------- SQLite / MySQL 8.x
                 ^
                 | outbound WebSocket
                 |
@@ -56,7 +56,7 @@ See the [agent configuration guide](docs/usage.en.md#6-agent-type-configuration)
 ### Prerequisites
 
 - Go 1.26 or later to build from source.
-- MySQL 8.x for the Hub.
+- The Hub uses embedded SQLite by default, with no external database to install. Pass `--mysql-dsn` to use MySQL 8.x for larger or existing-database deployments.
 - The selected agent CLI installed and authenticated on each runner host.
 
 ### 1. Build `agentctl`
@@ -74,11 +74,10 @@ The binary is written to `bin/agentctl`. Add `bin` to `PATH`, or replace `agentc
 ```bash
 agentctl hub \
   --addr :7788 \
-  --data-dir ~/.agent-hub \
-  --mysql-dsn 'agentctl:password@tcp(127.0.0.1:3306)/agentregistry?parseTime=true&loc=UTC&charset=utf8mb4'
+  --data-dir ~/.agent-registry
 ```
 
-Create the database before starting the Hub. The Hub applies its schema migrations automatically.
+The default database is `~/.agent-registry/agentregistry.db`. The Hub creates and migrates it automatically, with no external database setup. Use `--sqlite-path` to choose another path, or pass `--mysql-dsn` after creating a MySQL 8.x database to use MySQL instead.
 
 ### 3. Create a user and runner key
 
@@ -86,10 +85,10 @@ In another terminal on the Hub host:
 
 ```bash
 agentctl --hub http://127.0.0.1:7788 \
-  hub admin create-user alice --data-dir ~/.agent-hub
+  hub admin create-user alice --data-dir ~/.agent-registry
 
 agentctl --hub http://127.0.0.1:7788 \
-  hub admin runner-key alice --data-dir ~/.agent-hub
+  hub admin runner-key alice --data-dir ~/.agent-registry
 ```
 
 Save the returned user token and runner key securely. Tokens are shown only when created.

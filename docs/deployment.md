@@ -8,17 +8,18 @@
 
 | 角色 | 命令 | 运行位置 | 外部依赖 |
 | ---- | ---- | ---- | ---- |
-| **Hub**(注册中心) | `agentctl hub` | 一台所有用户可访问的服务器 | MySQL 8.x |
+| **Hub**(注册中心) | `agentctl hub` | 一台所有用户可访问的服务器 | SQLite(默认)或 MySQL 8.x(可选) |
 | **Runner**(Agent 宿主) | `agentctl runner` | 运行 Agent 的机器(可多台) | 无(纯出站连接) |
 | **CLI**(客户端) | `agentctl <子命令>` | 任意用户机器 | 无 |
 
 - Runner 只需**出站**连接 Hub(WebSocket),无需公网 IP、无需开放入站端口。
-- Hub 是唯一需要持久化的组件:业务数据全部存 MySQL,本机仅保留日志与 admin token。
+- Hub 是唯一需要持久化的组件:业务数据默认存本地 SQLite,也可切换 MySQL;本机还保留 admin token。
 
 ## 2. 环境要求
 
 - Linux(amd64 / arm64);Windows 暂不支持(设计非目标)。
-- MySQL 8.x(InnoDB,utf8mb4)。
+- 默认无需安装外部数据库;SQLite 已内嵌到二进制。
+- 可选 MySQL 8.x(InnoDB,utf8mb4),适合已有数据库、备份体系或更高写入并发。
 - 构建需要 Go 1.26+;运行不依赖 Go。
 
 ## 3. 构建
@@ -46,7 +47,16 @@ ln -sf /opt/agentctl/bin/agentctl /usr/local/bin/agentrunner
 
 ## 4. 部署 Hub
 
-### 4.1 准备数据库
+### 4.1 数据库选择
+
+**SQLite(默认,适合快速部署和单机使用)**
+
+无需准备数据库。Hub 默认在 `<data-dir>/agentregistry.db` 创建 SQLite 文件,首次启动自动建表。数据库启用 WAL、5 秒 busy timeout 和 immediate transaction;数据目录默认权限为 0700。
+
+- 只支持当前设计的单 Hub 部署,不要把数据库文件放到 NFS 等不可靠共享文件系统。
+- 建议将数据库与 `admin-token` 一起纳入宿主机备份;在线备份可用 `sqlite3 <db> ".backup backup.db"`,或停 Hub 后复制整个 `--data-dir`。
+
+**MySQL 8.x(可选,适合已有数据库或更高并发)**
 
 ```sql
 CREATE DATABASE agentregistry DEFAULT CHARACTER SET utf8mb4;
@@ -57,29 +67,42 @@ GRANT ALL PRIVILEGES ON agentregistry.* TO 'agentctl'@'%';
 FLUSH PRIVILEGES;
 ```
 
-表结构由 Hub **首次启动自动迁移**(7 张表,版本记录在 `schema_migrations`,幂等可重复启动);仅首次迁移需要 DDL 权限,后续运行仅需 DML。
+表结构由 Hub **首次启动自动迁移**;首次迁移需要 DDL 权限,后续运行仅需 DML。
 
 ### 4.2 启动
+
+默认 SQLite:
 
 ```bash
 agentctl hub \
   --addr :7788 \
-  --data-dir ~/.agent-hub \
+  --data-dir ~/.agent-registry
+```
+
+需要时可用 `--sqlite-path /path/to/agentregistry.db` 覆盖默认数据库路径。
+
+改用 MySQL:
+
+```bash
+agentctl hub \
+  --addr :7788 \
+  --data-dir ~/.agent-registry \
   --mysql-dsn 'agentctl:<密码>@tcp(127.0.0.1:3306)/agentregistry?parseTime=true&loc=UTC&charset=utf8mb4'
 ```
 
 | 参数 | 默认 | 说明 |
 | ---- | ---- | ---- |
 | `--addr` | `:7788` | 监听地址 |
-| `--mysql-dsn` | (必填) | MySQL DSN |
-| `--data-dir` | `~/.agent-hub` | 本机文件目录:日志、admin token、备份等 |
+| `--sqlite-path` | `<data-dir>/agentregistry.db` | SQLite 数据库路径;仅在未设置 `--mysql-dsn` 时使用 |
+| `--mysql-dsn` | 空 | 设置后切换到 MySQL;与 `--sqlite-path` 互斥 |
+| `--data-dir` | `~/.agent-registry` | 本机目录:SQLite 默认位置、admin token 等 |
 | `--tls-cert` / `--tls-key` | 空 | 成对提供即启用 HTTPS/WSS(生产强烈建议) |
 | `--rate-limit` | `60` | 每用户每分钟 turn 数上限 |
 | `--max-agents-per-user` | `50` | 每用户注册 agent 配额 |
 | `--turn-queue` | `8` | 每 agent 并发/排队 turn 上限 |
 | `--debug`(全局) | false | Debug 日志 + `/healthz?verbose` 详情 |
 
-**DSN 注意事项**
+**MySQL DSN 注意事项**
 
 - `parseTime=true&loc=UTC&charset=utf8mb4` 必须保留(时间按 UTC 存取)。
 - DSN 按**最后一个 `@`** 切分:直接写 `user:password@tcp(...)`,密码中的 `@` 无需转义;若密码以 `@` 结尾,分隔符前会自然出现相邻的 `@@`(而非要多写一个 `@`)。
@@ -96,10 +119,10 @@ Hub 内置 Web 管理面板(静态资源已嵌入二进制):浏览器访问 `htt
 export HUB=http://hub.example.com:7788
 
 # 创建用户,输出一次性 token(agt_...),交给该用户
-agentctl --hub $HUB hub admin create-user alice --data-dir ~/.agent-hub
+agentctl --hub $HUB hub admin create-user alice --data-dir ~/.agent-registry
 
 # 为该用户签发 runner key,交到 alice 的 agent 宿主机器
-agentctl --hub $HUB hub admin runner-key alice --data-dir ~/.agent-hub
+agentctl --hub $HUB hub admin runner-key alice --data-dir ~/.agent-registry
 ```
 
 > 明文 token 仅展示一次,请立即交付用户;丢失只能重新签发。
@@ -116,8 +139,8 @@ After=network-online.target
 User=agentctl
 ExecStart=/opt/agentctl/bin/agentctl hub \
   --addr :7788 \
-  --data-dir /var/lib/agentctl \
-  --mysql-dsn 'agentctl:<密码>@tcp(127.0.0.1:3306)/agentregistry?parseTime=true&loc=UTC&charset=utf8mb4'
+  --data-dir /var/lib/agentctl
+# 使用 MySQL 时，在上面的 ExecStart 末尾追加 --mysql-dsn '...'
 Restart=on-failure
 RestartSec=3
 
@@ -156,19 +179,20 @@ server {
 make docker                                   # 构建 Hub 镜像(默认 tag agent-hub:<版本>,见 Makefile REGISTRY)
 make docker-push                              # 构建并推送到镜像仓库(发布时使用)
 
-# 先生成 admin token 文件(0600),再启动:
-printf '%s' "agt_$(openssl rand -hex 20)" > ~/agent-hub-admin-token && chmod 600 ~/agent-hub-admin-token
+# 持久化 SQLite 数据库和 admin token
+mkdir -p ~/agent-hub-data
 
 docker run -d --name agent-hub -p 7788:7788 \
-  -v ~/agent-hub-admin-token:/var/lib/agentctl/admin-token:ro \
-  agent-hub:0.1.0 hub --addr :7788 --data-dir /var/lib/agentctl \
-  --mysql-dsn 'agentctl:<密码>@tcp(<mysql-host>:3306)/agentregistry?parseTime=true&loc=UTC&charset=utf8mb4'
+  -v ~/agent-hub-data:/var/lib/agentctl \
+  agent-hub:0.1.0 hub --addr :7788 --data-dir /var/lib/agentctl
 ```
 
 - 镜像以非 root 用户(uid 1000)运行,默认角色为 `hub`(ENTRYPOINT `agentctl` + CMD `hub`);其他角色:`docker run ... <image> runner --hub ...`、`<image> version`。
-- `admin-token` 以**只读文件挂载**固定(见上方 `-v`,文件即 token);未挂载时 hub 会在 `/var/lib/agentctl` 首次生成,容器重建后 token 随之变化。创建用户请在容器内执行:
+- 默认 SQLite 数据库、WAL 文件与 `admin-token` 都位于 `/var/lib/agentctl`,因此示例挂载了该目录;请把宿主目录权限限制为服务账号所有。
+- 如需 MySQL,在上面的 Hub 参数末尾添加 `--mysql-dsn '...'`,并确保容器能访问数据库。
+- 创建用户请在容器内执行:
   `docker exec agent-hub agentctl hub admin create-user alice --hub http://127.0.0.1:7788 --data-dir /var/lib/agentctl`
-- 反代/负载均衡仍按 §4.5 处理;MySQL 建议使用外部实例或云 RDS,若 MySQL 也在容器中请确保网络连通。
+- 反代/负载均衡仍按 §4.5 处理。
 - Runner 通常不建议容器化(需访问宿主上的 claude 等二进制与工作目录),直接宿主运行 `agentctl runner`。
 
 **管理面板独立镜像(可选,前后端分离部署)**
@@ -271,7 +295,8 @@ WantedBy=multi-user.target
 ## 6. 生产加固清单
 
 - [ ] Hub 启用 TLS(直连或反代)并确保 runner 使用 `https://` 地址。
-- [ ] MySQL 使用专用低权限账号;定期备份:`mysqldump --single-transaction agentregistry > backup.sql`(或云 RDS 快照)。
+- [ ] 定期备份数据库:SQLite 使用 `sqlite3 <db> ".backup backup.db"`(或停服复制 `--data-dir`);MySQL 使用 `mysqldump --single-transaction agentregistry > backup.sql`(或云 RDS 快照)。
+- [ ] 使用 MySQL 时采用专用低权限账号;SQLite 数据库目录不得被其他用户读取。
 - [ ] 防火墙:仅放行 Hub 端口;Runner 机器无需任何入站端口。
 - [ ] 阅读信任模型(技术设计 §9.4):`public` agent 等同于"公开算力",建议默认 `private`,谨慎公开。
 - [ ] 配置限流与配额:`--rate-limit`、`--max-agents-per-user`。
@@ -281,7 +306,7 @@ WantedBy=multi-user.target
 
 ## 7. 升级与回滚
 
-1. **备份**:`mysqldump --single-transaction agentregistry > backup-$(date +%F).sql`。
+1. **备份**:SQLite 使用 `sqlite3 <db> ".backup backup-$(date +%F).db"`,或停 Hub 后复制 `--data-dir`;MySQL 使用 `mysqldump --single-transaction agentregistry > backup-$(date +%F).sql`。
 2. **升级 Hub**:停进程 → 替换二进制 → 启动(自动执行向前迁移)→ `curl /healthz` 核对版本。
 3. **升级 Runner**:逐台停 → 替换二进制 → 启动(自动重连);Runner 与 Hub 的 WS 协议版本(`protocolVersion`)不匹配时 Hub 会拒绝并在日志给出升级提示。
 4. **回滚**:停新 Hub → 恢复备份 → 换回旧二进制。DB 迁移不支持降级,必须依赖备份回滚。
@@ -308,6 +333,7 @@ WantedBy=multi-user.target
 | Runner 启动即退出并提示 `replaced` | 同一 agent 被其他 runner 顶替;检查是否重复启动,或对方 `--claim-filter` 与你的重叠 |
 | `agent offline` | 对应 runner 未运行或已断线;在宿主机器查看 runner 进程 |
 | Hub 启动报 `store: open mysql` / `ping` | DSN 错误、MySQL 未启动、账号权限不足;核对 DSN 拼写(按最后一个 `@` 切分)与账号授权 |
+| Hub 启动报 `store: open sqlite` / `readonly database` / `database is locked` | 检查 `--sqlite-path` 所在目录权限、磁盘空间及是否有多个 Hub 写同一文件;SQLite 只运行单个 Hub 实例 |
 | `429 too_many_requests` | 触发每用户 turn 限流;等待或调大 `--rate-limit` |
 | `claude` 回复一直挂起/失败 | headless 下工具调用触发权限询问;由宿主在 `--config args=--dangerously-skip-permissions` 自行取舍(安全自负) |
 | 注册时报 `runner not running; local detect skipped` | 宿主机器 runner 未启动;记录会保持 offline,runner 启动后自动认领 |
@@ -316,6 +342,8 @@ WantedBy=multi-user.target
 
 ```
 Hub 机器:   <data-dir>/admin-token        管理凭证(0600)
+            <data-dir>/agentregistry.db   SQLite 数据库(默认)
+            <data-dir>/agentregistry.db-* SQLite WAL/SHM 文件
             <data-dir>/hub.log(如接日志收集)
 Runner 机器:~/.agent-runner/key           runner key(0600)
             ~/.agent-runner/runner.json   持久 runnerId

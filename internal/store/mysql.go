@@ -158,7 +158,16 @@ func isNotFound(err error) bool {
 }
 
 func isDup(err error) bool {
-	return err != nil && strings.Contains(err.Error(), "1062")
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, gorm.ErrDuplicatedKey) {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "1062") ||
+		strings.Contains(msg, "unique constraint failed") ||
+		strings.Contains(msg, "constraint failed: unique")
 }
 
 func wrapNotFound(entity string) error {

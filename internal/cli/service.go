@@ -34,6 +34,7 @@ func (a *app) hubCmd() *cobra.Command {
 		addr           string
 		dataDir        string
 		dsn            string
+		sqlitePath     string
 		tlsCert        string
 		tlsKey         string
 		rateLimit      int
@@ -51,15 +52,15 @@ func (a *app) hubCmd() *cobra.Command {
 		Short: "Run the registry hub service",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if dsn == "" {
-				return errors.New("--mysql-dsn is required (e.g. user:pass@tcp(mysql:3306)/agentregistry?parseTime=true&loc=UTC&charset=utf8mb4)")
+			if dsn != "" && sqlitePath != "" {
+				return errors.New("--mysql-dsn and --sqlite-path are mutually exclusive")
 			}
 			if dataDir == "" {
 				home, err := os.UserHomeDir()
 				if err != nil {
 					return err
 				}
-				dataDir = filepath.Join(home, ".agent-hub")
+				dataDir = filepath.Join(home, ".agent-registry")
 			}
 			if err := os.MkdirAll(dataDir, 0o700); err != nil {
 				return err
@@ -70,9 +71,20 @@ func (a *app) hubCmd() *cobra.Command {
 			}
 
 			ctx := cmd.Context()
-			st, err := store.Open(ctx, dsn)
-			if err != nil {
-				return err
+			var st store.Store
+			if dsn != "" {
+				st, err = store.Open(ctx, dsn)
+				if err != nil {
+					return fmt.Errorf("open mysql store: %w", err)
+				}
+			} else {
+				if sqlitePath == "" {
+					sqlitePath = filepath.Join(dataDir, "agentregistry.db")
+				}
+				st, err = store.OpenSQLite(ctx, sqlitePath)
+				if err != nil {
+					return fmt.Errorf("open sqlite store: %w", err)
+				}
 			}
 			defer st.Close()
 
@@ -146,8 +158,9 @@ func (a *app) hubCmd() *cobra.Command {
 	}
 	f := cmd.Flags()
 	f.StringVar(&addr, "addr", ":7788", "listen address")
-	f.StringVar(&dataDir, "data-dir", "", "data directory for logs and the admin token (default ~/.agent-hub)")
-	f.StringVar(&dsn, "mysql-dsn", "", "MySQL DSN (required)")
+	f.StringVar(&dataDir, "data-dir", "", "data directory for SQLite, logs and the admin token (default ~/.agent-registry)")
+	f.StringVar(&dsn, "mysql-dsn", "", "MySQL DSN (when omitted, Hub uses SQLite)")
+	f.StringVar(&sqlitePath, "sqlite-path", "", "SQLite database path (default <data-dir>/agentregistry.db; ~/.agent-registry/agentregistry.db by default)")
 	f.StringVar(&tlsCert, "tls-cert", "", "TLS certificate (enables HTTPS together with --tls-key)")
 	f.StringVar(&tlsKey, "tls-key", "", "TLS private key")
 	f.IntVar(&rateLimit, "rate-limit", 60, "per-user turns per minute")
@@ -235,7 +248,7 @@ func (a *app) hubAdminCmd() *cobra.Command {
 			if err != nil {
 				return "", err
 			}
-			dataDir = filepath.Join(home, ".agent-hub")
+			dataDir = filepath.Join(home, ".agent-registry")
 		}
 		raw, err := os.ReadFile(filepath.Join(dataDir, "admin-token"))
 		if err != nil {
@@ -299,7 +312,7 @@ func (a *app) hubAdminCmd() *cobra.Command {
 		},
 	}
 
-	admin.PersistentFlags().StringVar(&dataDir, "data-dir", "", "hub data dir (default ~/.agent-hub)")
+	admin.PersistentFlags().StringVar(&dataDir, "data-dir", "", "hub data dir (default ~/.agent-registry)")
 	admin.AddCommand(createUser, runnerKey)
 	return admin
 }

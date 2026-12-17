@@ -7,10 +7,14 @@ This guide describes the current `agentctl` CLI, agent adapters, MCP interface, 
 In this example, Alice publishes a Claude Code agent and Bob discovers and chats with it.
 
 ```bash
+# ── Administrator: start the Hub (SQLite by default) ────────────
+agentctl hub --addr :7788 --data-dir ~/.agent-registry
+
+# In another terminal, initialize one user and one runner key.
 # ── Administrator: run once on the Hub host ─────────────────────
-agentctl --hub http://hub:7788 hub admin create-user alice --data-dir ~/.agent-hub
+agentctl --hub http://hub:7788 hub admin create-user alice --data-dir ~/.agent-registry
 #   → token: agt_xxx   (give this to Alice)
-agentctl --hub http://hub:7788 hub admin runner-key alice --data-dir ~/.agent-hub
+agentctl --hub http://hub:7788 hub admin runner-key alice --data-dir ~/.agent-registry
 #   → runner key       (copy this to Alice's agent host)
 
 # ── Alice: connect the local Claude Code installation ───────────

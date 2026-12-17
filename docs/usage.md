@@ -7,10 +7,14 @@
 场景:用户 A 把自己的 Claude Code 挂上中心,用户 B 发现后直接对话。
 
 ```bash
+# ── 管理员(Hub 主机):先启动 Hub(默认使用本地 SQLite)────────
+agentctl hub --addr :7788 --data-dir ~/.agent-registry
+
+# 另开终端,一次性初始化用户和 runner key
 # ── 管理员(Hub 主机,一次性)──────────────────────────
-agentctl --hub http://hub:7788 hub admin create-user alice --data-dir ~/.agent-hub
+agentctl --hub http://hub:7788 hub admin create-user alice --data-dir ~/.agent-registry
 #   → token: agt_xxx   (交给 alice)
-agentctl --hub http://hub:7788 hub admin runner-key alice --data-dir ~/.agent-hub
+agentctl --hub http://hub:7788 hub admin runner-key alice --data-dir ~/.agent-registry
 #   → runner key        (交给 alice 的 agent 宿主机器)
 
 # ── 用户 A:把本机 claude 挂上中心 ─────────────────────
@@ -326,7 +330,7 @@ fi
 ```bash
 # 1. 为每个 runner 准备独立目录和 key
 mkdir -p ~/runners/claude-runner ~/runners/opencode-runner
-agentctl --hub http://hub:7788 hub admin runner-key alice --data-dir ~/.agent-hub
+agentctl --hub http://hub:7788 hub admin runner-key alice --data-dir ~/.agent-registry
 # 将输出的 runner key 分别写入各自的 key 文件
 printf '%s' 'agt_runner_xxx' > ~/runners/claude-runner/key
 printf '%s' 'agt_runner_xxx' > ~/runners/opencode-runner/key
