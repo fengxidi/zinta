@@ -112,9 +112,28 @@ func TestParseLine(t *testing.T) {
 			},
 		},
 		{name: "turn completed ignored", line: `{"type":"turn.completed","usage":{"input_tokens":10}}`, kinds: nil},
-		{name: "reasoning ignored", line: `{"type":"item.completed","item":{"type":"reasoning","text":"thinking"}}`, kinds: nil},
+		{
+			name:  "reasoning event",
+			line:  `{"type":"item.completed","item":{"type":"reasoning","text":"thinking"}}`,
+			kinds: []protocol.EventKind{protocol.EventThinking},
+			check: func(t *testing.T, evs []protocol.Event) {
+				if evs[0].Text != "thinking" {
+					t.Fatalf("thinking = %q", evs[0].Text)
+				}
+			},
+		},
 		{name: "empty agent message ignored", line: `{"type":"item.completed","item":{"type":"agent_message","text":""}}`, kinds: nil},
-		{name: "completed command ignored", line: `{"type":"item.completed","item":{"type":"command_execution","command":"ls"}}`, kinds: nil},
+		{
+			name:  "completed command result",
+			line:  `{"type":"item.completed","item":{"id":"item_5","type":"command_execution","command":"ls","aggregated_output":"a\nb","exit_code":2,"status":"failed"}}`,
+			kinds: []protocol.EventKind{protocol.EventToolResult},
+			check: func(t *testing.T, evs []protocol.Event) {
+				ev := evs[0]
+				if ev.ToolCallID != "item_5" || ev.ToolStatus != "failed" || ev.Text != "a\nb\n\n[exit code: 2]" {
+					t.Fatalf("tool result = %+v", ev)
+				}
+			},
+		},
 		{name: "garbage input", line: `not json at all`, kinds: nil},
 	}
 	for _, tc := range tests {

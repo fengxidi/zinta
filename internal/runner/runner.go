@@ -50,11 +50,12 @@ type Runner struct {
 	filter   *regexp.Regexp
 	api      *client.Client
 
-	mu      sync.Mutex
-	local   map[string]localAgent // agent name -> type + native config
-	conn    *wsConn               // nil while disconnected
-	gates   map[string]*agentGate // one execution slot per agent
-	cancels map[string]context.CancelFunc
+	mu        sync.Mutex
+	local     map[string]localAgent // agent name -> type + native config
+	conn      *wsConn               // nil while disconnected
+	gates     map[string]*agentGate // one execution slot per agent
+	cancels   map[string]context.CancelFunc
+	approvals map[string]chan protocol.ApprovalDecision
 }
 
 type localAgent struct {
@@ -100,14 +101,15 @@ func New(cfg Config) (*Runner, error) {
 		filter = re
 	}
 	r := &Runner{
-		cfg:      cfg,
-		log:      log,
-		hostname: hostname,
-		filter:   filter,
-		api:      client.New(cfg.HubURL, cfg.Key),
-		local:    map[string]localAgent{},
-		gates:    map[string]*agentGate{},
-		cancels:  map[string]context.CancelFunc{},
+		cfg:       cfg,
+		log:       log,
+		hostname:  hostname,
+		filter:    filter,
+		api:       client.New(cfg.HubURL, cfg.Key),
+		local:     map[string]localAgent{},
+		gates:     map[string]*agentGate{},
+		cancels:   map[string]context.CancelFunc{},
+		approvals: map[string]chan protocol.ApprovalDecision{},
 	}
 	if err := r.loadState(); err != nil {
 		return nil, err
@@ -355,6 +357,8 @@ func (r *Runner) connectAndServe(ctx context.Context) error {
 			r.startTurn(ctx, c, f)
 		case protocol.FrameCancel:
 			r.cancelTurn(f.RequestID)
+		case protocol.FrameApprovalDecision:
+			r.decideApproval(f)
 		case protocol.FrameCheck:
 			go r.handleCheck(ctx, c, f)
 		case protocol.FrameReplaced:

@@ -16,6 +16,7 @@ import (
 // the hub/runner channel speak the exact same shapes (design §6.1).
 type (
 	Event        = protocol.Event
+	Approval     = protocol.Approval
 	Capabilities = protocol.Caps
 )
 
@@ -86,6 +87,10 @@ type DetectInfo struct {
 type ChatRequest struct {
 	Prompt          string
 	NativeSessionID string // empty = new session; else continue
+	// Approve blocks until a human (or the configured approval policy) has
+	// decided an agent permission request. Adapters that support native
+	// interactive approval call it before performing the privileged action.
+	Approve func(context.Context, protocol.Approval) (protocol.ApprovalDecision, error)
 }
 
 // Driver is one agent type implementation. See design §6.1 for contracts:

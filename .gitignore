@@ -4,6 +4,13 @@ agentctl
 
 # 前端依赖
 web/node_modules/
+desktop/node_modules/
+desktop/dist/
+
+# Tauri / Rust 构建产物
+desktop/src-tauri/target/
+desktop/src-tauri/binaries/agentctl-*
+desktop/src-tauri/gen/
 
 # 编辑器/工具快照
 .history/

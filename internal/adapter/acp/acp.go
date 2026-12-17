@@ -38,6 +38,10 @@ func init() {
 
 type driver struct{}
 
+// NewDriver exposes the ACP driver to wrappers such as the OpenCode adapter,
+// which uses `opencode acp` for interactive permission prompts.
+func NewDriver() adapter.Driver { return &driver{} }
+
 func (d *driver) Name() string { return "acp" }
 
 func (d *driver) Capabilities() adapter.Capabilities {
@@ -72,6 +76,13 @@ func (d *driver) Validate(cfg adapter.Config) error {
 	case "allow", "deny":
 	default:
 		return errors.New(`acp: permission must be "allow" or "deny"`)
+	}
+	if policy := cfg.String("approvalPolicy", ""); policy != "" {
+		switch policy {
+		case "ask", "never":
+		default:
+			return errors.New(`acp: approvalPolicy must be "ask" or "never" (ACP has no native AI reviewer)`)
+		}
 	}
 	return nil
 }
@@ -131,7 +142,7 @@ func (d *driver) ChatStream(ctx context.Context, cfg adapter.Config, req adapter
 		return nil, fmt.Errorf("acp: start: %w", err)
 	}
 
-	conn := newConn(stdin, stdout, cfg.String("permission", "allow"))
+	conn := newConn(ctx, stdin, stdout, cfg.String("permission", "allow"), cfg.String("approvalPolicy", ""), req.Approve)
 
 	return func(yield func(adapter.Event) bool) {
 		defer func() {
@@ -176,6 +187,8 @@ type wireError struct {
 }
 
 type conn struct {
+	ctx context.Context
+
 	in  *bufio.Reader
 	out io.WriteCloser
 	wmu sync.Mutex
@@ -192,16 +205,21 @@ type conn struct {
 	readErr   error
 
 	permission string
+	policy     string
+	approve    func(context.Context, adapter.Approval) (protocol.ApprovalDecision, error)
 }
 
-func newConn(out io.WriteCloser, in io.Reader, permission string) *conn {
+func newConn(ctx context.Context, out io.WriteCloser, in io.Reader, permission, policy string, approve func(context.Context, adapter.Approval) (protocol.ApprovalDecision, error)) *conn {
 	c := &conn{
+		ctx:        ctx,
 		in:         bufio.NewReaderSize(in, 64<<10),
 		out:        out,
 		pending:    make(map[int64]chan wireMessage),
 		events:     make(chan adapter.Event, 256),
 		done:       make(chan struct{}),
 		permission: permission,
+		policy:     policy,
+		approve:    approve,
 	}
 	go c.readLoop()
 	return c
@@ -269,7 +287,9 @@ func (c *conn) dispatch(m wireMessage) {
 func (c *conn) handleRequest(m wireMessage) {
 	switch m.Method {
 	case "session/request_permission":
-		c.respondPermission(m)
+		// Do not block the JSON-RPC read loop while the user is deciding: the
+		// agent may still emit updates or the turn may be cancelled.
+		go c.respondPermission(m)
 	default:
 		// We advertise no fs/terminal capabilities, so anything else is a
 		// protocol extension we do not implement; answer politely.
@@ -279,6 +299,13 @@ func (c *conn) handleRequest(m wireMessage) {
 
 func (c *conn) respondPermission(m wireMessage) {
 	var p struct {
+		SessionID string `json:"sessionId"`
+		ToolCall  struct {
+			ToolCallID string         `json:"toolCallId"`
+			Title      string         `json:"title"`
+			Kind       string         `json:"kind"`
+			RawInput   map[string]any `json:"rawInput"`
+		} `json:"toolCall"`
 		Options []struct {
 			OptionID string `json:"optionId"`
 			Kind     string `json:"kind"`
@@ -286,19 +313,106 @@ func (c *conn) respondPermission(m wireMessage) {
 		} `json:"options"`
 	}
 	_ = json.Unmarshal(m.Params, &p)
-	want := "allow"
-	if c.permission == "deny" {
-		want = "reject"
-	}
+
+	options := make([]protocol.ApprovalOption, 0, len(p.Options))
 	for _, opt := range p.Options {
-		if strings.HasPrefix(opt.Kind, want) {
-			c.reply(m.ID, map[string]any{
-				"outcome": map[string]any{"outcome": "selected", "optionId": opt.OptionID},
-			}, nil)
-			return
+		options = append(options, protocol.ApprovalOption{
+			ID: opt.OptionID, Label: opt.Name, Kind: opt.Kind,
+		})
+	}
+
+	decision := c.autoPermissionDecision()
+	if decision == "" {
+		cmd, _ := p.ToolCall.RawInput["command"].(string)
+		approval := protocol.Approval{
+			ID:       protocol.NewID("ap"),
+			Kind:     approvalKind(p.ToolCall.Kind),
+			Title:    p.ToolCall.Title,
+			Command:  cmd,
+			ToolName: p.ToolCall.Title,
+			Reason:   "ACP agent requested permission for a tool call",
+			Options:  options,
+		}
+		if c.approve == nil {
+			decision = protocol.ApprovalDecline
+		} else if got, err := c.approve(c.ctx, approval); err != nil {
+			decision = protocol.ApprovalCancel
+		} else {
+			decision = got
 		}
 	}
-	c.reply(m.ID, map[string]any{"outcome": map[string]any{"outcome": "cancelled"}}, nil)
+
+	result := map[string]any{"outcome": map[string]any{"outcome": "cancelled"}}
+	if decision != protocol.ApprovalCancel {
+		want := "allow"
+		if decision == protocol.ApprovalDecline {
+			want = "reject"
+		}
+		if optionID := choosePermOption(p.Options, want, decision == protocol.ApprovalAcceptForSession); optionID != "" {
+			result = map[string]any{"outcome": map[string]any{"outcome": "selected", "optionId": optionID}}
+		}
+	}
+	c.reply(m.ID, result, nil)
+}
+
+// autoPermissionDecision returns a non-empty decision for policy-driven
+// approval. "ask" deliberately returns empty so the request can be routed to
+// the hub; "never" auto-allows. ACP has no standardized AI reviewer, so the
+// unsupported "ai" policy is rejected by Validate.
+func (c *conn) autoPermissionDecision() protocol.ApprovalDecision {
+	policy := c.policy
+	if policy == "" {
+		if c.permission == "deny" {
+			return protocol.ApprovalDecline
+		}
+		return protocol.ApprovalAccept
+	}
+	switch policy {
+	case "never":
+		return protocol.ApprovalAccept
+	default: // ask
+		return ""
+	}
+}
+
+func approvalKind(acpKind string) string {
+	switch {
+	case strings.Contains(acpKind, "edit"):
+		return "file_change"
+	case strings.Contains(acpKind, "execute"), strings.Contains(acpKind, "command"):
+		return "command"
+	case strings.Contains(acpKind, "tool"):
+		return "tool"
+	default:
+		if acpKind == "" {
+			return "permission"
+		}
+		return "tool"
+	}
+}
+
+func choosePermOption(options []struct {
+	OptionID string `json:"optionId"`
+	Kind     string `json:"kind"`
+	Name     string `json:"name"`
+}, want string, session bool) string {
+	wanted := []string{want + "_once", want + "_always"}
+	if session {
+		wanted = []string{want + "_always", want + "_once"}
+	}
+	for _, prefix := range wanted {
+		for _, opt := range options {
+			if opt.Kind == prefix {
+				return opt.OptionID
+			}
+		}
+	}
+	for _, opt := range options {
+		if strings.HasPrefix(opt.Kind, want) {
+			return opt.OptionID
+		}
+	}
+	return ""
 }
 
 func (c *conn) handleNotification(m wireMessage) {
@@ -308,13 +422,14 @@ func (c *conn) handleNotification(m wireMessage) {
 	var p struct {
 		SessionID string `json:"sessionId"`
 		Update    struct {
-			SessionUpdate string `json:"sessionUpdate"`
-			Content       struct {
-				Type string `json:"type"`
-				Text string `json:"text"`
-			} `json:"content"`
-			Title string `json:"title"`
-			Kind  string `json:"kind"`
+			SessionUpdate string          `json:"sessionUpdate"`
+			Content       json.RawMessage `json:"content"`
+			RawInput      json.RawMessage `json:"rawInput"`
+			RawOutput     json.RawMessage `json:"rawOutput"`
+			Title         string          `json:"title"`
+			Kind          string          `json:"kind"`
+			ToolCallID    string          `json:"toolCallId"`
+			Status        string          `json:"status"`
 		} `json:"update"`
 	}
 	if err := json.Unmarshal(m.Params, &p); err != nil {
@@ -322,8 +437,12 @@ func (c *conn) handleNotification(m wireMessage) {
 	}
 	switch p.Update.SessionUpdate {
 	case "agent_message_chunk":
-		if p.Update.Content.Type == "text" && p.Update.Content.Text != "" {
-			c.push(adapter.Event{Type: protocol.EventText, Text: p.Update.Content.Text})
+		if text := adapter.JSONText(p.Update.Content); text != "" {
+			c.push(adapter.Event{Type: protocol.EventText, Text: text})
+		}
+	case "agent_thought_chunk":
+		if text := adapter.JSONText(p.Update.Content); text != "" {
+			c.push(adapter.Event{Type: protocol.EventThinking, Text: text})
 		}
 	case "tool_call":
 		name := p.Update.Title
@@ -331,8 +450,41 @@ func (c *conn) handleNotification(m wireMessage) {
 			name = p.Update.Kind
 		}
 		if name != "" {
-			c.push(adapter.Event{Type: protocol.EventToolCall, ToolName: adapter.Truncate(name, 200)})
+			c.push(adapter.Event{
+				Type:       protocol.EventToolCall,
+				ToolCallID: p.Update.ToolCallID,
+				ToolName:   adapter.Truncate(name, 200),
+				Text:       adapter.Truncate(adapter.JSONText(p.Update.RawInput), adapter.MaxToolInputBytes),
+				ToolStatus: acpToolStatus(p.Update.Status),
+			})
 		}
+	case "tool_call_update":
+		output := p.Update.RawOutput
+		if len(output) == 0 || string(output) == "null" {
+			output = p.Update.Content
+		}
+		name := p.Update.Title
+		if name == "" {
+			name = p.Update.Kind
+		}
+		c.push(adapter.Event{
+			Type:       protocol.EventToolResult,
+			ToolCallID: p.Update.ToolCallID,
+			ToolName:   adapter.Truncate(name, 200),
+			Text:       adapter.Truncate(adapter.JSONText(output), adapter.MaxToolOutputBytes),
+			ToolStatus: acpToolStatus(p.Update.Status),
+		})
+	}
+}
+
+func acpToolStatus(status string) string {
+	switch strings.ToLower(status) {
+	case "completed", "complete", "success", "succeeded":
+		return "completed"
+	case "failed", "error", "declined", "cancelled", "canceled":
+		return "failed"
+	default:
+		return "running"
 	}
 }
 

@@ -2,6 +2,7 @@ package chatrunner
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -189,5 +190,60 @@ func TestResolveSessionRejectsClosed(t *testing.T) {
 	_, err := svc.resolveSession(ctx, Request{User: u, Agent: ag, Prompt: "hi", SessionID: "cs-1"})
 	if err == nil {
 		t.Fatal("expected error for closed session")
+	}
+}
+
+func TestStreamApprovalIsDeliveredOnce(t *testing.T) {
+	t.Parallel()
+	var gotID, gotScope string
+	var gotDecision protocol.ApprovalDecision
+	st := &Stream{
+		approvals: map[string]struct{}{"ap-1": {}},
+		approve: func(id string, decision protocol.ApprovalDecision, scope string) error {
+			gotID, gotDecision, gotScope = id, decision, scope
+			return nil
+		},
+	}
+	if err := st.DecideApproval("ap-1", protocol.ApprovalAcceptForSession, "session"); err != nil {
+		t.Fatal(err)
+	}
+	if gotID != "ap-1" || gotDecision != protocol.ApprovalAcceptForSession || gotScope != "session" {
+		t.Fatalf("delivered = %q %q %q", gotID, gotDecision, gotScope)
+	}
+	if err := st.DecideApproval("ap-1", protocol.ApprovalAccept, "once"); !errors.Is(err, protocol.ErrNotFound) {
+		t.Fatalf("second decision error = %v, want not found", err)
+	}
+}
+
+func TestDecideApprovalChecksTurnOwner(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := store.NewMem()
+	svc := New(st, nil, nil)
+	now := protocol.Now()
+	u1 := protocol.User{ID: "u-1", Name: "alice", CreatedAt: now}
+	u2 := protocol.User{ID: "u-2", Name: "bob", CreatedAt: now}
+	ag := protocol.Agent{ID: "ag-1", Name: "bot", OwnerID: u1.ID, Type: "mock", Conn: protocol.Conn{Mode: protocol.ConnModeWS}, CreatedAt: now, UpdatedAt: now}
+	sess := protocol.Session{ID: "cs-1", AgentID: ag.ID, UserID: u1.ID, Status: protocol.SessionActive, CreatedAt: now, UpdatedAt: now}
+	turn := protocol.Turn{ID: "tn-1", SessionID: sess.ID, Seq: 1, PromptDigest: "go", Status: protocol.TurnStreaming, CreatedAt: now}
+	for _, fn := range []func() error{
+		func() error { return st.CreateUser(ctx, u1) },
+		func() error { return st.CreateUser(ctx, u2) },
+		func() error { return st.CreateAgent(ctx, ag) },
+		func() error { return st.CreateSession(ctx, sess) },
+		func() error { return st.CreateTurn(ctx, turn) },
+	} {
+		if err := fn(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	live := &Stream{approvals: map[string]struct{}{"ap-1": {}}, approve: func(string, protocol.ApprovalDecision, string) error { return nil }}
+	svc.running[turn.ID] = live
+
+	if err := svc.DecideApproval(ctx, u2.ID, turn.ID, "ap-1", protocol.ApprovalAccept, "once"); !errors.Is(err, protocol.ErrNotFound) {
+		t.Fatalf("wrong owner error = %v, want not found", err)
+	}
+	if err := svc.DecideApproval(ctx, u1.ID, turn.ID, "ap-1", protocol.ApprovalAccept, "once"); err != nil {
+		t.Fatalf("owner decision: %v", err)
 	}
 }

@@ -1,0 +1,124 @@
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useAppStore } from './store/useAppStore'
+import { isDesktopRuntime, onServiceExit, onServiceLog } from './lib/tauri'
+import { Sidebar } from './components/Sidebar'
+import { TopBar } from './components/TopBar'
+import { ChatView } from './components/ChatView'
+import { AgentsView } from './components/AgentsView'
+import { KeysView } from './components/KeysView'
+import { SettingsView } from './components/SettingsView'
+import { QuickStartDialog } from './components/QuickStartDialog'
+import { ConnectionDialog } from './components/ConnectionDialog'
+
+export function App() {
+  const {
+    booted,
+    page,
+    serviceState,
+    error,
+    notice,
+    theme,
+    clearNotice,
+    appendServiceLog,
+    handleServiceExit,
+    boot,
+    activateLocal,
+  } = useAppStore()
+  const [quickOpen, setQuickOpen] = useState(false)
+  const [connectOpen, setConnectOpen] = useState(false)
+  const bootStarted = useRef(false)
+
+  useLayoutEffect(() => {
+    document.documentElement.dataset.theme = theme
+  }, [theme])
+
+  useEffect(() => {
+    if (bootStarted.current) return
+    bootStarted.current = true
+    void boot()
+  }, [boot])
+
+  useEffect(() => {
+    if (!isDesktopRuntime()) return
+    let active = true
+    const cleanups: Array<() => void> = []
+    void Promise.all([
+      onServiceLog((line) => {
+        if (active) appendServiceLog(line)
+      }),
+      onServiceExit(() => {
+        if (active) handleServiceExit()
+      }),
+    ]).then((unlisteners) => {
+      if (active) cleanups.push(...unlisteners)
+      else unlisteners.forEach((cleanup) => cleanup())
+    })
+    return () => {
+      active = false
+      cleanups.forEach((cleanup) => cleanup())
+    }
+  }, [appendServiceLog, handleServiceExit])
+
+  if (!booted) {
+    return (
+      <div className="splash-screen">
+        <div className="brand-mark large">AR</div>
+        <h1>Agent Registry Desktop</h1>
+        <p>正在读取连接配置并准备本地服务…</p>
+      </div>
+    )
+  }
+
+  if (!isDesktopRuntime()) {
+    return (
+      <div className="splash-screen">
+        <div className="brand-mark large">AR</div>
+        <h1>请使用 Tauri 启动桌面端</h1>
+        <p>{error || '当前页面运行在普通浏览器中，无法启动本地 Sidecar。'}</p>
+        <code>cd desktop && npm install && npm run tauri dev</code>
+      </div>
+    )
+  }
+
+  return (
+    <div className="app-shell">
+      <Sidebar
+        onQuickStart={() => setQuickOpen(true)}
+        onConnectRemote={() => setConnectOpen(true)}
+      />
+      <div className="main-shell">
+        <TopBar
+          onQuickStart={() => setQuickOpen(true)}
+          onConnectRemote={() => setConnectOpen(true)}
+        />
+        {(error || serviceState === 'error') && (
+          <div className="error-banner">
+            <span>{error || '服务连接异常'}</span>
+            {useAppStore.getState().mode === 'local' && (
+              <button className="secondary-button compact" onClick={() => void activateLocal().catch(() => undefined)}>
+                重启本地服务
+              </button>
+            )}
+          </div>
+        )}
+        <main className="page-content">
+          {page === 'chat' && <ChatView onQuickStart={() => setQuickOpen(true)} />}
+          {page === 'agents' && <AgentsView onQuickStart={() => setQuickOpen(true)} />}
+          {page === 'keys' && <KeysView />}
+          {page === 'settings' && <SettingsView onConnectRemote={() => setConnectOpen(true)} />}
+        </main>
+      </div>
+
+      {quickOpen && <QuickStartDialog onClose={() => setQuickOpen(false)} />}
+      {connectOpen && <ConnectionDialog onClose={() => setConnectOpen(false)} />}
+
+      {notice && (
+        <div className={`toast ${notice.kind}`} role="status" aria-live="polite">
+          <span className="toast-mark" />
+          <span>{notice.text}</span>
+          <button type="button" aria-label="关闭通知" onClick={clearNotice}>×</button>
+        </div>
+      )}
+    </div>
+  )
+}

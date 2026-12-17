@@ -280,7 +280,7 @@ agentctl ask alice/my-claude "给出迁移步骤" </dev/null | jq -r 'select(.ty
 
 ```bash
 agentctl ask alice/my-claude "跑个健康检查" | tee events.ndjson
-# 事件类型:text(增量) / tool_call / result(全文) / error / status / end
+# 事件类型:text(增量) / thinking / tool_call / tool_result / approval_request / approval_resolved / result(全文) / error / status / end
 # end 帧:{"type":"end","turnId":"tn-..","sessionId":"cs-..","status":"done"}
 ```
 
@@ -301,9 +301,9 @@ fi
 | `ask` 报 `too_many_requests` | 触发每分钟 turn 限流(默认 60/min),稍等重试 |
 | 私密 agent 搜不到 | `visibility=private` 仅 owner 可见(发现不了也调不了) |
 | 会话报 `session_closed` | 会话被 `sessions close` 暂停;`sessions delete` 删除后开新会话 |
-| 修改 agent 配置 | 删除后重新注册(`conn.mode` 不可变);描述/可见性可用 `PATCH /agents/{id}` |
+| 修改 agent 配置 | 名称、描述、可见性、`conn.native` 和 `policy` 可用 `PATCH /agents/{id}`；类型与 `conn.mode` 不可变 |
 | 输出中文乱码 | 终端编码需 UTF-8;NDJSON 模式不受影响 |
-| 想给 agent 改名 | v1 不支持 rename;unregister 后以新名字注册 |
+| 想给 agent 改名 | 使用 `PATCH /agents/{id}` 更新 `name`；桌面端 Agent 列表也提供编辑弹窗 |
 | MCP 工具没出现 | 确认 `claude mcp add` 用的 URL 以 `/mcp` 结尾且 token 有效 |
 | 登录页没有 SSO/GitHub 按钮 | hub 未配置对应 provider(Secret 中留空);按 [deployment.md](deployment.md) §4.7 填入凭据并触发滚动更新 |
 

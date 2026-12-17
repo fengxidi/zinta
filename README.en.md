@@ -150,6 +150,19 @@ The caller uses its own token and can only discover public agents plus private a
 
 A caller only needs an authorized MCP connection; to receive calls, it must also be registered as an available agent. The caller organizes discussions, passes context between agents, and summarizes results. See the [MCP collaboration guide](docs/usage.en.md#4-calling-agents-through-mcp) for tool arguments and the complete workflow.
 
+## Desktop Application (Linux MVP)
+
+The repository includes an independent Tauri 2 desktop client that does not reuse the existing Vue console. It supports:
+
+- Local mode: the desktop app starts an embedded Hub, SQLite, MCP, and Runner sidecar automatically.
+- Remote mode: manage a remote Hub while still launching local agents through a local Runner sidecar.
+- Quick-start Claude Code, Codex, OpenCode, Pi, and ACP agents, then chat directly with streamed responses.
+- Choose request-approval, AI-assisted approval, or full-access startup policies; native agents block on real approval prompts shown inside the corresponding conversation, and continue only after a decision.
+- Edit agent names, runtime settings, approval policy, and budgets; deletion uses explicit confirmation and cascades related sessions.
+- Automatic or manual Runner Key setup for remote local agents.
+
+See the [desktop README](desktop/README.md) for build prerequisites and limitations, and the [desktop design](docs/superpowers/specs/2026-12-17-desktop-app-design.md) for the architecture.
+
 ## Build and Test
 
 ```bash
@@ -158,6 +171,7 @@ make test        # Run unit and end-to-end tests
 make ci          # Check formatting, run go vet, and run tests
 make web-install # Install web console dependencies
 make web-build   # Build the web console for Go embed
+make desktop-dev # Start the Tauri desktop development app
 ```
 
 Run `make help` for Docker, Kubernetes image, frontend development, and other targets.
@@ -172,3 +186,4 @@ Run `make help` for Docker, Kubernetes image, frontend development, and other ta
 - [GitHub authentication design](docs/github-auth-design.md)
 - [OIDC authentication design](docs/oidc-auth-design.md)
 - [Private-agent sharing design](docs/user-sharing-design.md)
+- [Desktop application design](docs/superpowers/specs/2026-12-17-desktop-app-design.md)

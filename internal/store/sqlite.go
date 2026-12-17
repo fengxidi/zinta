@@ -3,10 +3,12 @@ package store
 import (
 	"context"
 	"fmt"
+	"log"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	gsqlite "github.com/glebarez/sqlite"
 	"gorm.io/gorm"
@@ -38,8 +40,16 @@ func OpenSQLite(ctx context.Context, path string) (*SQLite, error) {
 	memory := path == ":memory:"
 	dsn := sqliteDSN(path, memory)
 
+	// GORM's default logger writes to stdout. The desktop sidecar reserves
+	// stdout for JSON Lines protocol messages, so SQLite logs stay on stderr.
+	dbLogger := gormLogger.New(log.New(os.Stderr, "\r\n", log.LstdFlags), gormLogger.Config{
+		SlowThreshold:             200 * time.Millisecond,
+		LogLevel:                  gormLogger.Warn,
+		IgnoreRecordNotFoundError: true,
+		Colorful:                  false,
+	})
 	db, err := gorm.Open(gsqlite.Open(dsn), &gorm.Config{
-		Logger:         gormLogger.Default.LogMode(gormLogger.Warn),
+		Logger:         dbLogger,
 		TranslateError: true,
 	})
 	if err != nil {

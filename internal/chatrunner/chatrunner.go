@@ -88,6 +88,9 @@ type Stream struct {
 	changed chan struct{} // closed and replaced on every append/finish (broadcast)
 	doneCh  chan struct{}
 	cancel  context.CancelFunc
+	approve func(approvalID string, decision protocol.ApprovalDecision, scope string) error
+
+	approvals map[string]struct{} // pending approval ids observed in the live log
 }
 
 // EndState is the final outcome of a turn.
@@ -142,6 +145,17 @@ func (s *Stream) Cancel() {
 func (s *Stream) publish(ev protocol.Event) {
 	s.mu.Lock()
 	s.log = append(s.log, ev)
+	if ev.Approval != nil {
+		if s.approvals == nil {
+			s.approvals = map[string]struct{}{}
+		}
+		switch ev.Type {
+		case protocol.EventApprovalRequest:
+			s.approvals[ev.Approval.ID] = struct{}{}
+		case protocol.EventApprovalResolved:
+			delete(s.approvals, ev.Approval.ID)
+		}
+	}
 	close(s.changed)
 	s.changed = make(chan struct{})
 	s.mu.Unlock()
@@ -156,10 +170,53 @@ func (s *Stream) finish(state EndState) {
 	}
 	s.state = state
 	s.done = true
+	s.approvals = nil
 	close(s.changed)
 	s.changed = make(chan struct{})
 	s.mu.Unlock()
 	close(s.doneCh)
+}
+
+// DecideApproval delivers a user's decision to the adapter that is currently
+// blocked on approvalID. A pending request can be decided exactly once.
+func (s *Stream) DecideApproval(approvalID string, decision protocol.ApprovalDecision, scope string) error {
+	if approvalID == "" || !decision.Valid() {
+		return fmt.Errorf("%w: invalid approval decision", protocol.ErrBadRequest)
+	}
+	s.mu.Lock()
+	if s.done {
+		s.mu.Unlock()
+		return fmt.Errorf("%w: turn is not running", protocol.ErrConflict)
+	}
+	if _, ok := s.approvals[approvalID]; !ok {
+		s.mu.Unlock()
+		return fmt.Errorf("%w: approval %q", protocol.ErrNotFound, approvalID)
+	}
+	// Reserve the request before doing network I/O so two concurrent clicks
+	// cannot deliver conflicting decisions.
+	delete(s.approvals, approvalID)
+	fn := s.approve
+	s.mu.Unlock()
+	if fn == nil {
+		s.restoreApproval(approvalID)
+		return fmt.Errorf("%w: this agent does not support interactive approval", protocol.ErrBadRequest)
+	}
+	if err := fn(approvalID, decision, scope); err != nil {
+		s.restoreApproval(approvalID)
+		return err
+	}
+	return nil
+}
+
+func (s *Stream) restoreApproval(approvalID string) {
+	s.mu.Lock()
+	if !s.done {
+		if s.approvals == nil {
+			s.approvals = map[string]struct{}{}
+		}
+		s.approvals[approvalID] = struct{}{}
+	}
+	s.mu.Unlock()
 }
 
 // Start validates the request, creates bookkeeping records and launches the
@@ -259,7 +316,7 @@ func (s *Service) Start(ctx context.Context, req Request) (*Stream, bool, error)
 	}
 	tctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
 
-	src, err := s.dispatch(tctx, req, session, turn)
+	src, approve, err := s.dispatch(tctx, req, session, turn)
 	if err != nil {
 		cancel()
 		now := protocol.Now()
@@ -277,6 +334,8 @@ func (s *Service) Start(ctx context.Context, req Request) (*Stream, bool, error)
 		changed:   make(chan struct{}),
 		doneCh:    make(chan struct{}),
 		cancel:    cancel,
+		approve:   approve,
+		approvals: map[string]struct{}{},
 	}
 	s.mu.Lock()
 	s.running[turn.ID] = st
@@ -388,16 +447,39 @@ func (s *Service) Cancel(ctx context.Context, userID, turnID string) error {
 	return nil
 }
 
+// DecideApproval authorizes and forwards one approval decision for a live turn.
+func (s *Service) DecideApproval(ctx context.Context, userID, turnID, approvalID string, decision protocol.ApprovalDecision, scope string) error {
+	turn, err := s.st.TurnByID(ctx, turnID)
+	if err != nil {
+		return err
+	}
+	session, err := s.st.SessionByID(ctx, turn.SessionID)
+	if err != nil {
+		return err
+	}
+	if session.UserID != userID {
+		return fmt.Errorf("%w: turn %q", protocol.ErrNotFound, turnID)
+	}
+	s.mu.Lock()
+	st := s.running[turnID]
+	s.mu.Unlock()
+	if st == nil {
+		return fmt.Errorf("%w: turn %q is not running", protocol.ErrConflict, turnID)
+	}
+	return st.DecideApproval(approvalID, decision, scope)
+}
+
 // dispatch picks the execution path for the agent type.
-func (s *Service) dispatch(ctx context.Context, req Request, session protocol.Session, turn protocol.Turn) (<-chan protocol.Event, error) {
+func (s *Service) dispatch(ctx context.Context, req Request, session protocol.Session, turn protocol.Turn) (<-chan protocol.Event, func(string, protocol.ApprovalDecision, string) error, error) {
 	if req.Agent.Conn.Mode == protocol.ConnModeHTTP {
-		return s.dispatchHTTP(ctx, req, session)
+		events, err := s.dispatchHTTP(ctx, req, session)
+		return events, nil, err
 	}
 	stream, err := s.hub.Execute(ctx, req.Agent, req.Prompt, session.NativeSessionID, agentTimeout(req.Agent))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return stream.Events, nil
+	return stream.Events, stream.Approve, nil
 }
 
 // dispatchHTTP runs a http-direct agent in the hub process (design §6.5).

@@ -1,0 +1,678 @@
+import { create } from 'zustand'
+import type {
+  Agent,
+  ApiKey,
+  ApprovalDecision,
+  ApprovalEntry,
+  ChatMessage,
+  Profile,
+  QuickAgentInput,
+  ReadyInfo,
+  Session,
+} from '../types'
+import { HubClient, type UpdateAgentInput } from '../lib/api'
+import { buildNativeConfig, validateQuickAgent } from '../lib/agentPresets'
+import { applyChatEvent } from '../lib/chatEvents'
+import {
+  isDesktopRuntime,
+  loadProfiles,
+  runnerControl,
+  saveProfiles,
+  serviceStatus,
+  startLocalService,
+  startRemoteRunner,
+  stopService,
+} from '../lib/tauri'
+
+type Mode = 'local' | 'remote'
+type PageName = 'chat' | 'agents' | 'keys' | 'settings'
+type ServiceState = 'idle' | 'starting' | 'ready' | 'error'
+export type Theme = 'dark' | 'light'
+
+interface Notice {
+  kind: 'info' | 'success' | 'error'
+  text: string
+}
+
+interface AppState {
+  booted: boolean
+  mode: Mode
+  serviceState: ServiceState
+  error: string | null
+  notice: Notice | null
+  theme: Theme
+  page: PageName
+  profiles: Profile[]
+  activeProfileId: string | null
+  currentUser: { id: string; name: string } | null
+  localService: ReadyInfo | null
+  runnerService: ReadyInfo | null
+  runnerSignature: string | null
+  agents: Agent[]
+  selectedAgentId: string | null
+  sessions: Session[]
+  activeSessionId: string | null
+  messages: ChatMessage[]
+  streaming: boolean
+  activeTurnId: string | null
+  keys: ApiKey[]
+  logs: string[]
+
+  boot: () => Promise<void>
+  activateLocal: () => Promise<void>
+  connectRemote: (input: { name: string; hubUrl: string; token: string }) => Promise<void>
+  activateRemote: (profile: Profile) => Promise<void>
+  removeProfile: (id: string) => Promise<void>
+  setPage: (page: PageName) => void
+  setTheme: (theme: Theme) => void
+  toggleTheme: () => void
+  refreshAgents: () => Promise<void>
+  selectAgent: (id: string) => Promise<void>
+  newSession: () => void
+  openSession: (id: string) => Promise<void>
+  sendMessage: (prompt: string) => Promise<void>
+  cancelTurn: () => Promise<void>
+  decideApproval: (turnId: string, approvalId: string, decision: ApprovalDecision, scope?: 'once' | 'session') => Promise<void>
+  quickStart: (input: QuickAgentInput) => Promise<Agent>
+  updateAgent: (id: string, input: UpdateAgentInput) => Promise<Agent>
+  checkAgent: (id: string) => Promise<void>
+  deleteAgent: (id: string) => Promise<void>
+  refreshKeys: () => Promise<void>
+  createKey: (name: string, scope: 'user' | 'runner') => Promise<string>
+  deleteKey: (id: string) => Promise<void>
+  appendServiceLog: (line: string) => void
+  handleServiceExit: () => void
+  clearNotice: () => void
+}
+
+const MODE_KEY = 'agent-registry.desktop.mode'
+const PROFILE_KEY = 'agent-registry.desktop.profile'
+const THEME_KEY = 'agent-registry.desktop.theme'
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+
+function initialTheme(): Theme {
+  if (typeof window === 'undefined') return 'dark'
+  return window.localStorage.getItem(THEME_KEY) === 'light' ? 'light' : 'dark'
+}
+
+function errText(error: unknown): string {
+  if (error instanceof Error) return error.message
+  return String(error)
+}
+
+function clientFor(state: Pick<AppState, 'mode' | 'localService' | 'profiles' | 'activeProfileId'>): HubClient | null {
+  if (state.mode === 'local') {
+    if (!state.localService?.url || !state.localService.token) return null
+    return new HubClient(state.localService.url, state.localService.token)
+  }
+  const profile = state.profiles.find((item) => item.id === state.activeProfileId)
+  if (!profile) return null
+  return new HubClient(profile.hubUrl, profile.token)
+}
+
+function newId(prefix: string): string {
+  const random = typeof crypto !== 'undefined' && 'randomUUID' in crypto
+    ? crypto.randomUUID()
+    : `${Date.now()}-${Math.random().toString(36).slice(2)}`
+  return `${prefix}-${random}`
+}
+
+let noticeTimer: ReturnType<typeof setTimeout> | null = null
+
+export const useAppStore = create<AppState>((set, get) => {
+  const notify = (kind: Notice['kind'], text: string) => {
+    set({ notice: { kind, text } })
+    if (noticeTimer) clearTimeout(noticeTimer)
+    noticeTimer = setTimeout(() => set({ notice: null }), 5000)
+  }
+
+  const requireClient = (): HubClient => {
+    const client = clientFor(get())
+    if (!client) throw new Error('当前没有已连接的 Hub。')
+    return client
+  }
+
+  const refreshSessions = async (agentId: string): Promise<void> => {
+    const client = clientFor(get())
+    if (!client) return
+    const page = await client.listSessions(agentId, 50)
+    if (get().selectedAgentId === agentId) set({ sessions: page.items })
+  }
+
+  return {
+    booted: false,
+    mode: 'local',
+    serviceState: 'idle',
+    error: null,
+    notice: null,
+    theme: initialTheme(),
+    page: 'chat',
+    profiles: [],
+    activeProfileId: null,
+    currentUser: null,
+    localService: null,
+    runnerService: null,
+    runnerSignature: null,
+    agents: [],
+    selectedAgentId: null,
+    sessions: [],
+    activeSessionId: null,
+    messages: [],
+    streaming: false,
+    activeTurnId: null,
+    keys: [],
+    logs: [],
+
+    boot: async () => {
+      set({ booted: false, error: null })
+      if (!isDesktopRuntime()) {
+        set({
+          booted: true,
+          serviceState: 'error',
+          error: '当前页面未运行在 Tauri 中。请使用 npm run tauri dev 启动桌面端。',
+        })
+        return
+      }
+      try {
+        const profiles = await loadProfiles()
+        const savedMode = (localStorage.getItem(MODE_KEY) as Mode | null) ?? 'local'
+        const savedProfile = localStorage.getItem(PROFILE_KEY)
+        set({ profiles, booted: true })
+        if (savedMode === 'remote') {
+          const profile = profiles.find((item) => item.id === savedProfile) ?? profiles[0]
+          if (profile) {
+            await get().activateRemote(profile)
+            return
+          }
+        }
+        await get().activateLocal()
+      } catch (error) {
+        set({ booted: true, serviceState: 'error', error: errText(error) })
+      }
+    },
+
+    activateLocal: async () => {
+      set({ mode: 'local', serviceState: 'starting', error: null, activeProfileId: null, currentUser: null })
+      localStorage.setItem(MODE_KEY, 'local')
+      try {
+        let ready = await serviceStatus()
+        if (!ready || ready.mode !== 'local') ready = await startLocalService()
+        if (!ready.url || !ready.token) throw new Error('本地服务没有返回连接凭证')
+        const client = new HubClient(ready.url, ready.token)
+        const me = await client.me()
+        set({
+          currentUser: me,
+          localService: ready,
+          runnerService: ready,
+          runnerSignature: 'local',
+          serviceState: 'ready',
+          page: 'chat',
+          agents: [],
+          selectedAgentId: null,
+          sessions: [],
+          activeSessionId: null,
+          messages: [],
+          keys: [],
+        })
+        await Promise.all([get().refreshAgents(), get().refreshKeys()])
+      } catch (error) {
+        set({ serviceState: 'error', error: errText(error), localService: null, runnerService: null })
+        throw error
+      }
+    },
+
+    connectRemote: async ({ name, hubUrl, token }) => {
+      const client = new HubClient(hubUrl, token)
+      await client.verify()
+      const profile: Profile = {
+        id: newId('profile'),
+        name: name.trim() || new URL(client.baseUrl).host,
+        hubUrl: client.baseUrl,
+        token: token.trim(),
+      }
+      const profiles = [...get().profiles, profile]
+      await saveProfiles(profiles)
+      set({ profiles })
+      await get().activateRemote(profile)
+    },
+
+    activateRemote: async (profile) => {
+      set({
+        mode: 'remote',
+        activeProfileId: profile.id,
+        currentUser: null,
+        serviceState: 'starting',
+        error: null,
+        localService: null,
+        runnerService: null,
+        runnerSignature: null,
+      })
+      try {
+        await stopService().catch(() => undefined)
+        const client = new HubClient(profile.hubUrl, profile.token)
+        const me = await client.me()
+        localStorage.setItem(MODE_KEY, 'remote')
+        localStorage.setItem(PROFILE_KEY, profile.id)
+        set({ currentUser: me, serviceState: 'ready', agents: [], selectedAgentId: null, sessions: [], activeSessionId: null, messages: [], keys: [] })
+        await Promise.all([get().refreshAgents(), get().refreshKeys()])
+      } catch (error) {
+        set({ serviceState: 'error', error: errText(error) })
+        throw error
+      }
+    },
+
+    removeProfile: async (id) => {
+      const profiles = get().profiles.filter((item) => item.id !== id)
+      await saveProfiles(profiles)
+      set({ profiles })
+      if (get().activeProfileId === id) {
+        set({ activeProfileId: null, serviceState: 'idle' })
+        await get().activateLocal()
+      }
+    },
+
+    setPage: (page) => set({ page }),
+    setTheme: (theme) => {
+      document.documentElement.dataset.theme = theme
+      window.localStorage.setItem(THEME_KEY, theme)
+      set({ theme })
+    },
+    toggleTheme: () => get().setTheme(get().theme === 'dark' ? 'light' : 'dark'),
+
+    refreshAgents: async () => {
+      const client = clientFor(get())
+      if (!client) return
+      const page = await client.listAgents({ limit: 200 })
+      const selected = get().selectedAgentId
+      set({
+        agents: page.items,
+        selectedAgentId: selected && page.items.some((agent) => agent.id === selected) ? selected : null,
+      })
+    },
+
+    selectAgent: async (id) => {
+      set({ selectedAgentId: id, activeSessionId: null, messages: [], sessions: [], page: 'chat' })
+      try {
+        await refreshSessions(id)
+      } catch (error) {
+        notify('error', errText(error))
+      }
+    },
+
+    newSession: () => set({ activeSessionId: null, messages: [], activeTurnId: null, streaming: false }),
+
+    openSession: async (id) => {
+      const client = requireClient()
+      set({ activeSessionId: id, messages: [], streaming: false, activeTurnId: null })
+      try {
+        const page = await client.listTurns(id, 100)
+        const turns = [...page.items].reverse().sort((a, b) => a.seq - b.seq)
+        const messages: ChatMessage[] = []
+        const targets: Array<{ turnId: string; messageId: string; terminal: boolean }> = []
+        for (const turn of turns) {
+          messages.push({
+            id: newId('u'),
+            role: 'user',
+            content: turn.promptDigest || '(prompt digest unavailable)',
+            status: 'done',
+          })
+          const messageId = newId('a')
+          const terminal = ['done', 'error', 'canceled', 'timeout'].includes(turn.status)
+          messages.push({
+            id: messageId,
+            role: 'assistant',
+            content: '',
+            status: terminal ? statusFromTurn(turn.status) : 'streaming',
+            turnId: turn.id,
+          })
+          targets.push({ turnId: turn.id, messageId, terminal })
+        }
+        set({ messages })
+        for (const target of targets) {
+          try {
+            const end = await client.turnEvents(target.turnId, {
+              onEvent: (event) => {
+                updateMessage(set, target.messageId, (message) => applyChatEvent(message, event))
+              },
+            })
+            updateMessage(set, target.messageId, (message) => ({
+              ...message,
+              status: end ? statusFromEnd(end.status) : 'done',
+            }))
+          } catch (error) {
+            updateMessage(set, target.messageId, (message) => ({
+              ...message,
+              status: 'error',
+              content: `${message.content}\n\n${errText(error)}`.trim(),
+            }))
+          }
+        }
+      } catch (error) {
+        notify('error', errText(error))
+        throw error
+      }
+    },
+
+    sendMessage: async (prompt) => {
+      const state = get()
+      if (state.streaming) return
+      const agentId = state.selectedAgentId
+      if (!agentId) {
+        notify('error', '请先选择一个 Agent。')
+        return
+      }
+      const text = prompt.trim()
+      if (!text) return
+      const client = requireClient()
+      const userMessage: ChatMessage = { id: newId('u'), role: 'user', content: text, status: 'done' }
+      const assistantId = newId('a')
+      const assistantMessage: ChatMessage = {
+        id: assistantId,
+        role: 'assistant',
+        content: '',
+        status: 'streaming',
+      }
+      set((current) => ({
+        messages: [...current.messages, userMessage, assistantMessage],
+        streaming: true,
+        activeTurnId: null,
+      }))
+
+      try {
+        const handlers = {
+          onMeta: (meta: { turnId: string; sessionId: string }) => {
+            set((current) => ({
+              activeTurnId: meta.turnId || null,
+              activeSessionId: meta.sessionId || current.activeSessionId,
+            }))
+            updateMessage(set, assistantId, (message) => ({ ...message, turnId: meta.turnId }))
+          },
+          onEvent: (event: Parameters<typeof applyChatEvent>[1]) => {
+            updateMessage(set, assistantId, (message) => applyChatEvent(message, event))
+          },
+        }
+        const result = state.activeSessionId
+          ? await client.streamSessionMessage(state.activeSessionId, text, handlers)
+          : await client.streamAgentMessage(agentId, text, null, handlers)
+        updateMessage(set, assistantId, (message) => ({
+          ...message,
+          status: statusFromEnd(result.end.status),
+          turnId: result.meta.turnId,
+        }))
+        set({ activeSessionId: result.meta.sessionId || get().activeSessionId })
+        await refreshSessions(agentId).catch(() => undefined)
+      } catch (error) {
+        updateMessage(set, assistantId, (message) => ({
+          ...message,
+          status: 'error',
+          content: message.content || `发送失败：${errText(error)}`,
+        }))
+        notify('error', errText(error))
+      } finally {
+        set({ streaming: false, activeTurnId: null })
+      }
+    },
+
+    cancelTurn: async () => {
+      const turnId = get().activeTurnId
+      if (!turnId) return
+      try {
+        await requireClient().cancelTurn(turnId)
+        set((state) => ({
+          messages: state.messages.map((message) => ({
+            ...message,
+            approvals: message.approvals?.map((approval) => approval.status === 'pending' || approval.status === 'submitting'
+              ? { ...approval, status: 'canceled' as const }
+              : approval),
+          })),
+        }))
+        notify('info', '已请求取消当前 Turn。')
+      } catch (error) {
+        notify('error', errText(error))
+      }
+    },
+
+    decideApproval: async (turnId, approvalId, decision, scope) => {
+      const setState = (status: ApprovalEntry['status']) => {
+        set((state) => ({
+          messages: state.messages.map((message) => ({
+            ...message,
+            approvals: message.approvals?.map((approval) => approval.id === approvalId
+              ? { ...approval, status, decision, scope }
+              : approval),
+          })),
+        }))
+      }
+      setState('submitting')
+      try {
+        await requireClient().decideApproval(turnId, approvalId, decision, scope)
+        const finalStatus: ApprovalEntry['status'] = decision === 'accept'
+          ? 'accepted'
+          : decision === 'acceptForSession'
+            ? 'acceptForSession'
+            : decision === 'cancel'
+              ? 'canceled'
+              : 'declined'
+        setState(finalStatus)
+        notify('success', decision === 'decline' ? '已拒绝本次操作。' : '审批已发送，Agent 将继续执行。')
+      } catch (error) {
+        setState('pending')
+        notify('error', errText(error))
+      }
+    },
+
+    quickStart: async (input) => {
+      const invalid = validateQuickAgent(input)
+      if (invalid) throw new Error(invalid)
+      let state = get()
+      let client = clientFor(state)
+      if (!client) {
+        if (state.mode === 'local') await get().activateLocal()
+        else throw new Error('请先连接远程 Hub。')
+        state = get()
+        client = clientFor(state)
+      }
+      if (!client) throw new Error('当前没有已连接的 Hub。')
+
+      if (state.mode === 'remote') {
+        const profile = state.profiles.find((item) => item.id === state.activeProfileId)
+        if (!profile) throw new Error('当前远程连接配置不存在。')
+        let runnerKey: string
+        let profiles = state.profiles
+        if (input.runnerKeyMode === 'manual') {
+          runnerKey = input.runnerKey.trim()
+          if (!runnerKey) throw new Error('Runner Key 不能为空。')
+          if (input.rememberRunnerKey) {
+            profiles = profiles.map((item) => item.id === profile.id ? { ...item, runnerKey } : item)
+            await saveProfiles(profiles)
+            set({ profiles })
+          }
+        } else if (profile.runnerKey) {
+          runnerKey = profile.runnerKey
+        } else {
+          const created = await client.createKey('desktop-runner', 'runner')
+          runnerKey = created.token
+          profiles = profiles.map((item) => item.id === profile.id ? { ...item, runnerKey } : item)
+          await saveProfiles(profiles)
+          set({ profiles })
+        }
+
+        const signature = `${profile.id}|${runnerKey}`
+        if (get().runnerSignature !== signature || get().runnerService?.mode !== 'remote-runner') {
+          const ready = await startRemoteRunner({ hubUrl: profile.hubUrl, runnerKey, claimFilter: '' })
+          set({ runnerService: ready, runnerSignature: signature })
+        }
+      } else if (!get().localService || get().serviceState !== 'ready') {
+        await get().activateLocal()
+        state = get()
+        client = clientFor(state)
+        if (!client) throw new Error('本地服务未就绪。')
+      }
+
+      const native = buildNativeConfig(input)
+      const checked = await runnerControl({ op: 'check', type: input.type, config: native })
+      if (checked.ok === false) {
+        throw new Error(String(checked.error || '本机检测失败'))
+      }
+
+      const created = await client.createAgent({
+        name: input.name,
+        type: input.type,
+        description: input.description,
+        visibility: input.visibility,
+        conn: { mode: 'ws-connector', native },
+        policy: { maxTurnsPerSession: 0, maxDurationSeconds: 0 },
+      })
+      const reconciled = await runnerControl({ op: 'reconcile' })
+      if (reconciled.ok === false) {
+        throw new Error(String(reconciled.error || 'Runner reconcile 失败'))
+      }
+
+      let agent = created
+      for (let i = 0; i < 20; i++) {
+        await sleep(250)
+        agent = await client.getAgent(created.id)
+        if (agent.status === 'online') break
+      }
+      await get().refreshAgents()
+      set({
+        selectedAgentId: agent.id,
+        activeSessionId: null,
+        sessions: [],
+        messages: [],
+        page: 'chat',
+      })
+      if (agent.status !== 'online') {
+        notify('info', 'Agent 已创建，但 Runner 尚未将其标记为在线，可稍后重试。')
+      } else {
+        notify('success', `已启动 ${agent.owner ? `${agent.owner}/` : ''}${agent.name}`)
+      }
+      return agent
+    },
+
+    updateAgent: async (id, input) => {
+      const updated = await requireClient().updateAgent(id, input)
+      set((state) => ({
+        agents: state.agents.map((agent) => agent.id === id ? updated : agent),
+      }))
+      if (get().runnerService) {
+        const reconciled = await runnerControl({ op: 'reconcile' }).catch((error) => ({
+          ok: false,
+          error: errText(error),
+        }))
+        if (reconciled.ok === false) {
+          notify('info', 'Agent 配置已保存；Runner 暂未刷新，重新连接后生效。')
+        } else {
+          notify('success', 'Agent 配置已更新。')
+        }
+      } else {
+        notify('info', 'Agent 配置已更新；对应 Runner 重新连接后生效。')
+      }
+      await get().refreshAgents()
+      return updated
+    },
+
+    checkAgent: async (id) => {
+      try {
+        const check = await requireClient().checkAgent(id)
+        set((state) => ({
+          agents: state.agents.map((agent) => agent.id === id ? { ...agent, lastCheck: check } : agent),
+        }))
+        notify(check.ok ? 'success' : 'error', check.detail || (check.ok ? '检测通过' : '检测失败'))
+      } catch (error) {
+        notify('error', errText(error))
+      }
+    },
+
+    deleteAgent: async (id) => {
+      try {
+        const client = requireClient()
+        if (get().selectedAgentId === id && get().activeTurnId) {
+          await client.cancelTurn(get().activeTurnId!).catch(() => undefined)
+        }
+        await client.deleteAgent(id, true)
+        if (get().selectedAgentId === id) {
+          set({ selectedAgentId: null, activeSessionId: null, messages: [], sessions: [] })
+        }
+        await get().refreshAgents()
+        notify('success', 'Agent 已删除。')
+      } catch (error) {
+        notify('error', errText(error))
+        throw error
+      }
+    },
+
+    refreshKeys: async () => {
+      const client = clientFor(get())
+      if (!client) return
+      set({ keys: await client.listKeys() })
+    },
+
+    createKey: async (name, scope) => {
+      try {
+        const created = await requireClient().createKey(name, scope)
+        await get().refreshKeys()
+        return created.token
+      } catch (error) {
+        notify('error', errText(error))
+        throw error
+      }
+    },
+
+    deleteKey: async (id) => {
+      try {
+        await requireClient().deleteKey(id)
+        await get().refreshKeys()
+        notify('success', 'Key 已删除。')
+      } catch (error) {
+        notify('error', errText(error))
+        throw error
+      }
+    },
+
+    appendServiceLog: (line) => {
+      set((state) => ({ logs: [...state.logs.slice(-99), line] }))
+    },
+
+    handleServiceExit: () => {
+      const state = get()
+      if (state.mode === 'local' && state.serviceState !== 'idle') {
+        set({
+          serviceState: 'error',
+          localService: null,
+          runnerService: null,
+          error: '本地 Sidecar 已退出，可点击“重启本地服务”。',
+        })
+      } else if (state.runnerService) {
+        set({ runnerService: null, runnerSignature: null, error: '远程 Runner Sidecar 已退出。' })
+      }
+    },
+
+    clearNotice: () => set({ notice: null }),
+  }
+})
+
+function updateMessage(
+  set: (partial: Partial<AppState> | ((state: AppState) => Partial<AppState>)) => void,
+  id: string,
+  updater: (message: ChatMessage) => ChatMessage,
+): void {
+  set((state) => ({ messages: state.messages.map((message) => message.id === id ? updater(message) : message) }))
+}
+
+
+function statusFromEnd(status: string): ChatMessage['status'] {
+  if (status === 'done') return 'done'
+  if (status === 'canceled') return 'canceled'
+  if (status === 'timeout') return 'timeout'
+  return 'error'
+}
+
+function statusFromTurn(status: string): ChatMessage['status'] {
+  if (status === 'done') return 'done'
+  if (status === 'canceled') return 'canceled'
+  if (status === 'timeout') return 'timeout'
+  if (status === 'error') return 'error'
+  return 'streaming'
+}
+

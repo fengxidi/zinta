@@ -36,6 +36,9 @@ func TestParseLine(t *testing.T) {
 				if evs[0].ToolName != "Bash" {
 					t.Fatalf("toolName = %q", evs[0].ToolName)
 				}
+				if evs[0].ToolCallID != "tu_1" || evs[0].ToolStatus != "running" {
+					t.Fatalf("tool call = %+v", evs[0])
+				}
 			},
 		},
 		{
@@ -64,9 +67,24 @@ func TestParseLine(t *testing.T) {
 			kinds: nil,
 		},
 		{
-			name:  "user frame ignored",
-			line:  `{"type":"user","message":{"content":[{"type":"tool_result"}]}}`,
-			kinds: nil,
+			name:  "user tool result frame",
+			line:  `{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tu_1","content":[{"type":"text","text":"command output"}],"is_error":false}]}}`,
+			kinds: []protocol.EventKind{protocol.EventToolResult},
+			check: func(t *testing.T, evs []protocol.Event) {
+				if evs[0].ToolCallID != "tu_1" || evs[0].Text != "command output" || evs[0].ToolStatus != "completed" {
+					t.Fatalf("tool result = %+v", evs[0])
+				}
+			},
+		},
+		{
+			name:  "thinking block",
+			line:  `{"type":"assistant","message":{"content":[{"type":"thinking","thinking":"inspect first"}]}}`,
+			kinds: []protocol.EventKind{protocol.EventThinking},
+			check: func(t *testing.T, evs []protocol.Event) {
+				if evs[0].Text != "inspect first" {
+					t.Fatalf("thinking = %q", evs[0].Text)
+				}
+			},
 		},
 		{
 			name:  "garbage ignored",

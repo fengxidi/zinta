@@ -1045,7 +1045,7 @@ func (m *MySQL) AppendTurnEvent(ctx context.Context, ev protocol.TurnEvent) erro
 	// persistence is best-effort and must never break the stream (design §7.1.4).
 	return m.db.WithContext(ctx).Clauses(clause.OnConflict{
 		Columns:   []clause.Column{{Name: "turn_id"}, {Name: "seq"}},
-		DoUpdates: clause.AssignmentColumns([]string{"type", "text", "tool_name", "session_id", "created_at"}),
+		DoUpdates: clause.AssignmentColumns([]string{"type", "text", "tool_name", "tool_call_id", "tool_status", "session_id", "approval", "created_at"}),
 	}).Create(&ev).Error
 }
 

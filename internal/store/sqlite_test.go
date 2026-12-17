@@ -226,14 +226,22 @@ func TestSQLiteStoreWorkflowAndPersistence(t *testing.T) {
 	must(t, "append event 1", st.AppendTurnEvent(ctx, protocol.TurnEvent{TurnID: turn.ID, Seq: 1, Type: string(protocol.EventText), Text: "hel", CreatedAt: now}))
 	must(t, "overwrite event 1", st.AppendTurnEvent(ctx, protocol.TurnEvent{TurnID: turn.ID, Seq: 1, Type: string(protocol.EventText), Text: "hello", CreatedAt: now}))
 	must(t, "append event 2", st.AppendTurnEvent(ctx, protocol.TurnEvent{TurnID: turn.ID, Seq: 2, Type: string(protocol.EventResult), Text: "world", CreatedAt: now}))
+	approval := &protocol.Approval{ID: "ap-1", Kind: "command", Title: "Run tests", Command: "go test ./..."}
+	must(t, "append approval event", st.AppendTurnEvent(ctx, protocol.TurnEvent{
+		TurnID: turn.ID, Seq: 3, Type: string(protocol.EventApprovalRequest), Approval: approval, CreatedAt: now,
+	}))
+	must(t, "append tool result", st.AppendTurnEvent(ctx, protocol.TurnEvent{
+		TurnID: turn.ID, Seq: 4, Type: string(protocol.EventToolResult), Text: "ok", ToolName: "shell",
+		ToolCallID: "call-1", ToolStatus: "completed", CreatedAt: now,
+	}))
 	events, err := st.ListTurnEvents(ctx, turn.ID, 1, 10)
 	must(t, "list events", err)
-	if len(events) != 1 || events[0].Seq != 2 || events[0].Text != "world" {
+	if len(events) != 3 || events[0].Seq != 2 || events[0].Text != "world" {
 		t.Fatalf("events after seq 1 = %+v", events)
 	}
 	allEvents, err := st.ListTurnEvents(ctx, turn.ID, 0, 10)
 	must(t, "list all events", err)
-	if len(allEvents) != 2 || allEvents[0].Text != "hello" {
+	if len(allEvents) != 4 || allEvents[0].Text != "hello" || allEvents[2].Approval == nil || allEvents[2].Approval.Command != "go test ./..." || allEvents[3].ToolCallID != "call-1" || allEvents[3].ToolStatus != "completed" {
 		t.Fatalf("all events = %+v", allEvents)
 	}
 	if n, err := st.MaxTurnSeq(ctx, session.ID); err != nil || n != 1 {

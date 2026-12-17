@@ -301,7 +301,7 @@ agentctl ask alice/my-claude "List the migration steps" \
 agentctl ask alice/my-claude "Run a health check" | tee events.ndjson
 ```
 
-Event types include `text`, `tool_call`, `result`, `error`, and `status`. The final `end` frame contains the turn ID, registry session ID, and terminal status:
+Event types include `text`, `thinking`, `tool_call`, `tool_result`, `approval_request`, `approval_resolved`, `result`, `error`, and `status`. Tool calls and results share `toolCallId`, so clients can merge output and status into one operation. The final `end` frame contains the turn ID, registry session ID, and terminal status:
 
 ```json
 {"type":"end","turnId":"tn-...","sessionId":"cs-...","status":"done"}
@@ -331,9 +331,9 @@ esac
 | A model works in one runner but not another | Compare CLI configuration, credentials, provider routing, and data directories on the two hosts. |
 | MCP tools do not appear | Confirm that the MCP URL ends in `/mcp` and that the Bearer token is valid. |
 | SSO or GitHub login is missing | The Hub has not been configured with that provider. See the deployment guide. |
-| An agent needs a new name | Unregister it and register it again with the new name; rename is not supported. |
+| An agent needs a new name | Update `name` through `PATCH /api/v1/agents/{id}` or the desktop edit dialog. |
 
-Owners can edit agent connection configuration through the web console or `PATCH /api/v1/agents/{id}`. Connection mode is immutable.
+Owners can edit the agent name, description, visibility, connection configuration, and execution policy through the web console or `PATCH /api/v1/agents/{id}`. Agent type and connection mode are immutable.
 
 ## 9. Running Multiple Runners on One Host
 

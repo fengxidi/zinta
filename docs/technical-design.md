@@ -144,7 +144,7 @@ Token 形态 `agt_<32B base62>`,只存哈希;创建时明文**仅展示一次**�
 ```
 turns: id, sessionId, seq, promptDigest(截断 512B 摘要), status(queued|streaming|done|error|canceled|timeout),
        error, eventsCount, textLen, createdAt, startedAt, finishedAt
-turn_events: turnId, seq, type(text|tool_call|result|error|status), text, toolName, sessionId, createdAt
+turn_events: turnId, seq, type(text|thinking|tool_call|tool_result|approval_request|approval_resolved|result|error|status), text, toolName, toolCallId, toolStatus, sessionId, approval(JSON), createdAt
 audit_log: id, at, userId, action(register|unregister|chat|turn_error|mcp_tool_call|...), target, ip, meta
 ```
 
@@ -249,10 +249,13 @@ CREATE TABLE turns (
 CREATE TABLE turn_events (
   turn_id    VARCHAR(32)  NOT NULL,           -- tn-<base62>
   seq        INT          NOT NULL,           -- turn 内自增,从 1 开始
-  type       VARCHAR(16)  NOT NULL,           -- text|tool_call|result|error|status
+  type       VARCHAR(32)  NOT NULL,           -- text|thinking|tool_call|tool_result|approval_request|approval_resolved|result|error|status
   text       MEDIUMTEXT   NULL,
   tool_name  VARCHAR(128) NULL,
+  tool_call_id VARCHAR(191) NULL,
+  tool_status VARCHAR(16)  NULL,               -- running|completed|failed
   session_id VARCHAR(191) NULL,               -- result 事件携带的 native session id
+  approval   MEDIUMTEXT   NULL,               -- approval request/resolved 的 JSON 内容
   created_at DATETIME(3)  NOT NULL,
   PRIMARY KEY (turn_id, seq),
   CONSTRAINT fk_turn_events_turn FOREIGN KEY (turn_id) REFERENCES turns(id) ON DELETE CASCADE
@@ -441,14 +444,18 @@ type Event struct {
     Type      EventKind `json:"type"`
     Text      string    `json:"text"`                    // text:delta; result:full answer; error:message
     ToolName  string    `json:"toolName,omitempty"`      // tool_call
+    ToolCallID string   `json:"toolCallId,omitempty"`    // correlates tool_call and tool_result
+    ToolStatus string   `json:"toolStatus,omitempty"`    // running | completed | failed
     SessionID string    `json:"sessionId,omitempty"`     // result:native session id for backfill
+    Approval  *Approval `json:"approval,omitempty"`      // approval_request / approval_resolved
 }
 
-type EventKind string // "text" | "tool_call" | "result" | "error" | "status"
+type EventKind string // "text" | "thinking" | "tool_call" | "tool_result" | "approval_request" | "approval_resolved" | "result" | "error" | "status"
 
 type ChatRequest struct {
     Prompt          string
     NativeSessionID string // empty = new session; else continue
+    Approve         func(context.Context, Approval) (ApprovalDecision, error)
 }
 
 type Capabilities struct {
@@ -537,7 +544,7 @@ import (
 | GET              | `/api/v1/meta`                                                                 | 免鉴权能力文档(版本 + capabilities,§7.1.8)                     |
 | POST             | `/agents`                                                                      | 注册(见 §7.3 注册流) → 201 record                              |
 | GET              | `/agents?owner=&type=&status=`                                                 | 全员可见 public;响应为**脱敏视图**                             |
-| GET/PATCH/DELETE | `/agents/{id}`                                                                 | owner 才可写;DELETE 有 active session → 409(`?force` 级联关闭) |
+| GET/PATCH/DELETE | `/agents/{id}`                                                                 | owner 才可写;PATCH 支持 name/description/visibility/conn.native/policy;DELETE 有 active session → 409(`?force` 级联关闭) |
 | POST             | `/agents/{id}/check`                                                           | owner/runner 触发实时健康检查                                  |
 | POST             | `/agents/{id}/messages`                                                        | 一次性提问 → **200 NDJSON**(`Event` 逐行 + 结束帧);幂等见 §7.1.6 |
 | POST             | `/sessions` / GET `/sessions` / GET `/sessions/{id}`                           | 会话管理                                                       |
@@ -585,6 +592,10 @@ POST /api/v1/agents/ag-k3f9d2/messages
 { "type": "status", "text": "queued" }
 { "type": "text",   "text": "先抓 pprof…" }
 { "type": "tool_call", "toolName": "Bash" }
+{ "type": "tool_result", "toolCallId": "tc-1", "toolStatus": "completed", "text": "PASS" }
+{ "type": "thinking", "text": "先检查调用点，再修改配置。" }
+{ "type": "approval_request", "approval": {"id":"ap-…","kind":"command","command":"pytest -q","cwd":"/repo"} }
+{ "type": "approval_resolved", "approval": {"id":"ap-…","decision":"accept","scope":"once"} }
 { "type": "result", "text": "先抓 pprof…(完整回答)", "sessionId": "b90b…" }
 { "type": "end", "turnId": "tn-8c1e", "sessionId": "cs-7f3a9c", "status": "done" }
 ```
@@ -660,10 +671,10 @@ POST /api/v1/agents/ag-k3f9d2/messages
 ```json
 {
   "version": "0.1.0-dev",
-  "protocolVersion": 1,
+  "protocolVersion": 2,
   "capabilities": {
     "turnEvents": true, "idempotency": true, "cancellation": true,
-    "sessionShare": true, "agentPolicy": true, "oauth": false
+    "sessionShare": true, "agentPolicy": true, "approvals": true, "oauth": false
   }
 }
 ```
@@ -683,6 +694,7 @@ JSON 帧,`type` 区分;双方均含 `requestId`(下行发起用 `turnId`,上行�
 | H→R  | `execute{requestId, agentName, prompt, nativeSessionId, deadlineAt}`                   | 一个 turn                              |
 | R→H  | `event{requestId, event:Event}`                                                        | 逐条上行(hub 原样转发 B 的 NDJSON 流)  |
 | R→H  | `end{requestId, kind:"turn_end"}` / `end{requestId, kind:"error", message}`            | turn 终态                              |
+| H→R  | `approval_decision{requestId, approvalId, approvalDecision, approvalScope}`             | 将用户审批决定送回阻塞中的原生 Agent   |
 | H→R  | `cancel{requestId}`                                                                    | B 断开/超时/Ctrl-C                     |
 | R→H  | `heartbeat{}` ↔ H→R `heartbeat{serverNow}`                                             | 30s;两次未 pong → 判 offline           |
 | H→R  | `replaced{}`                                                                           | 同 agent 新连接顶替旧连接              |
@@ -1203,7 +1215,7 @@ type HubMetrics struct {
 | 版本 | 载体 | 现行 |
 | ---- | ---- | ---- |
 | 二进制版本 | `agentctl --version`;`/healthz` 返回 | 0.x(semver) |
-| WS 协议版本 | `hello`/`welcome` 帧字段 `protocolVersion`(int) | 1 |
+| WS 协议版本 | `hello`/`welcome` 帧字段 `protocolVersion`(int) | 2（增加双向审批控制帧） |
 | REST API 版本 | URL 前缀 | `/api/v1` |
 
 ### 16.2 兼容规则

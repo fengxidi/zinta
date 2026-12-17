@@ -61,8 +61,14 @@ def prompt(sid, mid):
           "params": {"sessionId": sid, "update": {"sessionUpdate": "agent_message_chunk",
                                                   "content": {"type": "text", "text": "from acp"}}}})
     send({"jsonrpc": "2.0", "method": "session/update",
-          "params": {"sessionId": sid, "update": {"sessionUpdate": "tool_call",
-                                                  "title": "run tests", "kind": "read"}}})
+          "params": {"sessionId": sid, "update": {"sessionUpdate": "agent_thought_chunk",
+                                                  "content": {"type": "text", "text": "checking tests"}}}})
+    send({"jsonrpc": "2.0", "method": "session/update",
+          "params": {"sessionId": sid, "update": {"sessionUpdate": "tool_call", "toolCallId": "tc-1",
+                                                  "title": "run tests", "kind": "read", "rawInput": {"command": "go test"}}}})
+    send({"jsonrpc": "2.0", "method": "session/update",
+          "params": {"sessionId": sid, "update": {"sessionUpdate": "tool_call_update", "toolCallId": "tc-1",
+                                                  "status": "completed", "rawOutput": "ok\nPASS"}}})
     reply(mid, {"stopReason": "end_turn"})
 
 while True:
@@ -166,12 +172,18 @@ func TestChatStream(t *testing.T) {
 
 	var text strings.Builder
 	var tools []string
+	var outputs []string
+	var thoughts []string
 	for _, ev := range events {
 		switch ev.Type {
 		case protocol.EventText:
 			text.WriteString(ev.Text)
 		case protocol.EventToolCall:
 			tools = append(tools, ev.ToolName)
+		case protocol.EventToolResult:
+			outputs = append(outputs, ev.Text)
+		case protocol.EventThinking:
+			thoughts = append(thoughts, ev.Text)
 		}
 	}
 	if text.String() != "hello from acp" {
@@ -179,6 +191,12 @@ func TestChatStream(t *testing.T) {
 	}
 	if len(tools) != 1 || tools[0] != "run tests" {
 		t.Fatalf("tool calls = %v", tools)
+	}
+	if len(outputs) != 1 || outputs[0] != "ok\nPASS" {
+		t.Fatalf("tool outputs = %v", outputs)
+	}
+	if len(thoughts) != 1 || thoughts[0] != "checking tests" {
+		t.Fatalf("thinking = %v", thoughts)
 	}
 }
 
@@ -195,6 +213,54 @@ func TestPermissionAllowAndDeny(t *testing.T) {
 	last = assertTerminal(t, events)
 	if last.Text != "perm:deny-1from acp" {
 		t.Fatalf("deny text = %q", last.Text)
+	}
+}
+
+func TestPermissionAskBlocksUntilDecision(t *testing.T) {
+	cfg, _ := fakeConfig(t, "permission")
+	cfg.Raw["approvalPolicy"] = "ask"
+	requested := make(chan adapter.Approval, 1)
+	decide := make(chan protocol.ApprovalDecision, 1)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	d := &driver{}
+	seq, err := d.ChatStream(ctx, cfg, adapter.ChatRequest{
+		Prompt: "run tests",
+		Approve: func(_ context.Context, approval adapter.Approval) (protocol.ApprovalDecision, error) {
+			requested <- approval
+			return <-decide, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan []adapter.Event, 1)
+	go func() {
+		var events []adapter.Event
+		for ev := range seq {
+			events = append(events, ev)
+		}
+		done <- events
+	}()
+	var approval adapter.Approval
+	select {
+	case approval = <-requested:
+	case <-time.After(5 * time.Second):
+		t.Fatal("permission callback was not invoked")
+	}
+	if approval.Title != "run tests" {
+		t.Fatalf("approval = %+v", approval)
+	}
+	select {
+	case events := <-done:
+		t.Fatalf("turn completed before approval: %+v", events)
+	case <-time.After(100 * time.Millisecond):
+	}
+	decide <- protocol.ApprovalAcceptForSession
+	events := <-done
+	last := assertTerminal(t, events)
+	if last.Type != protocol.EventResult || last.Text != "perm:allow-1from acp" {
+		t.Fatalf("terminal after allow = %+v", last)
 	}
 }
 
@@ -240,5 +306,40 @@ func TestUnsupportedClientRequest(t *testing.T) {
 	events := stream(t, cfg, adapter.ChatRequest{Prompt: "hi"})
 	if last := assertTerminal(t, events); last.Type != protocol.EventResult {
 		t.Fatalf("terminal = %+v", last)
+	}
+}
+
+func TestPermissionAskCancellationUnblocks(t *testing.T) {
+	cfg, _ := fakeConfig(t, "permission")
+	cfg.Raw["approvalPolicy"] = "ask"
+	ctx, cancel := context.WithCancel(context.Background())
+	requested := make(chan struct{}, 1)
+	seq, err := (&driver{}).ChatStream(ctx, cfg, adapter.ChatRequest{
+		Prompt: "run tests",
+		Approve: func(ctx context.Context, _ adapter.Approval) (protocol.ApprovalDecision, error) {
+			requested <- struct{}{}
+			<-ctx.Done()
+			return protocol.ApprovalCancel, ctx.Err()
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		for range seq {
+		}
+		close(done)
+	}()
+	select {
+	case <-requested:
+	case <-time.After(5 * time.Second):
+		t.Fatal("approval was not requested")
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("cancelling the turn did not release the approval wait")
 	}
 }

@@ -1,0 +1,8 @@
+# The development environment may provide an outdated global crates.io mirror.
+# Use a sparse mirror from this repository so Cargo/Tauri commands are
+# reproducible regardless of ~/.cargo/config.toml.
+[source.crates-io]
+replace-with = "rsproxy-sparse"
+
+[source.rsproxy-sparse]
+registry = "sparse+https://rsproxy.cn/index/"

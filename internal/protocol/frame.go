@@ -6,16 +6,17 @@ import "time"
 type FrameType string
 
 const (
-	FrameHello       FrameType = "hello"        // R→H open: identity, adapters, claims
-	FrameWelcome     FrameType = "welcome"      // H→R claim result
-	FrameExecute     FrameType = "execute"      // H→R run one turn
-	FrameEvent       FrameType = "event"        // R→H one chat event
-	FrameEnd         FrameType = "end"          // R→H turn termination
-	FrameCancel      FrameType = "cancel"       // H→R abort a turn
-	FrameHeartbeat   FrameType = "heartbeat"    // R→H probe / H→R reply with serverNow
-	FrameReplaced    FrameType = "replaced"     // H→R another runner took over
-	FrameCheck       FrameType = "check"        // H→R live health probe
-	FrameCheckResult FrameType = "check_result" // R→H probe result
+	FrameHello            FrameType = "hello"             // R→H open: identity, adapters, claims
+	FrameWelcome          FrameType = "welcome"           // H→R claim result
+	FrameExecute          FrameType = "execute"           // H→R run one turn
+	FrameEvent            FrameType = "event"             // R→H one chat event
+	FrameEnd              FrameType = "end"               // R→H turn termination
+	FrameCancel           FrameType = "cancel"            // H→R abort a turn
+	FrameHeartbeat        FrameType = "heartbeat"         // R→H probe / H→R reply with serverNow
+	FrameReplaced         FrameType = "replaced"          // H→R another runner took over
+	FrameCheck            FrameType = "check"             // H→R live health probe
+	FrameCheckResult      FrameType = "check_result"      // R→H probe result
+	FrameApprovalDecision FrameType = "approval_decision" // H→R user decision for a pending request
 )
 
 // Caps declares what an agent driver supports (design §6.1/6.3).
@@ -78,6 +79,11 @@ type Frame struct {
 
 	// event
 	Event *Event `json:"event,omitempty"`
+
+	// approval_decision
+	ApprovalID       string           `json:"approvalId,omitempty"`
+	ApprovalDecision ApprovalDecision `json:"approvalDecision,omitempty"`
+	ApprovalScope    string           `json:"approvalScope,omitempty"`
 
 	// end: kind is "turn_end" on success, "error" otherwise
 	Kind    string `json:"kind,omitempty"`

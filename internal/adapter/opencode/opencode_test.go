@@ -36,6 +36,32 @@ func TestParseLine(t *testing.T) {
 				if evs[0].ToolName != "bash" {
 					t.Fatalf("toolName = %q", evs[0].ToolName)
 				}
+				if evs[0].ToolCallID != "r9bQ" || evs[0].ToolStatus != "completed" {
+					t.Fatalf("tool call = %+v", evs[0])
+				}
+			},
+		},
+		{
+			name:  "tool_use with input and output",
+			line:  `{"type":"tool_use","sessionID":"ses_abc123","part":{"callID":"call-1","tool":"bash","state":{"status":"completed","input":{"command":"ls"},"output":"README.md"}}}`,
+			kinds: []protocol.EventKind{protocol.EventToolCall, protocol.EventToolResult},
+			check: func(t *testing.T, evs []protocol.Event) {
+				if evs[0].Text == "" || evs[0].ToolCallID != "call-1" {
+					t.Fatalf("tool call = %+v", evs[0])
+				}
+				if evs[1].Text != "README.md" || evs[1].ToolStatus != "completed" {
+					t.Fatalf("tool result = %+v", evs[1])
+				}
+			},
+		},
+		{
+			name:  "reasoning event",
+			line:  `{"type":"reasoning","sessionID":"ses_abc123","part":{"type":"reasoning","text":"inspect files"}}`,
+			kinds: []protocol.EventKind{protocol.EventThinking},
+			check: func(t *testing.T, evs []protocol.Event) {
+				if evs[0].Text != "inspect files" {
+					t.Fatalf("thinking = %q", evs[0].Text)
+				}
 			},
 		},
 		{

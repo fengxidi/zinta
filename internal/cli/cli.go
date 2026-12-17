@@ -65,6 +65,7 @@ func Execute() {
 		a.apiKeyCmd(),
 		a.hubCmd(),
 		a.runnerCmd(),
+		a.desktopServiceCmd(),
 	)
 	if err := root.Execute(); err != nil {
 		fmt.Fprintln(os.Stderr, "agentctl: "+err.Error())

@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"agentregistry/internal/adapter"
+	"agentregistry/internal/adapter/acp"
 	"agentregistry/internal/protocol"
 )
 
@@ -62,6 +63,13 @@ func (d *driver) Validate(cfg adapter.Config) error {
 			}
 		}
 	}
+	if policy := cfg.String("approvalPolicy", ""); policy != "" {
+		switch policy {
+		case "ask", "never":
+		default:
+			return errors.New(`opencode: approvalPolicy must be "ask" or "never" (no native AI reviewer)`)
+		}
+	}
 	return nil
 }
 
@@ -89,6 +97,20 @@ func (d *driver) Detect(ctx context.Context, cfg adapter.Config) (adapter.Detect
 // Otherwise falls back to plain text mode (stdout capture).
 func (d *driver) ChatStream(ctx context.Context, cfg adapter.Config, req adapter.ChatRequest) (iter.Seq[adapter.Event], error) {
 	bin := cfg.String("binary", "opencode")
+	if cfg.String("approvalPolicy", "") == "ask" && bin == "opencode" {
+		// `opencode run` has no bidirectional permission channel. Its ACP
+		// entrypoint does, so interactive mode uses the same real ACP prompt
+		// path as editors.
+		raw := cloneConfig(cfg.Raw)
+		raw["binary"] = bin
+		args := []any{"acp"}
+		for _, a := range cfg.StringSlice("args") {
+			args = append(args, a)
+		}
+		raw["args"] = args
+		raw["approvalPolicy"] = "ask"
+		return acp.NewDriver().ChatStream(ctx, adapter.Config{Raw: raw}, req)
+	}
 	workdir, err := adapter.Workdir("opencode", cfg.String("workdir", ""))
 	if err != nil {
 		return nil, err
@@ -136,9 +158,23 @@ func (d *driver) buildArgs(cfg adapter.Config, req adapter.ChatRequest, isOpenco
 	if req.NativeSessionID != "" && isOpencode {
 		args = append(args, "--session", req.NativeSessionID)
 	}
+	if isOpencode {
+		switch cfg.String("approvalPolicy", "") {
+		case "never":
+			args = append(args, "--auto")
+		}
+	}
 	args = append(args, cfg.StringSlice("args")...)
 	args = append(args, req.Prompt)
 	return args
+}
+
+func cloneConfig(in map[string]any) map[string]any {
+	out := make(map[string]any, len(in))
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
 }
 
 // streamJSON parses opencode's native JSON streaming output.
@@ -246,12 +282,17 @@ type sdkMessage struct {
 	SessionID string `json:"sessionID"`
 	Part      struct {
 		ID     string `json:"id"`
+		CallID string `json:"callID"`
 		Type   string `json:"type"`   // "step-start", "text", "tool", "step-finish"
 		Tool   string `json:"tool"`   // tool_use: e.g. "bash", "read", "write"
 		Text   string `json:"text"`   // text: the actual text content
 		Reason string `json:"reason"` // step_finish: "stop" (final) or "tool-calls" (continuing)
 		State  struct {
-			Status string `json:"status"` // tool_use: "completed"
+			Status string          `json:"status"` // pending | running | completed | error
+			Input  json.RawMessage `json:"input"`
+			Output json.RawMessage `json:"output"`
+			Error  json.RawMessage `json:"error"`
+			Title  string          `json:"title"`
 		} `json:"state"`
 	} `json:"part"`
 	Error struct {
@@ -270,15 +311,49 @@ func parseLine(line []byte) []adapter.Event {
 		return nil
 	}
 	sid := m.SessionID
+	if m.Part.Type == "reasoning" && m.Part.Text != "" {
+		return []adapter.Event{{Type: protocol.EventThinking, Text: m.Part.Text, SessionID: sid}}
+	}
 	switch m.Type {
 	case "text":
 		if m.Part.Text != "" {
 			return []adapter.Event{{Type: protocol.EventText, Text: m.Part.Text, SessionID: sid}}
 		}
+	case "reasoning":
+		if m.Part.Text != "" {
+			return []adapter.Event{{Type: protocol.EventThinking, Text: m.Part.Text, SessionID: sid}}
+		}
 	case "tool_use":
 		name := m.Part.Tool
 		if name != "" {
-			return []adapter.Event{{Type: protocol.EventToolCall, ToolName: name}}
+			callID := m.Part.CallID
+			if callID == "" {
+				callID = m.Part.ID
+			}
+			status := opencodeToolStatus(m.Part.State.Status)
+			events := []adapter.Event{{
+				Type:       protocol.EventToolCall,
+				ToolCallID: callID,
+				ToolName:   name,
+				Text:       adapter.Truncate(adapter.JSONText(m.Part.State.Input), adapter.MaxToolInputBytes),
+				ToolStatus: status,
+				SessionID:  sid,
+			}}
+			output := m.Part.State.Output
+			if len(output) == 0 || string(output) == "null" {
+				output = m.Part.State.Error
+			}
+			if out := adapter.JSONText(output); out != "" {
+				events = append(events, adapter.Event{
+					Type:       protocol.EventToolResult,
+					ToolCallID: callID,
+					ToolName:   name,
+					Text:       adapter.Truncate(out, adapter.MaxToolOutputBytes),
+					ToolStatus: status,
+					SessionID:  sid,
+				})
+			}
+			return events
 		}
 	case "step_finish":
 		// Only reason=="stop" is a terminal event; "tool-calls" means
@@ -298,4 +373,15 @@ func parseLine(line []byte) []adapter.Event {
 	}
 	// step_start, step_finish(reason:"tool-calls"), unknown → ignored.
 	return nil
+}
+
+func opencodeToolStatus(status string) string {
+	switch strings.ToLower(status) {
+	case "completed", "complete", "success":
+		return "completed"
+	case "error", "failed", "cancelled", "canceled":
+		return "failed"
+	default:
+		return "running"
+	}
 }

@@ -59,6 +59,74 @@ func (r *Runner) cancelTurn(reqID string) {
 	}
 }
 
+// decideApproval delivers an approval decision from the hub to the blocked
+// adapter callback. Late or duplicate decisions are harmless.
+func (r *Runner) decideApproval(f protocol.Frame) {
+	r.mu.Lock()
+	ch := r.approvals[f.ApprovalID]
+	if ch != nil {
+		delete(r.approvals, f.ApprovalID)
+	}
+	r.mu.Unlock()
+	if ch == nil {
+		return
+	}
+	select {
+	case ch <- f.ApprovalDecision:
+	default:
+	}
+}
+
+// requestApproval emits a durable approval_request event, blocks the adapter
+// until a decision arrives, then emits approval_resolved. Cancelling the turn
+// or losing the runner connection wakes the wait immediately.
+func (r *Runner) requestApproval(ctx context.Context, c *wsConn, reqID string, approval protocol.Approval) (protocol.ApprovalDecision, error) {
+	if approval.ID == "" {
+		approval.ID = protocol.NewID("ap")
+	}
+	ch := make(chan protocol.ApprovalDecision, 1)
+	r.mu.Lock()
+	for r.approvals[approval.ID] != nil {
+		approval.ID = protocol.NewID("ap")
+	}
+	r.approvals[approval.ID] = ch
+	r.mu.Unlock()
+	defer func() {
+		r.mu.Lock()
+		if r.approvals[approval.ID] == ch {
+			delete(r.approvals, approval.ID)
+		}
+		r.mu.Unlock()
+	}()
+
+	request := approval
+	request.Decision = ""
+	request.Scope = ""
+	if err := c.send(protocol.Frame{Type: protocol.FrameEvent, RequestID: reqID, Event: &protocol.Event{
+		Type: protocol.EventApprovalRequest, Approval: &request,
+	}}); err != nil {
+		return protocol.ApprovalCancel, err
+	}
+
+	var decision protocol.ApprovalDecision
+	select {
+	case decision = <-ch:
+	case <-ctx.Done():
+		return protocol.ApprovalCancel, ctx.Err()
+	}
+	resolved := request
+	resolved.Decision = decision
+	if decision == protocol.ApprovalAcceptForSession {
+		resolved.Scope = "session"
+	} else if decision == protocol.ApprovalAccept {
+		resolved.Scope = "once"
+	}
+	_ = c.send(protocol.Frame{Type: protocol.FrameEvent, RequestID: reqID, Event: &protocol.Event{
+		Type: protocol.EventApprovalResolved, Approval: &resolved,
+	}})
+	return decision, nil
+}
+
 // execTurn runs one turn through the local adapter and streams events back.
 func (r *Runner) execTurn(ctx context.Context, c *wsConn, f protocol.Frame, gate *agentGate) {
 	endError := func(message string) {
@@ -100,6 +168,9 @@ func (r *Runner) execTurn(ctx context.Context, c *wsConn, f protocol.Frame, gate
 	}
 	seq, err := drv.ChatStream(ctx, cfg, adapter.ChatRequest{
 		Prompt: f.Prompt, NativeSessionID: f.NativeSessionID,
+		Approve: func(authCtx context.Context, approval protocol.Approval) (protocol.ApprovalDecision, error) {
+			return r.requestApproval(authCtx, c, f.RequestID, approval)
+		},
 	})
 	if err != nil {
 		endError(err.Error())

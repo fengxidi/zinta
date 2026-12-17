@@ -17,7 +17,7 @@ var Version = "0.1.0-dev"
 
 // ProtocolVersion is the hub<->runner WS protocol version (hello/welcome).
 // The hub rejects runners with a different version (design §16.2).
-const ProtocolVersion = 1
+const ProtocolVersion = 2
 
 // TokenPrefix marks API keys in logs and configs.
 const TokenPrefix = "agt_"

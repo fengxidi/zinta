@@ -145,3 +145,111 @@ func TestConnectionLossCancelsActiveAndQueuedTurns(t *testing.T) {
 	default:
 	}
 }
+
+type approvalTestDriver struct{}
+
+func (d *approvalTestDriver) Name() string                  { return "approval-test" }
+func (d *approvalTestDriver) Validate(adapter.Config) error { return nil }
+func (d *approvalTestDriver) Detect(context.Context, adapter.Config) (adapter.DetectInfo, error) {
+	return adapter.DetectInfo{}, nil
+}
+func (d *approvalTestDriver) Capabilities() adapter.Capabilities {
+	return adapter.Capabilities{Streaming: true}
+}
+func (d *approvalTestDriver) ChatStream(ctx context.Context, _ adapter.Config, req adapter.ChatRequest) (iter.Seq[adapter.Event], error) {
+	return func(yield func(adapter.Event) bool) {
+		decision, err := req.Approve(ctx, adapter.Approval{
+			ID: "adapter-approval", Kind: "command", Title: "Run command", Command: "echo ok",
+		})
+		if err != nil {
+			yield(adapter.Event{Type: protocol.EventError, Text: err.Error()})
+			return
+		}
+		if decision != protocol.ApprovalAcceptForSession {
+			yield(adapter.Event{Type: protocol.EventError, Text: "denied: " + string(decision)})
+			return
+		}
+		yield(adapter.Event{Type: protocol.EventResult, Text: "approved"})
+	}, nil
+}
+
+func TestApprovalDecisionRoundTrip(t *testing.T) {
+	typeName := protocol.NewID("approval")
+	adapter.Register(typeName, func(adapter.Config) (adapter.Driver, error) { return &approvalTestDriver{}, nil })
+	agent := protocol.Agent{Name: "worker", Type: typeName, Conn: protocol.Conn{Mode: protocol.ConnModeWS}}
+	upgrader := websocket.Upgrader{}
+	connected := make(chan *websocket.Conn, 1)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v1/runner/agents", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(protocol.RunnerClaims{Agents: []protocol.Agent{agent}})
+	})
+	mux.HandleFunc("/ws/runner", func(w http.ResponseWriter, r *http.Request) {
+		ws, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		connected <- ws
+	})
+	server := httptest.NewServer(mux)
+	t.Cleanup(server.Close)
+	r, err := New(Config{HubURL: server.URL, Key: "test", StateDir: t.TempDir(), Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	t.Cleanup(cancel)
+	go func() { _ = r.connectAndServe(ctx) }()
+	ws := <-connected
+	t.Cleanup(func() { _ = ws.Close() })
+
+	if err := ws.WriteJSON(protocol.Frame{Type: protocol.FrameExecute, RequestID: "rq-approval", AgentName: agent.Name, Prompt: "go"}); err != nil {
+		t.Fatal(err)
+	}
+	var approvalID string
+	deadline := time.Now().Add(5 * time.Second)
+	for approvalID == "" {
+		_ = ws.SetReadDeadline(deadline)
+		var f protocol.Frame
+		if err := ws.ReadJSON(&f); err != nil {
+			t.Fatalf("read approval request: %v", err)
+		}
+		if f.Type == protocol.FrameEvent && f.Event != nil && f.Event.Type == protocol.EventApprovalRequest && f.Event.Approval != nil {
+			approvalID = f.Event.Approval.ID
+			if f.Event.Approval.Command != "echo ok" {
+				t.Fatalf("approval = %+v", f.Event.Approval)
+			}
+		}
+	}
+	if err := ws.WriteJSON(protocol.Frame{
+		Type: protocol.FrameApprovalDecision, RequestID: "rq-approval",
+		ApprovalID: approvalID, ApprovalDecision: protocol.ApprovalAcceptForSession, ApprovalScope: "session",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var sawResolved, sawResult bool
+	for {
+		_ = ws.SetReadDeadline(time.Now().Add(5 * time.Second))
+		var f protocol.Frame
+		if err := ws.ReadJSON(&f); err != nil {
+			t.Fatalf("read approval completion: %v", err)
+		}
+		if f.Type == protocol.FrameEvent && f.Event != nil {
+			switch f.Event.Type {
+			case protocol.EventApprovalResolved:
+				sawResolved = f.Event.Approval != nil && f.Event.Approval.Decision == protocol.ApprovalAcceptForSession
+			case protocol.EventResult:
+				sawResult = f.Event.Text == "approved"
+			}
+		}
+		if f.Type == protocol.FrameEnd {
+			if f.Kind != protocol.EndKindTurn {
+				t.Fatalf("end = %+v", f)
+			}
+			break
+		}
+	}
+	if !sawResolved || !sawResult {
+		t.Fatalf("resolved=%v result=%v", sawResolved, sawResult)
+	}
+}

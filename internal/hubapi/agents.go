@@ -251,6 +251,7 @@ func (s *Server) handleGetAgent(w http.ResponseWriter, r *http.Request) {
 }
 
 type patchAgentRequest struct {
+	Name        *string               `json:"name"`
 	Description *string               `json:"description"`
 	Visibility  *string               `json:"visibility"`
 	Conn        *protocol.Conn        `json:"conn"`
@@ -273,6 +274,13 @@ func (s *Server) handlePatchAgent(w http.ResponseWriter, r *http.Request) {
 	if err := readJSON(w, r, &req); err != nil {
 		s.writeErr(w, r, err)
 		return
+	}
+	if req.Name != nil {
+		if !nameRe.MatchString(*req.Name) {
+			s.writeErr(w, r, fmt.Errorf("%w: name must match %s", protocol.ErrBadRequest, nameRe))
+			return
+		}
+		agent.Name = *req.Name
 	}
 	if req.Description != nil {
 		if len(*req.Description) > 2048 {

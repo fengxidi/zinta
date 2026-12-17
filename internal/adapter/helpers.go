@@ -1,11 +1,67 @@
 package adapter
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"strings"
 	"unicode/utf8"
 )
+
+const (
+	MaxToolInputBytes  = 32 << 10
+	MaxToolOutputBytes = 64 << 10
+)
+
+// JSONText renders a protocol JSON value for human-readable tool arguments or
+// output. Strings are returned directly, content-block arrays are concatenated,
+// and structured values are pretty-printed.
+func JSONText(raw []byte) string {
+	raw = []byte(strings.TrimSpace(string(raw)))
+	if len(raw) == 0 || string(raw) == "null" {
+		return ""
+	}
+	var value any
+	if err := json.Unmarshal(raw, &value); err != nil {
+		return string(raw)
+	}
+	if s, ok := value.(string); ok {
+		return s
+	}
+	if m, ok := value.(map[string]any); ok {
+		if text, ok := m["text"].(string); ok && text != "" {
+			return text
+		}
+		if content, ok := m["content"]; ok {
+			nested, err := json.Marshal(content)
+			if err == nil {
+				if text := JSONText(nested); text != "" && text != string(nested) {
+					return text
+				}
+			}
+		}
+	}
+	if items, ok := value.([]any); ok {
+		var parts []string
+		for _, item := range items {
+			rawItem, err := json.Marshal(item)
+			if err != nil {
+				continue
+			}
+			if text := JSONText(rawItem); text != "" && text != string(rawItem) {
+				parts = append(parts, text)
+			}
+		}
+		if len(parts) > 0 {
+			return strings.Join(parts, "\n")
+		}
+	}
+	pretty, err := json.MarshalIndent(value, "", "  ")
+	if err != nil {
+		return string(raw)
+	}
+	return string(pretty)
+}
 
 // ExpandHome replaces a leading ~ with the user's home directory.
 func ExpandHome(p string) string {

@@ -73,6 +73,51 @@ func (s *Server) handleCancelTurn(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusAccepted, map[string]string{"turnId": turnID, "status": "canceling"})
 }
 
+type approvalDecisionRequest struct {
+	Decision protocol.ApprovalDecision `json:"decision"`
+	Scope    string                    `json:"scope,omitempty"`
+}
+
+// handleDecideApproval implements
+// POST /api/v1/turns/{id}/approvals/{approvalId}. The decision is forwarded
+// through the runner channel; the adapter stays blocked until the native agent
+// acknowledges it.
+func (s *Server) handleDecideApproval(w http.ResponseWriter, r *http.Request) {
+	u := userOf(r)
+	turnID := r.PathValue("id")
+	approvalID := r.PathValue("approvalId")
+	var req approvalDecisionRequest
+	if err := readJSON(w, r, &req); err != nil {
+		s.writeErr(w, r, err)
+		return
+	}
+	if !req.Decision.Valid() {
+		s.writeErr(w, r, fmt.Errorf("%w: decision must be accept, acceptForSession, decline, or cancel", protocol.ErrBadRequest))
+		return
+	}
+	switch req.Decision {
+	case protocol.ApprovalAccept:
+		if req.Scope == "" {
+			req.Scope = "once"
+		}
+		if req.Scope != "once" && req.Scope != "session" {
+			s.writeErr(w, r, fmt.Errorf("%w: scope must be once or session", protocol.ErrBadRequest))
+			return
+		}
+	case protocol.ApprovalAcceptForSession:
+		req.Scope = "session"
+	default:
+		req.Scope = ""
+	}
+	if err := s.chat.DecideApproval(r.Context(), u.ID, turnID, approvalID, req.Decision, req.Scope); err != nil {
+		s.writeErr(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]string{
+		"turnId": turnID, "approvalId": approvalID, "status": "delivered",
+	})
+}
+
 // handleTurnEvents implements GET /api/v1/turns/{id}/events?after=&limit=.
 //
 // A running turn is served from the live in-memory log (so a client that lost

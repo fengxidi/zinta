@@ -15,6 +15,7 @@ type waiter struct {
 	requestID string
 	agentID   string
 	runnerID  string
+	conn      *conn
 
 	events chan protocol.Event // buffered; closed when the turn terminates
 	endCh  chan endInfo        // buffered 1; the runner-reported termination
@@ -89,6 +90,28 @@ func (s *Stream) Wait() EndResult {
 	return EndResult{Kind: info.kind, Message: info.message}
 }
 
+// Approve sends the user's decision for one pending approval back to the
+// runner that owns this turn. The adapter remains blocked until this frame is
+// delivered and its callback returns.
+func (s *Stream) Approve(approvalID string, decision protocol.ApprovalDecision, scope string) error {
+	if approvalID == "" || !decision.Valid() {
+		return fmt.Errorf("%w: invalid approval decision", protocol.ErrBadRequest)
+	}
+	if s == nil || s.w == nil || s.w.conn == nil {
+		return fmt.Errorf("%w: approval request %q", protocol.ErrNotFound, approvalID)
+	}
+	if err := s.w.conn.send(protocol.Frame{
+		Type:             protocol.FrameApprovalDecision,
+		RequestID:        s.w.requestID,
+		ApprovalID:       approvalID,
+		ApprovalDecision: decision,
+		ApprovalScope:    scope,
+	}); err != nil {
+		return fmt.Errorf("%w: runner connection lost: %v", protocol.ErrRunnerGone, err)
+	}
+	return nil
+}
+
 // Execute sends one turn down the reverse channel (design §7.2) and returns
 // its event stream. Cancelling ctx sends a cancel frame; a hard deadline
 // force-finishes so the waiter can never leak.
@@ -109,6 +132,7 @@ func (h *Hub) Execute(ctx context.Context, ag protocol.Agent, prompt, nativeSess
 		requestID: reqID,
 		agentID:   ag.ID,
 		runnerID:  c.runnerIDOf(),
+		conn:      c,
 		events:    make(chan protocol.Event, eventBuffer),
 		endCh:     make(chan endInfo, 1),
 		done:      make(chan struct{}),

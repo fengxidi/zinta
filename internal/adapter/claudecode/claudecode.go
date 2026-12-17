@@ -65,6 +65,13 @@ func (d *driver) Validate(cfg adapter.Config) error {
 			}
 		}
 	}
+	if policy := cfg.String("approvalPolicy", ""); policy != "" {
+		switch policy {
+		case "ask", "ai", "never":
+		default:
+			return errors.New(`claudecode: approvalPolicy must be "ask", "ai", or "never"`)
+		}
+	}
 	return nil
 }
 
@@ -101,6 +108,16 @@ func (d *driver) ChatStream(ctx context.Context, cfg adapter.Config, req adapter
 	}
 
 	args := []string{"-p", "--output-format", "stream-json", "--verbose"}
+	policy := cfg.String("approvalPolicy", "")
+	if policy == "ask" {
+		return d.streamInteractive(ctx, cfg, req)
+	}
+	switch policy {
+	case "ai":
+		args = append(args, "--permission-mode", "auto")
+	case "never":
+		args = append(args, "--dangerously-skip-permissions")
+	}
 	if model := cfg.String("model", ""); model != "" {
 		args = append(args, "--model", model)
 	}
@@ -185,9 +202,15 @@ type sdkMessage struct {
 	IsError   bool   `json:"is_error"`
 	Message   struct {
 		Content []struct {
-			Type string `json:"type"`
-			Text string `json:"text"`
-			Name string `json:"name"`
+			Type      string          `json:"type"`
+			Text      string          `json:"text"`
+			Thinking  string          `json:"thinking"`
+			Name      string          `json:"name"`
+			ID        string          `json:"id"`
+			Input     json.RawMessage `json:"input"`
+			ToolUseID string          `json:"tool_use_id"`
+			Content   json.RawMessage `json:"content"`
+			IsError   bool            `json:"is_error"`
 		} `json:"content"`
 	} `json:"message"`
 }
@@ -210,9 +233,37 @@ func parseLine(line []byte) []adapter.Event {
 				}
 			case "tool_use":
 				if block.Name != "" {
-					out = append(out, adapter.Event{Type: protocol.EventToolCall, ToolName: block.Name})
+					out = append(out, adapter.Event{
+						Type:       protocol.EventToolCall,
+						ToolCallID: block.ID,
+						ToolName:   block.Name,
+						Text:       adapter.Truncate(adapter.JSONText(block.Input), adapter.MaxToolInputBytes),
+						ToolStatus: "running",
+					})
+				}
+			case "thinking":
+				if block.Thinking != "" {
+					out = append(out, adapter.Event{Type: protocol.EventThinking, Text: block.Thinking})
 				}
 			}
+		}
+		return out
+	case "user":
+		var out []adapter.Event
+		for _, block := range m.Message.Content {
+			if block.Type != "tool_result" || block.ToolUseID == "" {
+				continue
+			}
+			status := "completed"
+			if block.IsError {
+				status = "failed"
+			}
+			out = append(out, adapter.Event{
+				Type:       protocol.EventToolResult,
+				ToolCallID: block.ToolUseID,
+				Text:       adapter.Truncate(adapter.JSONText(block.Content), adapter.MaxToolOutputBytes),
+				ToolStatus: status,
+			})
 		}
 		return out
 	case "result":

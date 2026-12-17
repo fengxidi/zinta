@@ -63,6 +63,13 @@ func (d *driver) Validate(cfg adapter.Config) error {
 			}
 		}
 	}
+	if policy := cfg.String("approvalPolicy", ""); policy != "" {
+		switch policy {
+		case "ask", "ai", "never":
+		default:
+			return errors.New(`codex: approvalPolicy must be "ask", "ai", or "never"`)
+		}
+	}
 	return nil
 }
 
@@ -89,6 +96,11 @@ func (d *driver) Detect(ctx context.Context, cfg adapter.Config) (adapter.Detect
 // so leading dashes and large prompts are safe. Cancelling ctx kills the whole
 // process group so child tools die too.
 func (d *driver) ChatStream(ctx context.Context, cfg adapter.Config, req adapter.ChatRequest) (iter.Seq[adapter.Event], error) {
+	// app-server is required for real bidirectional approval. Keep the
+	// non-interactive exec path for agents created before approval policies.
+	if cfg.String("approvalPolicy", "") != "" {
+		return d.appServerStream(ctx, cfg, req)
+	}
 	bin := cfg.String("binary", "codex")
 	workdir, err := adapter.Workdir("codex", cfg.String("workdir", ""))
 	if err != nil {
@@ -193,11 +205,27 @@ func (d *driver) streamJSON(ctx context.Context, cmd *exec.Cmd, stdout io.Reader
 }
 
 type codexItem struct {
-	Type    string `json:"type"`
-	Text    string `json:"text"`
-	Command string `json:"command"`
-	Server  string `json:"server"`
-	Tool    string `json:"tool"`
+	ID                  string          `json:"id"`
+	Type                string          `json:"type"`
+	Text                string          `json:"text"`
+	Command             string          `json:"command"`
+	Server              string          `json:"server"`
+	Tool                string          `json:"tool"`
+	Arguments           json.RawMessage `json:"arguments"`
+	Result              json.RawMessage `json:"result"`
+	ContentItems        json.RawMessage `json:"contentItems"`
+	Output              string          `json:"output"`
+	AggregatedOutput    string          `json:"aggregated_output"`
+	AppAggregatedOutput string          `json:"aggregatedOutput"`
+	ExitCode            *int            `json:"exit_code"`
+	AppExitCode         *int            `json:"exitCode"`
+	Status              string          `json:"status"`
+	Error               *struct {
+		Message string `json:"message"`
+	} `json:"error"`
+	Summary []string          `json:"summary"`
+	Content []string          `json:"content"`
+	Changes []json.RawMessage `json:"changes"`
 }
 
 // sdkMessage is the subset of Codex JSONL events we consume.
@@ -229,11 +257,32 @@ func parseLine(line string) []adapter.Event {
 	switch m.Type {
 	case "item.started":
 		if name := toolName(m.Item); name != "" {
-			return []adapter.Event{{Type: protocol.EventToolCall, ToolName: name}}
+			return []adapter.Event{{
+				Type:       protocol.EventToolCall,
+				ToolCallID: m.Item.ID,
+				ToolName:   name,
+				Text:       codexToolInput(m.Item),
+				ToolStatus: codexToolStatus(m.Item.Status),
+			}}
 		}
 	case "item.completed":
 		if m.Item.Type == "agent_message" && m.Item.Text != "" {
 			return []adapter.Event{{Type: protocol.EventText, Text: m.Item.Text}}
+		}
+		if m.Item.Type == "reasoning" {
+			if m.Item.Text != "" {
+				return []adapter.Event{{Type: protocol.EventThinking, Text: m.Item.Text}}
+			}
+			return nil
+		}
+		if name := toolName(m.Item); name != "" {
+			return []adapter.Event{{
+				Type:       protocol.EventToolResult,
+				ToolCallID: m.Item.ID,
+				ToolName:   name,
+				Text:       codexToolOutput(m.Item),
+				ToolStatus: codexToolStatus(m.Item.Status),
+			}}
 		}
 	case "turn.failed", "error":
 		msg := m.Error.Message
@@ -245,9 +294,67 @@ func parseLine(line string) []adapter.Event {
 		}
 		return []adapter.Event{{Type: protocol.EventError, Text: adapter.Truncate(msg, 2000)}}
 	}
-	// turn.started, turn.completed, reasoning and progress items are ignored;
+	// turn.started, turn.completed and progress-only items are ignored;
 	// streamJSON emits the result after the process exits successfully.
 	return nil
+}
+
+func codexToolInput(item codexItem) string {
+	if item.Command != "" {
+		return adapter.Truncate(item.Command, adapter.MaxToolInputBytes)
+	}
+	if len(item.Arguments) > 0 {
+		return adapter.Truncate(adapter.JSONText(item.Arguments), adapter.MaxToolInputBytes)
+	}
+	return ""
+}
+
+func codexToolOutput(item codexItem) string {
+	output := item.AppAggregatedOutput
+	if output == "" {
+		output = item.AggregatedOutput
+	}
+	if output == "" {
+		output = item.Output
+	}
+	if output == "" && len(item.Result) > 0 {
+		output = adapter.JSONText(item.Result)
+	}
+	if output == "" && len(item.ContentItems) > 0 {
+		output = adapter.JSONText(item.ContentItems)
+	}
+	if output == "" && item.Error != nil {
+		output = item.Error.Message
+	}
+	if output == "" && len(item.Changes) > 0 {
+		raw, _ := json.Marshal(item.Changes)
+		output = adapter.JSONText(raw)
+	}
+	exitCode := item.AppExitCode
+	if exitCode == nil {
+		exitCode = item.ExitCode
+	}
+	if exitCode != nil && *exitCode != 0 {
+		if output != "" {
+			output += "\n\n"
+		}
+		output += fmt.Sprintf("[exit code: %d]", *exitCode)
+	}
+	return adapter.Truncate(output, adapter.MaxToolOutputBytes)
+}
+
+func codexToolStatus(status string) string {
+	switch strings.ToLower(status) {
+	case "failed", "declined", "error":
+		return "failed"
+	case "completed", "complete", "success", "succeeded":
+		return "completed"
+	default:
+		if status == "" {
+			return "completed"
+		}
+		return "running"
+	}
 }
 
 func toolName(item codexItem) string {

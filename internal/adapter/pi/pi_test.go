@@ -99,9 +99,25 @@ func TestParseLine(t *testing.T) {
 			kinds: nil,
 		},
 		{
-			name:  "unknown message_update subtype (ignored)",
+			name:  "thinking_delta event",
 			line:  `{"type":"message_update","usage":{},"assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":"x"}}`,
-			kinds: nil,
+			kinds: []protocol.EventKind{protocol.EventThinking},
+			check: func(t *testing.T, evs []protocol.Event) {
+				if evs[0].Text != "x" {
+					t.Fatalf("thinking = %q", evs[0].Text)
+				}
+			},
+		},
+		{
+			name:  "tool_execution_end event",
+			line:  `{"type":"tool_execution_end","toolCallId":"tc1","toolName":"read","result":{"content":[{"type":"text","text":"file contents"}]},"isError":false}`,
+			kinds: []protocol.EventKind{protocol.EventToolResult},
+			check: func(t *testing.T, evs []protocol.Event) {
+				ev := evs[0]
+				if ev.ToolCallID != "tc1" || ev.ToolStatus != "completed" || ev.Text == "" {
+					t.Fatalf("tool result = %+v", ev)
+				}
+			},
 		},
 		{
 			name:  "session header (ignored by parseLine)",

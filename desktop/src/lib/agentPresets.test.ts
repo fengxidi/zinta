@@ -1,0 +1,63 @@
+import { describe, expect, it } from 'vitest'
+import { buildNativeConfig, defaultQuickAgent, parseArgs, validateQuickAgent } from './agentPresets'
+
+describe('agent presets', () => {
+  it('builds native config for Claude Code', () => {
+    const input = {
+      ...defaultQuickAgent('claudecode'),
+      name: 'my-claude',
+      workdir: '/workspace/project',
+      model: 'opus',
+      argsText: '--dangerously-skip-permissions\n--verbose',
+    }
+    expect(buildNativeConfig(input)).toEqual({
+      binary: 'claude',
+      workdir: '/workspace/project',
+      model: 'opus',
+      approvalPolicy: 'ask',
+      args: ['--dangerously-skip-permissions', '--verbose'],
+    })
+  })
+
+  it('supports JSON argument arrays and ACP permission defaults', () => {
+    expect(parseArgs('["acp", "--stdio"]')).toEqual(['acp', '--stdio'])
+    const input = {
+      ...defaultQuickAgent('acp'),
+      name: 'my-acp',
+      binary: 'opencode',
+      workdir: '/workspace',
+      argsText: '["acp"]',
+    }
+    expect(buildNativeConfig(input)).toMatchObject({
+      binary: 'opencode',
+      workdir: '/workspace',
+      permission: 'allow',
+      approvalPolicy: 'ask',
+      args: ['acp'],
+    })
+  })
+
+  it('validates names and required fields', () => {
+    const input = defaultQuickAgent('acp')
+    input.name = 'Bad Name'
+    expect(validateQuickAgent(input)).toContain('Agent 名称')
+    input.name = 'my-acp'
+    expect(validateQuickAgent(input)).toContain('工作目录')
+    input.binary = 'opencode'
+    input.workdir = '/tmp'
+    expect(validateQuickAgent(input)).toBeNull()
+    input.runnerKeyMode = 'manual'
+    expect(validateQuickAgent(input)).toContain('Runner Key')
+  })
+
+  it('forces the no-approval policy for Pi and rejects unsupported interactive choices', () => {
+    const input = defaultQuickAgent('pi')
+    expect(input.approvalPolicy).toBe('never')
+    expect(buildNativeConfig(input).approvalPolicy).toBe('never')
+    input.workdir = '/tmp'
+    input.approvalPolicy = 'ask'
+    expect(validateQuickAgent(input)).toContain('Pi')
+    const acp = { ...defaultQuickAgent('acp'), binary: 'opencode', workdir: '/tmp', approvalPolicy: 'ai' as const }
+    expect(validateQuickAgent(acp)).toContain('ACP')
+  })
+})

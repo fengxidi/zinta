@@ -64,6 +64,13 @@ func (d *driver) Validate(cfg adapter.Config) error {
 			}
 		}
 	}
+	switch cfg.String("approvalPolicy", "") {
+	case "", "never":
+	case "ask", "ai":
+		return errors.New("pi: interactive approval is not supported by the pi CLI; choose the no-approval policy")
+	default:
+		return errors.New(`pi: approvalPolicy must be "never"`)
+	}
 	return nil
 }
 
@@ -209,8 +216,14 @@ type sdkMessage struct {
 		Type     string `json:"type"`
 		Delta    string `json:"delta"`
 		ToolName string `json:"toolName"`
+		ID       string `json:"id"`
 	} `json:"assistantMessageEvent"`
-	ToolName string `json:"toolName"` // tool_execution_start
+	ToolCallID    string          `json:"toolCallId"`
+	ToolName      string          `json:"toolName"` // tool_execution_start/update/end
+	Args          json.RawMessage `json:"args"`
+	PartialResult json.RawMessage `json:"partialResult"`
+	Result        json.RawMessage `json:"result"`
+	IsError       bool            `json:"isError"`
 }
 
 // parseSessionID extracts the native session id from a session header line.
@@ -239,14 +252,53 @@ func parseLine(line string) []adapter.Event {
 			if m.AssistantMessageEvent.Delta != "" {
 				return []adapter.Event{{Type: protocol.EventText, Text: m.AssistantMessageEvent.Delta}}
 			}
+		case "thinking_delta":
+			if m.AssistantMessageEvent.Delta != "" {
+				return []adapter.Event{{Type: protocol.EventThinking, Text: m.AssistantMessageEvent.Delta}}
+			}
 		case "toolcall_start":
 			if m.AssistantMessageEvent.ToolName != "" {
-				return []adapter.Event{{Type: protocol.EventToolCall, ToolName: m.AssistantMessageEvent.ToolName}}
+				return []adapter.Event{{
+					Type:       protocol.EventToolCall,
+					ToolCallID: m.AssistantMessageEvent.ID,
+					ToolName:   m.AssistantMessageEvent.ToolName,
+					ToolStatus: "running",
+				}}
 			}
 		}
 	case "tool_execution_start":
 		if m.ToolName != "" {
-			return []adapter.Event{{Type: protocol.EventToolCall, ToolName: m.ToolName}}
+			return []adapter.Event{{
+				Type:       protocol.EventToolCall,
+				ToolCallID: m.ToolCallID,
+				ToolName:   m.ToolName,
+				Text:       adapter.Truncate(adapter.JSONText(m.Args), adapter.MaxToolInputBytes),
+				ToolStatus: "running",
+			}}
+		}
+	case "tool_execution_update":
+		if m.ToolCallID != "" {
+			return []adapter.Event{{
+				Type:       protocol.EventToolResult,
+				ToolCallID: m.ToolCallID,
+				ToolName:   m.ToolName,
+				Text:       adapter.Truncate(adapter.JSONText(m.PartialResult), adapter.MaxToolOutputBytes),
+				ToolStatus: "running",
+			}}
+		}
+	case "tool_execution_end":
+		if m.ToolCallID != "" {
+			status := "completed"
+			if m.IsError {
+				status = "failed"
+			}
+			return []adapter.Event{{
+				Type:       protocol.EventToolResult,
+				ToolCallID: m.ToolCallID,
+				ToolName:   m.ToolName,
+				Text:       adapter.Truncate(adapter.JSONText(m.Result), adapter.MaxToolOutputBytes),
+				ToolStatus: status,
+			}}
 		}
 	case "turn_end":
 		// stopReason=="error" or a non-empty errorMessage marks a failed turn.
@@ -258,7 +310,7 @@ func parseLine(line string) []adapter.Event {
 			return []adapter.Event{{Type: protocol.EventError, Text: adapter.Truncate(msg, 2000)}}
 		}
 	}
-	// session, agent_start, message_start, message_end, turn_start,
-	// tool_execution_update/end, agent_end → ignored.
+	// session, agent_start, message_start, message_end, turn_start and
+	// agent_end are transport/rollup frames handled elsewhere or ignored.
 	return nil
 }

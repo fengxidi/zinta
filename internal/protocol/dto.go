@@ -177,13 +177,16 @@ func (Turn) TableName() string { return "turns" }
 // resumed from any seq even if the client disconnected or the hub restarted
 // (durable turns, design §7.1.4).
 type TurnEvent struct {
-	TurnID    string    `gorm:"primaryKey;size:32" json:"turnId"`
-	Seq       int       `gorm:"primaryKey" json:"seq"`
-	Type      string    `gorm:"size:16;not null" json:"type"`
-	Text      string    `gorm:"type:mediumtext;not null" json:"text"`
-	ToolName  string    `gorm:"size:128" json:"toolName,omitempty"`
-	SessionID string    `gorm:"size:191" json:"sessionId,omitempty"`
-	CreatedAt time.Time `gorm:"not null" json:"createdAt"`
+	TurnID     string    `gorm:"primaryKey;size:32" json:"turnId"`
+	Seq        int       `gorm:"primaryKey" json:"seq"`
+	Type       string    `gorm:"size:32;not null" json:"type"`
+	Text       string    `gorm:"type:mediumtext;not null" json:"text"`
+	ToolName   string    `gorm:"size:128" json:"toolName,omitempty"`
+	ToolCallID string    `gorm:"size:191" json:"toolCallId,omitempty"`
+	ToolStatus string    `gorm:"size:16" json:"toolStatus,omitempty"`
+	SessionID  string    `gorm:"size:191" json:"sessionId,omitempty"`
+	Approval   *Approval `gorm:"serializer:json;type:mediumtext" json:"approval,omitempty"`
+	CreatedAt  time.Time `gorm:"not null" json:"createdAt"`
 }
 
 func (TurnEvent) TableName() string { return "turn_events" }
@@ -191,25 +194,31 @@ func (TurnEvent) TableName() string { return "turn_events" }
 // Event converts a persisted row back to the wire type.
 func (e TurnEvent) Event() Event {
 	return Event{
-		Type:      EventKind(e.Type),
-		Text:      e.Text,
-		ToolName:  e.ToolName,
-		SessionID: e.SessionID,
-		Seq:       e.Seq,
-		TurnID:    e.TurnID,
+		Type:       EventKind(e.Type),
+		Text:       e.Text,
+		ToolName:   e.ToolName,
+		ToolCallID: e.ToolCallID,
+		ToolStatus: e.ToolStatus,
+		SessionID:  e.SessionID,
+		Approval:   e.Approval,
+		Seq:        e.Seq,
+		TurnID:     e.TurnID,
 	}
 }
 
 // NewTurnEvent converts a wire event into its durable row.
 func NewTurnEvent(turnID string, ev Event, at time.Time) TurnEvent {
 	return TurnEvent{
-		TurnID:    turnID,
-		Seq:       ev.Seq,
-		Type:      string(ev.Type),
-		Text:      ev.Text,
-		ToolName:  ev.ToolName,
-		SessionID: ev.SessionID,
-		CreatedAt: at,
+		TurnID:     turnID,
+		Seq:        ev.Seq,
+		Type:       string(ev.Type),
+		Text:       ev.Text,
+		ToolName:   ev.ToolName,
+		ToolCallID: ev.ToolCallID,
+		ToolStatus: ev.ToolStatus,
+		SessionID:  ev.SessionID,
+		Approval:   ev.Approval,
+		CreatedAt:  at,
 	}
 }
 
@@ -312,6 +321,7 @@ type HubCapabilities struct {
 	Cancellation bool `json:"cancellation"` // POST /turns/{id}/cancel
 	SessionShare bool `json:"sessionShare"` // read-only transcript links
 	AgentPolicy  bool `json:"agentPolicy"`  // hub-enforced execution budgets
+	Approvals    bool `json:"approvals"`    // interactive tool approval request/decision relay
 	OAuth        bool `json:"oauth"`        // external login providers mounted
 }
 
@@ -324,6 +334,7 @@ func DefaultHubCapabilities() HubCapabilities {
 		Cancellation: true,
 		SessionShare: true,
 		AgentPolicy:  true,
+		Approvals:    true,
 	}
 }
 

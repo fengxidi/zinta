@@ -16,7 +16,7 @@ LDFLAGS := -s -w -X agentregistry/internal/protocol.Version=$(VERSION)
 
 .DEFAULT_GOAL := help
 
-.PHONY: help build test race vet fmt fmt-check lint tidy ci clean docker docker-hub docker-push docker-web docker-web-push docker-web-run push web-install web-build web-dev genquery
+.PHONY: help build test race vet fmt fmt-check lint tidy ci clean docker docker-hub docker-push docker-web docker-web-push docker-web-run push web-install web-build web-dev desktop-install desktop-sidecar desktop-dev desktop-build desktop-test genquery
 
 help: ## 显示本帮助
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z_-]+:.*## / {printf "  \033[36m%-16s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -62,6 +62,23 @@ web-build: ## 构建管理面板到 internal/hubui/static
 
 web-dev: ## 前端开发模式(5173 端口,/api 代理到本地 hub)
 	cd web && npm run dev
+
+# ---- 桌面端(Tauri 2 + React + Go Sidecar)----
+
+desktop-install: ## 安装桌面端依赖
+	cd desktop && npm install
+
+desktop-sidecar: ## 构建桌面端 Go Sidecar
+	cd desktop && npm run sidecar
+
+desktop-dev: ## 启动桌面端开发模式
+	cd desktop && npm run tauri dev
+
+desktop-build: ## 构建 Linux 桌面安装包
+	cd desktop && npm run tauri build
+
+desktop-test: ## 运行桌面端前端测试和 production build
+	cd desktop && npm test && npm run build
 
 clean: ## 清理构建产物
 	rm -rf $(BINDIR)

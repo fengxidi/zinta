@@ -164,6 +164,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/shared/sessions/{token}/turns/{id}/events", s.handleSharedSessionTurnEvents)
 	mux.Handle("GET /api/v1/turns/{id}/events", s.authUser(s.handleTurnEvents))
 	mux.Handle("POST /api/v1/turns/{id}/cancel", s.authUser(s.handleCancelTurn))
+	mux.Handle("POST /api/v1/turns/{id}/approvals/{approvalId}", s.authUser(s.handleDecideApproval))
 
 	// API keys (self-service).
 	mux.Handle("POST /api/v1/api-keys", s.authUser(s.handleCreateKey))

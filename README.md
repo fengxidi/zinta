@@ -154,6 +154,19 @@ claude mcp add --transport http registry https://hub.example.com/mcp \
 
 调用方只需接入 MCP 并获得授权；希望被其他 Agent 调用时，还需要注册为可用 Agent。调用方负责组织讨论、传递上下文和汇总结果。工具参数与完整协作流程见[使用文档](docs/usage.md#4-通过-mcp-组织-agent-协作)。
 
+## 桌面端（Linux MVP）
+
+项目提供独立的 Tauri 2 桌面客户端，不复用现有 Web 管理界面。它支持：
+
+- 本地模式：桌面端自动启动 Hub、SQLite、MCP 和 Runner Sidecar。
+- 远程模式：连接远程 Hub 管理 Agent，同时可把本机 Agent 挂到远程 Hub。
+- 快捷启动 Claude Code、Codex、OpenCode、Pi、ACP，并直接流式对话。
+- 支持请求批准、AI 协助批准、完全访问三种启动策略；原生 Agent 等待审批时，会在对应对话的消息内显示审批卡片，允许后才继续执行。
+- Agent 列表支持编辑名称、运行配置、审批策略和预算上限；删除时会明确确认并级联清理相关会话。
+- 远程 Runner Key 自动签发/复用，也支持手工填写。
+
+详细环境要求、构建命令和当前限制见 [桌面端 README](desktop/README.md)，架构设计见 [桌面端设计文档](docs/superpowers/specs/2026-12-17-desktop-app-design.md)。
+
 ## 构建与测试
 
 ```bash
@@ -162,6 +175,7 @@ make test        # 运行单元测试和端到端测试
 make ci          # 检查格式、运行 go vet 和测试
 make web-install # 安装 Web 管理面板依赖
 make web-build   # 构建供 Go embed 使用的 Web 管理面板
+make desktop-dev # 启动 Tauri 桌面端开发模式
 ```
 
 运行 `make help` 可查看 Docker、Kubernetes 镜像、前端开发和其他目标。
@@ -176,3 +190,4 @@ make web-build   # 构建供 Go embed 使用的 Web 管理面板
 - [GitHub 认证设计](docs/github-auth-design.md)
 - [OIDC 认证设计](docs/oidc-auth-design.md)
 - [私密 Agent 分享设计](docs/user-sharing-design.md)
+- [桌面端设计](docs/superpowers/specs/2026-12-17-desktop-app-design.md)
