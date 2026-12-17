@@ -12,7 +12,6 @@ import (
 	"fmt"
 	"io"
 	"iter"
-	"os"
 	"os/exec"
 	"strings"
 	"syscall"
@@ -73,10 +72,8 @@ func (d *driver) Detect(ctx context.Context, cfg adapter.Config) (adapter.Detect
 	if err != nil {
 		return adapter.DetectInfo{}, fmt.Errorf("codex: %s not found on PATH", bin)
 	}
-	if wd := cfg.String("workdir", ""); wd != "" {
-		if st, err := os.Stat(adapter.ExpandHome(wd)); err != nil || !st.IsDir() {
-			return adapter.DetectInfo{}, fmt.Errorf("codex: workdir %s is not a directory", wd)
-		}
+	if _, err := adapter.Workdir("codex", cfg.String("workdir", "")); err != nil {
+		return adapter.DetectInfo{}, err
 	}
 	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
@@ -93,11 +90,9 @@ func (d *driver) Detect(ctx context.Context, cfg adapter.Config) (adapter.Detect
 // process group so child tools die too.
 func (d *driver) ChatStream(ctx context.Context, cfg adapter.Config, req adapter.ChatRequest) (iter.Seq[adapter.Event], error) {
 	bin := cfg.String("binary", "codex")
-	workdir := adapter.ExpandHome(cfg.String("workdir", ""))
-	if workdir != "" {
-		if st, err := os.Stat(workdir); err != nil || !st.IsDir() {
-			return nil, fmt.Errorf("codex: workdir %s is not a directory", workdir)
-		}
+	workdir, err := adapter.Workdir("codex", cfg.String("workdir", ""))
+	if err != nil {
+		return nil, err
 	}
 
 	cmd := exec.CommandContext(ctx, bin, d.buildArgs(cfg, req)...)

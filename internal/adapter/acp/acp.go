@@ -85,6 +85,9 @@ func (d *driver) Detect(ctx context.Context, cfg adapter.Config) (adapter.Detect
 	if err != nil {
 		return adapter.DetectInfo{}, fmt.Errorf("acp: %s not found on PATH", bin)
 	}
+	if _, err := adapter.Workdir("acp", cfg.String("workdir", "")); err != nil {
+		return adapter.DetectInfo{}, err
+	}
 	return adapter.DetectInfo{Detail: "ACP agent at " + path}, nil
 }
 
@@ -97,11 +100,9 @@ func (d *driver) ChatStream(ctx context.Context, cfg adapter.Config, req adapter
 	if err != nil {
 		return nil, fmt.Errorf("acp: %s not found on PATH", bin)
 	}
-	workdir := adapter.ExpandHome(cfg.String("workdir", ""))
-	if workdir != "" {
-		if st, err := os.Stat(workdir); err != nil || !st.IsDir() {
-			return nil, fmt.Errorf("acp: workdir %s is not a directory", workdir)
-		}
+	workdir, err := adapter.Workdir("acp", cfg.String("workdir", ""))
+	if err != nil {
+		return nil, err
 	}
 
 	cmd := exec.CommandContext(ctx, path, cfg.StringSlice("args")...)

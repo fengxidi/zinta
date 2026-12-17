@@ -1,6 +1,7 @@
 package adapter
 
 import (
+	"fmt"
 	"os"
 	"strings"
 	"unicode/utf8"
@@ -14,6 +15,19 @@ func ExpandHome(p string) string {
 		}
 	}
 	return p
+}
+
+// Workdir expands a configured working directory and verifies that it names
+// an existing directory on the Runner host. Empty means the driver default.
+func Workdir(driver, raw string) (string, error) {
+	workdir := ExpandHome(raw)
+	if workdir == "" {
+		return "", nil
+	}
+	if st, err := os.Stat(workdir); err != nil || !st.IsDir() {
+		return "", fmt.Errorf("%s: workdir %s is not a directory", driver, workdir)
+	}
+	return workdir, nil
 }
 
 // Truncate returns s cut to at most n bytes, appending an ellipsis if trimmed.

@@ -685,7 +685,7 @@ JSON 帧,`type` 区分;双方均含 `requestId`(下行发起用 `turnId`,上行�
 | R→H  | `heartbeat{}` ↔ H→R `heartbeat{serverNow}`                                             | 30s;两次未 pong → 判 offline           |
 | H→R  | `replaced{}`                                                                           | 同 agent 新连接顶替旧连接              |
 
-背压:runner 每 turn 串行执行(hub 对同 agent 并发多 turn 时排队,`queued` 状态事件让 B 可感知)。
+背压：Hub 限制每个 Agent 的在途请求数；Runner 按 Agent 串行执行，不同 Agent 可以并行，从而支持同一 Runner 上 A 调用 B。执行帧到达时先登记取消，再启动 goroutine 等待该 Agent 的执行位置。排队等待响应取消和 deadline，已取消工作不启动 adapter；连接断开会取消该连接的活动和排队工作。同一会话仍由 Hub 限制为一次一轮。
 
 health check:`POST /agents/{id}/check`(§7.1)的实时探测复用本通道:H→R `check{requestId, agentName}` → runner 执行 adapter Detect → R→H `check_result{requestId, ok, detail}`;hub 回填 `last_check` 与 status。
 
@@ -788,6 +788,10 @@ s := mcp.NewServer(&mcp.Implementation{Name: "agent-registry", Version: ver}, ni
 mcp.AddTool(s, &mcp.Tool{Name: "list_agents", ...}, listAgents)   // 输出脱敏摘要,只读
 mcp.AddTool(s, &mcp.Tool{Name: "get_agent",   ...}, getAgent)     // 单个 agent 元数据,只读
 mcp.AddTool(s, &mcp.Tool{Name: "chat",        ...}, chatTool)     // {agent, prompt, sessionId?}
+mcp.AddTool(s, &mcp.Tool{Name: "start_chat",  ...}, startChat)    // 异步提交并返回执行 ID
+mcp.AddTool(s, &mcp.Tool{Name: "get_turn",    ...}, getTurn)      // 状态和终态结果
+mcp.AddTool(s, &mcp.Tool{Name: "get_turn_events", ...}, getTurnEvents) // 事件快照和游标
+mcp.AddTool(s, &mcp.Tool{Name: "cancel_turn", ...}, cancelTurn)   // 请求取消
 h := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return s }, nil)
 mux.Handle("/mcp", authMiddleware(h))     // 与 REST 同一 Bearer 中间件
 ```
@@ -818,28 +822,33 @@ mux.Handle("/mcp", authMiddleware(h))     // 与 REST 同一 Bearer 中间件
 { "type": "object", "properties": {
     "agent":     { "type": "string", "description": "owner/name 或 agent id" },
     "prompt":    { "type": "string", "description": "用户消息" },
-    "sessionId": { "type": "string", "description": "续话时带上一轮返回的 sessionId(可选)" }
+    "sessionId": { "type": "string", "description": "续话时带上一轮返回的 sessionId(可选)" },
+    "idempotencyKey": { "type": "string", "description": "重试同一消息时复用的 key，最长 128 字节(可选)" }
   }, "required": ["agent", "prompt"], "additionalProperties": false }
 // chat —— 输出
 { "result": "完整回答文本", "sessionId": "cs-7f3a9c", "turnId": "tn-8c1e", "status": "done" }
 ```
 
-- `chat` 是**阻塞调用**:等待整 turn 结束(受 agent `timeout` 约束,默认 10m)。MCP 客户端取消(用户中断/超时)由 SDK 发 `notifications/cancelled` → hub ctx 取消 → 下行 `cancel` 帧 → runner 杀进程组(§4)。
+- `chat` 是**阻塞调用**：等待整 turn 结束（受 agent `timeout` 约束，默认 10m）。执行使用脱离请求生命周期的上下文，MCP 断开或取消等待不会停止执行；主动停止使用 `cancel_turn`。
+- `start_chat` 使用相同输入、校验、限流和执行策略，提交后立即返回 `{turnId, sessionId, status, replayed}`。`idempotencyKey` 复用已有执行；prompt 或显式 sessionId 不匹配时报冲突。
+- `get_turn {turnId}` 返回 `{turnId, sessionId, status, result?, resultTruncated?, error?}`。活动执行立即返回状态；终态从持久化事件提取最后一个 result，缺少或为空时拼接 text。结果限制为 64 KiB UTF-8 前缀，并明确标注截断。
+- `get_turn_events {turnId, after?, limit?}` 返回 `{turnId, sessionId, status, events, nextAfter, hasMore}`。`after` 是非负事件序号，默认 0；`limit` 默认 100，最大 500。底层存储单次查询最多 200 条，MCP 层组合页面并多读一条判断 `hasMore`。先读执行状态再读事件，避免报告终态却遗漏并发写入的最后事件。未终结且 `hasMore=false` 时，调用方仍需稍后查询。
+- `cancel_turn {turnId}` 返回 `{turnId, sessionId, status:"canceling"}`；最终状态通过 `get_turn` 确认。终态执行不可取消。所有执行查询和取消要求会话属于当前用户。
 - 输出规模控制:`list_agents` 文本输出控制在 2 KB 内(agent 数 >20 时只回前 20 个 + `"truncated":true`),全量用 `discover`(§5.4)。
 
 - tool 输出聚合 result 事件文本(一次 tool call 一问一答,符合 MCP 语义;流式增量不进 MCP)。
-- `chat` 返回结果尾部附 `[sessionId=cs-…]` 提示续话(比新造状态协议简单可靠);v1.1 评估用 MCP resource 承载 session。
+- `chat` / `start_chat` 通过结构化 `sessionId` 返回会话标识；后续向同一 Agent 传入该 ID 保留上下文。调用方负责传递不同 Agent 之间的讨论内容。异步完成采用主动查询，不提供客户端后台唤醒。
 - 每 agent 展开为独立 tool(`pony__claude-main`)是更"Claude 原生"的体验,但 tool 数随注册量无界 → v1 用通用 tool + `list_agents` 引导;展开列 §12。
 
 #### 8.1 工具范围(API key scope)
 
 - user key 可带 `scopes`(`api_keys.scopes` JSON 列;REST `POST /api/v1/api-keys` 的 `scopes` 字段、CLI `agentctl api-key create --scope`):
   - `mcp:read`:`list_agents`、`get_agent`;
-  - `mcp:chat`:`chat`。
+  - `mcp:chat`：`chat`、`start_chat`、`get_turn`、`get_turn_events`、`cancel_turn`。对话内容读取属于此范围，元数据只读 key 不获得对话访问权。
 - 空 `scopes` = **全量**(兼容旧 key;runner key 永不获得 MCP tool)。只签发 `mcp:read` 即为"只读 key":它能看注册表,但不能替调用者向任何 agent 发消息。
 - 每次 MCP 请求由 `authUser` 把 key 的 scope 落到 ctx(`auth.MCPAccess`),tool handler 入口校验:缺 scope 直接返回 permission denied(不再往下触达 chatrunner)。管理 token 视为全量。
 - 设计意图对齐 T3 Code 的 tool access level:**限制的是被注入后能调用的动作面**,不是网络权限;真正的边界仍是 token 本身,所以只读 key 也应在泄露时吊销。
-- 未在 MCP `tools/list` 层做过滤(客户端能看到全部三个 tool,越权调用返回错误);按 scope 动态裁剪 tools/list 列入 §12。
+- 未在 MCP `tools/list` 层做过滤（客户端能看到全部七个 tool，越权调用返回错误）；按 scope 动态裁剪 tools/list 列入 §12。
 - 注意:scope 只约束 MCP;REST(`POST /agents/{id}/messages` 等)仍按 key 原权限工作,因为 Web 控制台没有独立会话体系。若要多层防护,应另发只读 runner/user 体系(§12)。
 
 #### 8.2 MCP 的 OAuth 2.1(PKCE)
@@ -880,7 +889,7 @@ MCP 规范要求 HTTP 传输支持 OAuth;T3 Code 的 `/mcp` 就是"服务端即�
 **深度防御**:
 
 - Hub 侧:所有 JSON 请求体限制 4 MB(`http.MaxBytesReader`);超限 → 413 `payload_too_large`。
-- Runner 侧:adapter 启动子进程前校验 `workdir` 存在且为目录;若不存在 → 报错,不自动创建(防路径穿越)。
+- Runner 侧：adapter 启动子进程前校验 Agent 自己的 `workdir` 存在且为目录；若不存在则报错，不自动创建（防路径穿越）。`workdir` 属于 Agent 注册配置，而不是 Runner 全局配置，因此同一 Runner 上的不同 Agent 可分别工作在不同仓库/目录。
 - 日志脱敏:`prompt` 截断至 200 字符后记录;`apiKey`、`token` 字段替换为 `***`;`conn.native` 整体不落审计日志,仅记录 `agentId` 与 `type`。
 
 ### 9.2 HTTP 安全头与 CORS

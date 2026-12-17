@@ -141,7 +141,7 @@ agentctl api-key delete k-xxxx
 ```
 
 > `--scope` narrows the key's **MCP** tool surface only (`mcp:read` = list_agents/get_agent,
-> `mcp:chat` = chat); omit it for full access. REST/CLI keep the key's original permissions.
+> `mcp:chat` = conversations, asynchronous submission, execution reads, and cancellation); omit it for full access. REST/CLI keep the key's original permissions.
 
 ### 3.6 `login`, `logout`, and `version`
 
@@ -153,24 +153,55 @@ agentctl version
 
 ## 4. Calling Agents Through MCP
 
-The Hub exposes a Streamable HTTP MCP server at `/mcp`. Claude Code can call visible agents without installing `agentctl`:
+Any agent capable of calling tools over Streamable HTTP MCP can connect to the Hub's `/mcp` endpoint to discover agents, discuss work, and delegate execution. Callers use their own credentials and do not need `agentctl`; receivers must be registered and available. For example, configure Claude Code with:
 
 ```bash
 claude mcp add --transport http registry https://hub.example.com/mcp \
   --header "Authorization: Bearer agt_xxx"
 ```
 
-Three tools are available:
+The following tools are available:
 
 | Tool | Input | Result |
 | ---- | ---- | ---- |
 | `list_agents` | Optional `owner` and `type` filters | Summaries of visible agents (requires `mcp:read`) |
 | `get_agent` | `agent` (`owner/name` or ID) | One agent's metadata (requires `mcp:read`) |
-| `chat` | `agent` (`owner/name` or ID), `prompt`, optional `sessionId` | `{result, sessionId, turnId, status}` (requires `mcp:chat`) |
+| `chat` | `agent`, `prompt`, optional `sessionId`, `idempotencyKey` | Waits for a full reply: `{result, sessionId, turnId, status}` |
+| `start_chat` | `agent`, `prompt`, optional `sessionId`, `idempotencyKey` | Immediately returns `{turnId, sessionId, status, replayed}` |
+| `get_turn` | `turnId` | Status, session ID, and terminal `result`, `error`, `resultTruncated` when applicable |
+| `get_turn_events` | `turnId`, optional `after`, `limit` | `{turnId, sessionId, status, events, nextAfter, hasMore}` |
+| `cancel_turn` | `turnId` | Requests cancellation: `{turnId, sessionId, status: "canceling"}` |
+
+All five conversation/execution tools require `mcp:chat`. A metadata-only `mcp:read` token cannot read transcripts. Reading or canceling a turn also requires ownership of its session; public agent visibility does not expose another user's conversations.
 
 - **Header-free alternative**: the Hub also acts as the OAuth 2.1 authorization server for its own `/mcp` endpoint (dynamic client registration, authorization code + PKCE S256). Point the client at `https://hub.example.com/mcp`; after a 401 it discovers `/.well-known/oauth-protected-resource` and `/.well-known/oauth-authorization-server`, opens the Hub consent page, and exchanges an API token (`agentctl api-key create`) for a 30-day `mcp_at_…` token. Tokens are revocable via `POST /oauth/revoke`. Static bearer headers keep working, so both styles coexist.
 
-Pass the returned `sessionId` to the next `chat` call to continue a conversation. The MCP `chat` tool waits for the complete turn; cancelling it also cancels the remote turn.
+### Discussion and delegation
+
+Ask your calling agent to discover suitable agents, discuss a plan, delegate implementation and verification, and summarize the results. The caller chooses participants, relays opinions, and decides when discussion is complete.
+
+1. Use `list_agents` / `get_agent` to inspect visible agents' responsibilities and status.
+2. Discuss a plan through `chat`. Pass the same agent's returned `sessionId` to follow-up calls. Each agent has a separate conversation; the caller passes relevant context between them.
+3. Delegate longer work with `start_chat` and save its `turnId` and `sessionId`. Example tool call:
+
+   ```json
+   {"name":"start_chat","arguments":{"agent":"alice/my-codex","prompt":"Implement the agreed plan and report changes and tests","idempotencyKey":"feature-42-implementation"}}
+   ```
+
+4. Poll `get_turn` every few seconds while status is `queued` or `streaming`. Terminal states are `done`, `error`, `canceled`, and `timeout`. Use `get_turn_events` for progress output.
+5. After completion, send the result to another agent for review, or continue through `chat` / `start_chat` using the original `sessionId`. Only one turn can run in a session at a time.
+
+An `idempotencyKey` is at most 128 bytes. Reuse it when retrying the same message to obtain its existing execution ID; use a new key for new work. The same key with another prompt or an explicitly different session returns a conflict.
+
+### Progress and cancellation
+
+`get_turn_events` returns an immediate snapshot. `after` defaults to 0; `limit` defaults to 100 and accepts at most 500. Pass `nextAfter` as the next request's `after`. `hasMore=true` means another page is currently available. When it is false, a running turn can still produce more events later. Stop reading only after the turn is terminal and all pages are consumed.
+
+`get_turn` limits its result preview to 64 KiB and reports `resultTruncated=true` when shortened. Retrieve complete output through `get_turn_events`. Event pages are limited by count; an individual event may contain a long full result.
+
+Disconnecting MCP or canceling a tool wait leaves submitted work running. Call `cancel_turn` explicitly, then query `get_turn` for the final status. Hub restarts preserve stored output and mark interrupted work failed; processes are not resumed automatically. Completion is polled by the caller and does not automatically wake a stopped client.
+
+Different agents on one Runner execute concurrently; calls to the same agent remain serialized. Work canceled or expired while queued never starts. Avoid synchronous call cycles such as A waiting for B while B waits for A; execution timeouts bound these cycles. The caller must coordinate writes when agents share a working directory.
 
 ## 5. Web Management Console
 
@@ -205,21 +236,21 @@ Pass adapter settings with repeated `--config key=value` flags.
 ```bash
 # Claude Code
 agentctl register my-claude --type claudecode --visibility public \
-    --config binary=claude --config model=opus --config workdir=/home/alice/proj
+    --config binary=claude --config model=opus --workdir /home/alice/proj
 
 # Codex CLI
 agentctl register my-codex --type codex --visibility public \
-    --config binary=codex --config model=gpt-5.4 --config workdir=/home/alice/proj
+    --config binary=codex --config model=gpt-5.4 --workdir /home/alice/proj
 
 # OpenCode CLI
 agentctl register my-opencode --type opencode --visibility public \
     --config binary=opencode --config model=anthropic/claude-sonnet-4-20250514 \
-    --config workdir=/home/alice/proj
+    --workdir /home/alice/proj
 
 # Pi CLI
 agentctl register my-pi --type pi --visibility public \
     --config binary=pi --config provider=anthropic --config model=claude-sonnet \
-    --config thinking=high --config workdir=/home/alice/proj
+    --config thinking=high --workdir /home/alice/proj
 
 # Self-hosted HTTP agent: the Hub calls it directly; no runner is involved
 agentctl register cluster-llm --type http --mode http-direct \
@@ -230,7 +261,7 @@ agentctl register cluster-llm --type http --mode http-direct \
 # Demo agent
 # ACP-compatible agent (opencode in ACP mode)
 agentctl register my-acp --type acp --visibility public \
-    --config binary=opencode --config args='["acp"]' --config workdir=/home/alice/proj \
+    --config binary=opencode --config args='["acp"]' --workdir /home/alice/proj \
     --config permission=allow   # allow: auto-approve tool permission requests; deny: reject all
 
 agentctl register demo --type mock --visibility public --config delayMs=5
@@ -239,7 +270,12 @@ agentctl register demo --type mock --visibility public --config delayMs=5
 ### Adapter notes
 
 - `binary` overrides the executable within the same CLI family. It does not make argument formats or model names compatible across different agent CLIs.
-- `workdir` must already exist; registration preflight and execution reject a missing directory.
+- `--workdir` sets an independent working directory for each `claudecode`, `codex`, `opencode`, `pi`, or `acp` agent. It takes precedence over the older `--config workdir=...` spelling. The directory must already exist and is never created automatically. One Runner can host agents in separate directories:
+  ```bash
+  agentctl register planner --type codex --config binary=codex --workdir ~/workspaces/planner
+  agentctl register backend --type codex --config binary=codex --workdir ~/workspaces/backend
+  ```
+  Each agent starts in its own directory and the caller can schedule them independently through MCP. When they share files, assign ownership explicitly so concurrent changes do not overwrite one another.
 - Claude Code permission prompts can block headless execution. The adapter does not inject `--dangerously-skip-permissions`; the host owner must explicitly assess and configure any permission override through `args`.
 - Codex uses `exec --json` for new threads and `exec resume <thread-id>` for subsequent turns. Prompts are sent through stdin. Extra `args` must be valid for both commands when multi-turn chat is required.
 - Codex sandbox, permission, user-configuration, and Git-repository checks are not bypassed automatically. Any override, such as `--skip-git-repo-check`, is an explicit host-owner security decision.
@@ -323,11 +359,11 @@ agentctl runner --hub http://hub:7788 \
     --data-dir ~/runners/codex-runner --name codex-runner &
 
 agentctl register my-claude --type claudecode \
-    --config binary=claude --config workdir=/home/alice/proj \
+    --config binary=claude --workdir /home/alice/proj \
     --runner-dir ~/runners/claude-runner
 
 agentctl register my-codex --type codex \
-    --config binary=codex --config workdir=/home/alice/proj \
+    --config binary=codex --workdir /home/alice/proj \
     --runner-dir ~/runners/codex-runner
 ```
 

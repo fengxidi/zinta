@@ -53,7 +53,7 @@ type Runner struct {
 	mu      sync.Mutex
 	local   map[string]localAgent // agent name -> type + native config
 	conn    *wsConn               // nil while disconnected
-	turnMu  sync.Mutex            // runner executes turns serially (§7.2)
+	gates   map[string]*agentGate // one execution slot per agent
 	cancels map[string]context.CancelFunc
 }
 
@@ -106,6 +106,7 @@ func New(cfg Config) (*Runner, error) {
 		filter:   filter,
 		api:      client.New(cfg.HubURL, cfg.Key),
 		local:    map[string]localAgent{},
+		gates:    map[string]*agentGate{},
 		cancels:  map[string]context.CancelFunc{},
 	}
 	if err := r.loadState(); err != nil {
@@ -255,6 +256,10 @@ func (r *Runner) localAdapters() []protocol.AdapterInfo {
 
 // connectAndServe runs one connection lifetime.
 func (r *Runner) connectAndServe(ctx context.Context) error {
+	// Work belongs to this connection. A reconnect must not leave old
+	// executions or queued invocations running behind the new connection.
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	if err := r.refreshClaims(ctx); err != nil {
 		return fmt.Errorf("fetch claims: %w", err)
 	}
@@ -347,7 +352,7 @@ func (r *Runner) connectAndServe(ctx context.Context) error {
 				"assigned", len(f.Assigned), "failed", len(f.FailedClaims),
 				"hubVersion", f.ServerVersion)
 		case protocol.FrameExecute:
-			go r.execTurn(ctx, c, f)
+			r.startTurn(ctx, c, f)
 		case protocol.FrameCancel:
 			r.cancelTurn(f.RequestID)
 		case protocol.FrameCheck:
@@ -358,91 +363,6 @@ func (r *Runner) connectAndServe(ctx context.Context) error {
 			return fmt.Errorf("hub rejected runner: %s", f.Message)
 		}
 	}
-}
-
-// registerTurn records the cancel func of an in-flight turn.
-func (r *Runner) registerTurn(reqID string, cancel context.CancelFunc) {
-	r.mu.Lock()
-	r.cancels[reqID] = cancel
-	r.mu.Unlock()
-}
-
-func (r *Runner) unregisterTurn(reqID string) {
-	r.mu.Lock()
-	delete(r.cancels, reqID)
-	r.mu.Unlock()
-}
-
-func (r *Runner) cancelTurn(reqID string) {
-	r.mu.Lock()
-	cancel := r.cancels[reqID]
-	r.mu.Unlock()
-	if cancel != nil {
-		cancel()
-	}
-}
-
-// execTurn runs one turn through the local adapter and streams events back.
-func (r *Runner) execTurn(ctx context.Context, c *wsConn, f protocol.Frame) {
-	// Recover from adapter panics so the runner stays alive.
-	defer func() {
-		if rv := recover(); rv != nil {
-			msg := fmt.Sprintf("adapter panic: %v", rv)
-			_ = c.send(protocol.Frame{Type: protocol.FrameEnd, RequestID: f.RequestID,
-				Kind: protocol.EndKindError, Message: msg})
-		}
-	}()
-
-	// Serial execution per runner (design §7.2 backpressure).
-	r.turnMu.Lock()
-	defer r.turnMu.Unlock()
-
-	r.mu.Lock()
-	la, ok := r.local[f.AgentName]
-	r.mu.Unlock()
-	if !ok {
-		_ = c.send(protocol.Frame{Type: protocol.FrameEnd, RequestID: f.RequestID,
-			Kind: protocol.EndKindError, Message: "agent is not claimed by this runner"})
-		return
-	}
-
-	tctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	if f.DeadlineAt != nil {
-		var stop context.CancelFunc
-		tctx, stop = context.WithDeadline(tctx, *f.DeadlineAt)
-		defer stop()
-	}
-	r.registerTurn(f.RequestID, cancel)
-	defer r.unregisterTurn(f.RequestID)
-
-	cfg := adapter.Config{Raw: la.Native}
-	drv, err := adapter.Open(la.Type, cfg)
-	if err != nil {
-		_ = c.send(protocol.Frame{Type: protocol.FrameEnd, RequestID: f.RequestID,
-			Kind: protocol.EndKindError, Message: err.Error()})
-		return
-	}
-	seq, err := drv.ChatStream(tctx, cfg, adapter.ChatRequest{
-		Prompt: f.Prompt, NativeSessionID: f.NativeSessionID,
-	})
-	if err != nil {
-		_ = c.send(protocol.Frame{Type: protocol.FrameEnd, RequestID: f.RequestID,
-			Kind: protocol.EndKindError, Message: err.Error()})
-		return
-	}
-	for ev := range seq {
-		ev := ev
-		if err := c.send(protocol.Frame{Type: protocol.FrameEvent, RequestID: f.RequestID, Event: &ev}); err != nil {
-			return // connection gone; hub will notice
-		}
-	}
-	if tctx.Err() != nil {
-		_ = c.send(protocol.Frame{Type: protocol.FrameEnd, RequestID: f.RequestID,
-			Kind: protocol.EndKindError, Message: "turn canceled"})
-		return
-	}
-	_ = c.send(protocol.Frame{Type: protocol.FrameEnd, RequestID: f.RequestID, Kind: protocol.EndKindTurn})
 }
 
 // handleCheck answers a live health probe with a local Detect.

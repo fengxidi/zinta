@@ -1,5 +1,5 @@
 // Package hubmcp exposes the registry as an MCP server (design §8): generic
-// tools (list_agents, get_agent, chat) reachable over Streamable HTTP with
+// discovery, conversation, and turn tools reachable over Streamable HTTP with
 // the same Bearer auth as REST. API keys with MCP tool scopes only get the
 // tools their scopes name (§8.1).
 package hubmcp
@@ -41,6 +41,7 @@ func New(st store.Store, chat *chatrunner.Service, log *slog.Logger, allowTurn f
 		Name:        "chat",
 		Description: "Send one message to a registered agent and wait for its full reply. Pass the sessionId returned by a previous call to continue the conversation. Requires the " + protocol.ScopeMCPChat + " scope.",
 	}, h.chatTool)
+	h.registerTurnTools(s)
 	return s
 }
 
@@ -144,9 +145,10 @@ func (h *handlers) listAgents(ctx context.Context, _ *mcp.CallToolRequest, in li
 // ---- chat ----
 
 type chatIn struct {
-	Agent     string `json:"agent" jsonschema:"required: agent reference as owner/name or agent id"`
-	Prompt    string `json:"prompt" jsonschema:"required: the message to send"`
-	SessionID string `json:"sessionId,omitempty" jsonschema:"optional: sessionId from a previous chat call, to continue that conversation"`
+	Agent          string `json:"agent" jsonschema:"required: agent reference as owner/name or agent id"`
+	Prompt         string `json:"prompt" jsonschema:"required: the message to send"`
+	SessionID      string `json:"sessionId,omitempty" jsonschema:"optional: sessionId from a previous chat call, to continue that conversation"`
+	IdempotencyKey string `json:"idempotencyKey,omitempty" jsonschema:"optional: stable unique key for retrying this exact message without executing it twice; at most 128 bytes"`
 }
 
 type chatOut struct {
@@ -157,27 +159,7 @@ type chatOut struct {
 }
 
 func (h *handlers) chatTool(ctx context.Context, _ *mcp.CallToolRequest, in chatIn) (*mcp.CallToolResult, chatOut, error) {
-	u, ok := auth.UserFrom(ctx)
-	if !ok {
-		return nil, chatOut{}, fmt.Errorf("unauthenticated")
-	}
-	if strings.TrimSpace(in.Prompt) == "" {
-		return nil, chatOut{}, fmt.Errorf("prompt is required")
-	}
-	if err := requireChat(ctx); err != nil {
-		return nil, chatOut{}, err
-	}
-	if h.allowTurn != nil && !h.allowTurn(u.ID) {
-		return nil, chatOut{}, fmt.Errorf("rate limit exceeded: too many turns, retry in a moment")
-	}
-	agent, err := h.visibleAgent(ctx, u, in.Agent)
-	if err != nil {
-		return nil, chatOut{}, err
-	}
-
-	stream, _, err := h.chat.Start(ctx, chatrunner.Request{
-		User: u, Agent: agent, Prompt: in.Prompt, SessionID: in.SessionID,
-	})
+	stream, _, err := h.start(ctx, in, "chat")
 	if err != nil {
 		return nil, chatOut{}, err
 	}
@@ -205,11 +187,6 @@ func (h *handlers) chatTool(ctx context.Context, _ *mcp.CallToolRequest, in chat
 		resultText = strings.Join(textParts, "")
 	}
 	state := stream.Wait()
-
-	_ = h.st.AppendAudit(context.WithoutCancel(ctx), protocol.AuditEntry{
-		At: protocol.Now(), UserID: u.ID, Action: protocol.AuditMCPToolCall,
-		Target: agent.ID, Meta: map[string]any{"tool": "chat", "turnId": stream.TurnID, "status": state.Status},
-	})
 
 	out := chatOut{Result: resultText, SessionID: stream.SessionID, TurnID: stream.TurnID, Status: state.Status}
 	switch state.Status {

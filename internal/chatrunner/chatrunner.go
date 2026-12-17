@@ -327,7 +327,7 @@ func TurnEndState(turn protocol.Turn) EndState {
 
 // replay serves the turn an idempotency key already started (design §7.1.6).
 func (s *Service) replay(ctx context.Context, req Request, rec protocol.IdempotencyRecord) (*Stream, bool, error) {
-	if rec.RequestHash != idemRequestHash(rec.SessionID, req.Prompt) {
+	if (req.SessionID != "" && req.SessionID != rec.SessionID) || rec.RequestHash != idemRequestHash(rec.SessionID, req.Prompt) {
 		return nil, false, fmt.Errorf("%w: idempotency key %q was already used for a different request", protocol.ErrConflict, rec.Key)
 	}
 	if st, ok := s.Attach(rec.TurnID); ok {

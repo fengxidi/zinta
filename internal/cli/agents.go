@@ -55,6 +55,7 @@ func (a *app) registerCmd() *cobra.Command {
 	var (
 		typ, visibility, desc, mode, endpoint string
 		configs                               []string
+		workdir                               string
 		runnerDir                             string
 		maxTurns                              int
 		maxDuration                           time.Duration
@@ -78,6 +79,9 @@ func (a *app) registerCmd() *cobra.Command {
 					return fmt.Errorf("--config must be key=value, got %q", kv)
 				}
 				native[k] = parseConfigValue(v)
+			}
+			if workdir != "" {
+				native["workdir"] = workdir
 			}
 
 			c, err := a.resolve()
@@ -153,12 +157,13 @@ func (a *app) registerCmd() *cobra.Command {
 		},
 	}
 	f := cmd.Flags()
-	f.StringVar(&typ, "type", "", "agent type: claudecode | codex | opencode | pi | mock | http (required)")
+	f.StringVar(&typ, "type", "", "agent type: claudecode | codex | opencode | pi | acp | mock | http (required)")
 	f.StringVar(&visibility, "visibility", "", "private (default) or public")
 	f.StringVar(&desc, "desc", "", "human description")
 	f.StringVar(&mode, "mode", "", "ws-connector (default) or http-direct")
 	f.StringVar(&endpoint, "endpoint", "", "endpoint URL (http-direct only)")
 	f.StringArrayVar(&configs, "config", nil, "driver config as key=value (repeatable), e.g. --config binary=claude")
+	f.StringVar(&workdir, "workdir", "", "per-agent working directory (existing absolute path or ~/path; overrides --config workdir)")
 	f.StringVar(&runnerDir, "runner-dir", "", "runner state directory for control socket (default ~/.agent-runner)")
 	f.IntVar(&maxTurns, "max-turns", 0, "hub policy: stop a session after N turns (0 = unlimited)")
 	f.DurationVar(&maxDuration, "max-duration", 0, "hub policy: cap one turn's run time (0 = agent timeout only)")

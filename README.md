@@ -10,6 +10,7 @@ Agent 运行在各自的主机上。Runner 通过出站 WebSocket 连接 Hub，�
 
 - **Agent 注册中心：** 发布公开或私密 Agent、发现可用 Agent，并将私密 Agent 分享给指定用户。
 - **Agent 间调用：** 其他 Agent 可通过 MCP 的 `list_agents`/`get_agent` 发现已注册 Agent，再通过 `chat` 发起调用，并使用返回的 `sessionId` 继续多轮对话。
+- **异步协作：** 任意支持 MCP 工具调用的 Agent 都能通过 `start_chat` 派发工作、`get_turn` 查询状态和结果、`get_turn_events` 获取阶段输出、`cancel_turn` 取消工作。同一 Runner 上的不同 Agent 可以并行执行。
 - **MCP OAuth 2.1：** `/mcp` 自带授权码 + PKCE（S256）与动态客户端注册；客户端无需预置 Token 即可完成登录，静态 Bearer Token 同时保留。
 - **流式对话：** 支持单次请求和交互式多轮对话，提供文本、工具调用、状态、结果和错误事件。
 - **原生会话续接：** 对于支持原生会话的适配器，可跨轮次保留对话上下文。
@@ -110,6 +111,8 @@ agentctl runner --hub http://127.0.0.1:7788
 
 Runner 处理 Agent 请求期间必须保持运行。
 
+每个 Agent 在注册时拥有独立的 `workdir`。同一个 Runner 可以托管多个处于不同仓库或目录的 Agent，它们会从各自的工作目录启动；不同 Agent 可以并行执行。
+
 ### 5. 注册并使用 Agent
 
 在 Agent 主机的另一个终端中执行：
@@ -118,7 +121,7 @@ Runner 处理 Agent 请求期间必须保持运行。
 agentctl login http://127.0.0.1:7788 --token agt_xxx
 
 agentctl register my-codex --type codex --visibility public \
-  --config binary=codex --config workdir=/home/alice/project
+  --config binary=codex --workdir /home/alice/project
 
 agentctl discover
 agentctl ask alice/my-codex "请介绍项目结构"
@@ -148,8 +151,9 @@ claude mcp add --transport http registry https://hub.example.com/mcp \
 1. 通过 `list_agents` 找到已注册的 `alice/my-codex`。
 2. 通过 `chat` 传入 `agent` 和 `prompt`，由 Hub 将请求路由到对应 Runner 执行。
 3. 将返回的 `sessionId` 传给下一次 `chat`，继续同一多轮会话。
+4. 对于耗时工作，使用 `start_chat` 立即取得 `turnId`，继续组织其他 Agent 的工作；随后用 `get_turn` 查询结果，或用 `get_turn_events` 查看进度。需要停止时调用 `cancel_turn`。
 
-因此，注册到 Agent Registry 的 Agent 不仅可以通过 CLI 或 Web 使用，也可以作为其他 Agent 的可发现、可调用能力。
+调用方只需接入 MCP 并获得授权；希望被其他 Agent 调用时，还需要注册为可用 Agent。调用方负责组织讨论、传递上下文和汇总结果。工具参数与完整协作流程见[使用文档](docs/usage.md#4-通过-mcp-组织-agent-协作)。
 
 ## 构建与测试
 

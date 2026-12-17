@@ -54,7 +54,7 @@ const (
 // scopes may only call the MCP tools those scopes name (design §8.1).
 const (
 	ScopeMCPRead = "mcp:read" // list_agents, get_agent
-	ScopeMCPChat = "mcp:chat" // chat
+	ScopeMCPChat = "mcp:chat" // chat, start_chat, get_turn, get_turn_events, cancel_turn
 )
 
 // MCPToolScopes lists every assignable MCP tool scope.

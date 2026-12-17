@@ -71,3 +71,24 @@ func TestTruncateNoEllipsisWhenShort(t *testing.T) {
 		t.Fatalf("short string should not have ellipsis: %q", got)
 	}
 }
+
+func TestWorkdir(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	file := dir + "/file"
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := Workdir("test", dir); err != nil || got != dir {
+		t.Fatalf("Workdir(dir) = %q, %v", got, err)
+	}
+	if got, err := Workdir("test", ""); err != nil || got != "" {
+		t.Fatalf("Workdir(empty) = %q, %v", got, err)
+	}
+	if _, err := Workdir("test", file); err == nil {
+		t.Fatal("Workdir(file) unexpectedly succeeded")
+	}
+	if _, err := Workdir("test", dir+"/missing"); err == nil {
+		t.Fatal("Workdir(missing) unexpectedly succeeded")
+	}
+}

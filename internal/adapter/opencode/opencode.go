@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"io"
 	"iter"
-	"os"
 	"os/exec"
 	"strings"
 	"syscall"
@@ -72,6 +71,9 @@ func (d *driver) Detect(ctx context.Context, cfg adapter.Config) (adapter.Detect
 	if err != nil {
 		return adapter.DetectInfo{}, fmt.Errorf("opencode: %s not found on PATH", bin)
 	}
+	if _, err := adapter.Workdir("opencode", cfg.String("workdir", "")); err != nil {
+		return adapter.DetectInfo{}, err
+	}
 	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	out, err := exec.CommandContext(cctx, path, "--version").Output()
@@ -87,11 +89,9 @@ func (d *driver) Detect(ctx context.Context, cfg adapter.Config) (adapter.Detect
 // Otherwise falls back to plain text mode (stdout capture).
 func (d *driver) ChatStream(ctx context.Context, cfg adapter.Config, req adapter.ChatRequest) (iter.Seq[adapter.Event], error) {
 	bin := cfg.String("binary", "opencode")
-	workdir := adapter.ExpandHome(cfg.String("workdir", ""))
-	if workdir != "" {
-		if st, err := os.Stat(workdir); err != nil || !st.IsDir() {
-			return nil, fmt.Errorf("opencode: workdir %s is not a directory", workdir)
-		}
+	workdir, err := adapter.Workdir("opencode", cfg.String("workdir", ""))
+	if err != nil {
+		return nil, err
 	}
 
 	isOpencode := bin == "opencode"

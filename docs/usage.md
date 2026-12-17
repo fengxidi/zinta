@@ -132,7 +132,7 @@ agentctl api-key list                    # MCP TOOLS 列显示 full / mcp:read /
 agentctl api-key delete k-xxxx
 ```
 
-> `--scope` 只收窄该 key 在 **MCP** 上的工具面(`mcp:read` = list_agents/get_agent,`mcp:chat` = chat);不带 `--scope` 即全量。REST/CLI 仍按 key 原权限工作。
+> `--scope` 只收窄该 key 在 **MCP** 上的工具面：`mcp:read` 允许 `list_agents`/`get_agent`；`mcp:chat` 允许对话、异步派发、执行记录查询和取消。不带 `--scope` 即全量。REST/CLI 仍按 key 原权限工作。
 
 ### 3.6 login / logout / version
 
@@ -142,28 +142,57 @@ agentctl logout
 agentctl version
 ```
 
-## 4. 在 Claude Code 中通过 MCP 调用(推荐)
+## 4. 通过 MCP 组织 Agent 协作
 
-Hub 内置 MCP server(Streamable HTTP),B 的 Claude Code 无需安装 agentctl 即可调用注册的 agent:
+任何支持 Streamable HTTP MCP 工具调用的 Agent，都可以连接 Hub 的 `/mcp` 接口，发现其他 Agent、讨论方案和派发工作。调用方使用自己的凭证，无需安装 `agentctl`；被调用方需要先注册并保持可用。下面以 Claude Code 为配置示例：
 
 ```bash
 claude mcp add --transport http registry https://hub:7788/mcp \
   --header "Authorization: Bearer agt_xxx"
 ```
 
-B 的 Claude 会话中即出现三个工具:
+接入后可使用以下工具：
 
 | 工具 | 参数 | 返回 |
 | ---- | ---- | ---- |
 | `list_agents` | `owner?` `type?` | 可见 agent 摘要列表(需要 `mcp:read`) |
 | `get_agent` | `agent`(owner/name 或 id) | 单个 agent 元数据(需要 `mcp:read`) |
-| `chat` | `agent`(owner/name 或 id)、`prompt`、`sessionId?` | `{result, sessionId, turnId, status}`(需要 `mcp:chat`) |
+| `chat` | `agent`、`prompt`、`sessionId?`、`idempotencyKey?` | 等待完整回复，返回 `{result, sessionId, turnId, status}` |
+| `start_chat` | `agent`、`prompt`、`sessionId?`、`idempotencyKey?` | 立即返回 `{turnId, sessionId, status, replayed}` |
+| `get_turn` | `turnId` | 当前状态、会话 ID，以及终态的 `result`、`error`、`resultTruncated`（如适用） |
+| `get_turn_events` | `turnId`、`after?`、`limit?` | `{turnId, sessionId, status, events, nextAfter, hasMore}` |
+| `cancel_turn` | `turnId` | 请求停止，返回 `{turnId, sessionId, status: "canceling"}` |
+
+上述五个对话与执行工具都需要 `mcp:chat`。只有 `mcp:read` 的凭证只能查看 Agent 元数据，不能读取对话。查询或取消执行记录还要求当前用户拥有该会话；公开 Agent 的其他用户无法读取你的记录。
 
 - **也可以不做 header,走 OAuth**:Hub 同时是该 MCP 端点的授权服务器,支持动态注册 + 授权码 + PKCE(S256)。客户端只需配置 `https://hub:7788/mcp`,收到 401 后从 `WWW-Authenticate` 发现 `/.well-known/oauth-protected-resource`,再读 `/.well-known/oauth-authorization-server` 完成注册与授权;浏览器会打开 Hub 的同意页,粘贴一个 API token(`agentctl api-key create`)即完成登录,之后客户端拿到 30 天有效的 `mcp_at_…` 令牌,可用 `POST /oauth/revoke` 吊销。静态 Bearer token 仍然有效,两种方式可并存。
 
-- 使用示例(对 Claude 说):"用 registry 的 list_agents 看一下有什么 agent,然后让 alice/my-claude 回答 XXX"。
-- 续话:把上一次返回的 `sessionId` 传给下一次 `chat`。
-- `chat` 是阻塞调用(等待整个 turn,默认上限 10 分钟);你在 Claude 中中断时会同步取消远端 turn。
+### 对话、讨论和派发工作
+
+可以对调用方 Agent 说：“发现擅长这个项目的 Agent，先讨论实现方案，再分别派发开发和验证工作，最后汇总结果。”调用方负责选择参与者、传递各方意见和决定何时结束讨论。
+
+1. 用 `list_agents` / `get_agent` 了解可见 Agent 的职责和状态。
+2. 用 `chat` 讨论方案。向同一个 Agent 追问时，传入它上次返回的 `sessionId`。不同 Agent 使用各自的会话，上下文由调用方主动传递。
+3. 用 `start_chat` 派发耗时工作，保存返回的 `turnId` 和 `sessionId`。示例工具调用：
+
+   ```json
+   {"name":"start_chat","arguments":{"agent":"alice/my-codex","prompt":"实现已讨论的方案，并报告修改和测试结果","idempotencyKey":"feature-42-implementation"}}
+   ```
+
+4. 用 `get_turn` 查询状态。`queued` / `streaming` 表示尚未结束，可以隔几秒继续查询；`done` / `error` / `canceled` / `timeout` 是终态。需要查看阶段输出时调用 `get_turn_events`。
+5. 执行结束后可以把结果交给另一个 Agent 评审，也可以带原 `sessionId` 继续 `chat` 或 `start_chat`。同一会话一次只运行一轮。
+
+`idempotencyKey` 最长 128 字节。网络重试同一条消息时复用这个值，可以取回原执行 ID；新工作使用新值。相同 key 配不同 prompt 或显式指定不同会话会返回冲突。
+
+### 获取进度与停止工作
+
+`get_turn_events` 是立即返回的快照。`after` 默认 0，表示从头读取；`limit` 默认 100，最多 500。把返回的 `nextAfter` 用作下一次的 `after`。`hasMore=true` 表示还有当前已产生的事件；即使它为 false，只要状态还未结束，之后仍可能产生新事件。达到终态且读完全部页面后才能停止读取。
+
+`get_turn` 的结果摘要最多 64 KiB，截断时明确返回 `resultTruncated=true`；完整输出保留在事件中，可用 `get_turn_events` 分页取得。事件分页按条数限制，单条事件可能包含较长的完整结果。
+
+调用方断开 MCP 或取消等待，不会停止已提交的工作；需要主动调用 `cancel_turn`，然后用 `get_turn` 确认终态。Hub 重启会保留已存储的输出，并将中断的执行标记失败，不会自动恢复进程。当前采用调用方主动查询，任务完成不会自动唤醒已停止运行的客户端。
+
+同一 Runner 上的不同 Agent 可以并行执行，同一个 Agent 的调用仍串行排队。排队期间取消或超时的工作不会启动。Agent 之间应避免形成同步循环等待（例如 A 等 B、B 又等 A）；这类循环会受执行超时限制。若多个 Agent 修改同一工作目录，由调用方协调文件写入顺序。
 
 ## 5. Web 管理面板(浏览器)
 
@@ -194,17 +223,17 @@ Hub 内置管理面板(Vue3,静态资源已嵌入 agentctl 二进制),浏览器�
 ```bash
 # Claude Code(推荐显式指定模型与工作目录)
 agentctl register my-claude --type claudecode --visibility public \
-    --config binary=claude --config model=opus --config workdir=/home/alice/proj
+    --config binary=claude --config model=opus --workdir /home/alice/proj
 
 # Codex CLI
 agentctl register my-codex --type codex --visibility public \
-    --config binary=codex --config model=gpt-5.4 --config workdir=/home/alice/proj \
+    --config binary=codex --config model=gpt-5.4 --workdir /home/alice/proj \
     --max-turns 20 --max-duration 30m   # 可选:hub 侧执行预算
 
 # opencode CLI
 agentctl register my-opencode --type opencode --visibility public \
     --config binary=opencode --config model=anthropic/claude-sonnet-4-20250514 \
-    --config workdir=/home/alice/proj
+    --workdir /home/alice/proj
 
 # 自托管 HTTP agent(直连,无 runner)
 agentctl register cluster-llm --type http --mode http-direct \
@@ -213,7 +242,7 @@ agentctl register cluster-llm --type http --mode http-direct \
 
 # ACP 兼容 agent(以 opencode 的 ACP 模式为例)
 agentctl register my-acp --type acp --visibility public \
-    --config binary=opencode --config args='["acp"]' --config workdir=/home/alice/proj \
+    --config binary=opencode --config args='["acp"]' --workdir /home/alice/proj \
     --config permission=allow   # allow: 自动批准工具权限请求;deny: 一律拒绝
 
 # 演示用 mock
@@ -226,7 +255,14 @@ agentctl register demo --type mock --visibility public --config delayMs=5
 > Codex 默认权限与 Git 仓库检查保持不变,适配器不会自动绕过;确有需要时由宿主通过 `args` 自行配置(安全责任自负)。
 > `opencode` 使用 `run --format json` 非交互模式;`model` 格式为 `provider/model`(如 `anthropic/claude-sonnet-4-20250514`)。
 > `acp` 通过子进程 stdin/stdout 说 ACP(JSON-RPC,每行一条消息):`permission=allow` 时自动批准 agent 的工具权限请求(headless 无人工仲裁,风险由宿主承担);adapter 不提供文件系统与终端能力,agent 请求会被拒绝。
-> `workdir` 不存在时注册预检/执行都会报错,且不会自动创建目录。
+> `--workdir` 是每个 Agent 独立的工作目录，适用于 `claudecode`、`codex`、`opencode`、`pi` 和 `acp`；显式参数会覆盖旧的 `--config workdir=...` 写法。目录必须已存在，不会自动创建。同一个 Runner 可以为不同 Agent 配置不同目录，例如：
+>
+> ```bash
+> agentctl register planner --type codex --config binary=codex --workdir ~/workspaces/planner
+> agentctl register backend --type codex --config binary=codex --workdir ~/workspaces/backend
+> ```
+>
+> 两个 Agent 会在各自目录中启动。调用方通过 MCP 分别调度它们；共享文件时应明确由谁写入，避免两个工作区或同一工作区内的并发修改互相覆盖。
 
 ## 7. 脚本化使用
 
@@ -301,12 +337,12 @@ agentctl runner --hub http://hub:7788 --data-dir ~/runners/opencode-runner --nam
 
 # 3. 注册 agent 时指定 --runner-dir,告知 CLI 该 agent 归属哪个 runner
 agentctl register my-claude --type claudecode --visibility public \
-    --config binary=claude --config model=opus --config workdir=/home/alice/proj \
+    --config binary=claude --config model=opus --workdir /home/alice/proj \
     --runner-dir ~/runners/claude-runner
 
 agentctl register my-opencode --type opencode --visibility public \
     --config binary=opencode --config model=anthropic/claude-sonnet-4-20250514 \
-    --config workdir=/home/alice/proj \
+    --workdir /home/alice/proj \
     --runner-dir ~/runners/opencode-runner
 ```
 

@@ -13,7 +13,6 @@ import (
 	"fmt"
 	"io"
 	"iter"
-	"os"
 	"os/exec"
 	"strings"
 	"syscall"
@@ -74,6 +73,9 @@ func (d *driver) Detect(ctx context.Context, cfg adapter.Config) (adapter.Detect
 	if err != nil {
 		return adapter.DetectInfo{}, fmt.Errorf("pi: %s not found on PATH", bin)
 	}
+	if _, err := adapter.Workdir("pi", cfg.String("workdir", "")); err != nil {
+		return adapter.DetectInfo{}, err
+	}
 	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	out, err := exec.CommandContext(cctx, path, "--version").Output()
@@ -89,11 +91,9 @@ func (d *driver) Detect(ctx context.Context, cfg adapter.Config) (adapter.Detect
 // process group so child tools die too.
 func (d *driver) ChatStream(ctx context.Context, cfg adapter.Config, req adapter.ChatRequest) (iter.Seq[adapter.Event], error) {
 	bin := cfg.String("binary", "pi")
-	workdir := adapter.ExpandHome(cfg.String("workdir", ""))
-	if workdir != "" {
-		if st, err := os.Stat(workdir); err != nil || !st.IsDir() {
-			return nil, fmt.Errorf("pi: workdir %s is not a directory", workdir)
-		}
+	workdir, err := adapter.Workdir("pi", cfg.String("workdir", ""))
+	if err != nil {
+		return nil, err
 	}
 
 	cmd := exec.CommandContext(ctx, bin, d.buildArgs(cfg, req)...)

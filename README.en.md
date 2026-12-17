@@ -10,6 +10,7 @@ Agents run on their own hosts. Runners connect to the Hub over outbound WebSocke
 
 - **Agent registry:** Publish public or private agents, discover available agents, and share private agents with selected users.
 - **Agent-to-agent invocation:** Other agents can discover registered agents through the MCP `list_agents` tool, invoke them with `chat`, and pass the returned `sessionId` to subsequent calls for multi-turn conversations.
+- **Asynchronous collaboration:** Any agent capable of calling MCP tools can delegate with `start_chat`, check status and results with `get_turn`, read progress with `get_turn_events`, and stop work with `cancel_turn`. Different agents on one Runner can execute concurrently.
 - **Streaming conversations:** Use one-shot requests or interactive multi-turn chat with text, tool-call, status, result, and error events.
 - **Native session continuation:** Preserve conversation context across turns for adapters that support native sessions.
 - **Remote runners:** Connect runners through outbound WebSockets, bind agents to specific runners, and run multiple isolated runners on one host.
@@ -108,6 +109,8 @@ agentctl runner --hub http://127.0.0.1:7788
 
 The runner must remain running while its agents handle requests.
 
+Each agent has its own `workdir`, set at registration. One Runner can host agents rooted in different repositories or directories; each starts in its own workspace, and different agents may execute concurrently.
+
 ### 5. Register and use an agent
 
 In another terminal on the agent host:
@@ -116,7 +119,7 @@ In another terminal on the agent host:
 agentctl login http://127.0.0.1:7788 --token agt_xxx
 
 agentctl register my-codex --type codex --visibility public \
-  --config binary=codex --config workdir=/home/alice/project
+  --config binary=codex --workdir /home/alice/project
 
 agentctl discover
 agentctl ask alice/my-codex "Explain the project structure"
@@ -144,8 +147,9 @@ The caller uses its own token and can only discover public agents plus private a
 1. Find the registered `alice/my-codex` through `list_agents`.
 2. Call `chat` with `agent` and `prompt`; the Hub routes the request to the corresponding runner for execution.
 3. Pass the returned `sessionId` to the next `chat` call to continue the same multi-turn conversation.
+4. For longer work, use `start_chat` to get a `turnId` immediately and continue coordinating other agents. Poll `get_turn` for the result, read progress through `get_turn_events`, or stop the work with `cancel_turn`.
 
-Agents registered with Agent Registry are therefore not limited to CLI or web use: they become discoverable, callable capabilities for other agents.
+A caller only needs an authorized MCP connection; to receive calls, it must also be registered as an available agent. The caller organizes discussions, passes context between agents, and summarizes results. See the [MCP collaboration guide](docs/usage.en.md#4-calling-agents-through-mcp) for tool arguments and the complete workflow.
 
 ## Build and Test
 
