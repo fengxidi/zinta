@@ -1,9 +1,13 @@
 package pi
 
 import (
+	"context"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"agentregistry/internal/adapter"
 	"agentregistry/internal/protocol"
@@ -247,6 +251,48 @@ func TestWriteMCPExtensionIsPrivateAndSecretFree(t *testing.T) {
 	for _, want := range []string{"agent_registry_list_agents", "agent_registry_chat", "AGENT_REGISTRY_MCP_TOKEN", "AGENT_REGISTRY_AGENT_ID", "X-Agent-Registry-Agent-ID"} {
 		if !strings.Contains(source, want) {
 			t.Fatalf("extension source missing %q", want)
+		}
+	}
+}
+
+func TestStreamJSONPropagatesSessionID(t *testing.T) {
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("python3 not available")
+	}
+	dir := t.TempDir()
+	script := filepath.Join(dir, "fake_pi.py")
+	const source = `#!/usr/bin/env python3
+import json, sys
+def send(x):
+    sys.stdout.write(json.dumps(x) + "\n")
+    sys.stdout.flush()
+send({"type":"session","id":"ses-pi-1"})
+send({"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"hello"}})
+send({"type":"turn_end","message":{"stopReason":"end_turn"}})
+`
+	if err := os.WriteFile(script, []byte(source), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := mapConfig(map[string]any{
+		"binary":  script,
+		"workdir": dir,
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	seq, err := (&driver{}).ChatStream(ctx, cfg, adapter.ChatRequest{Prompt: "hi"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var events []adapter.Event
+	for ev := range seq {
+		events = append(events, ev)
+	}
+	if len(events) != 2 {
+		t.Fatalf("events = %+v", events)
+	}
+	for _, ev := range events {
+		if ev.SessionID != "ses-pi-1" {
+			t.Fatalf("event lost session id: %+v", ev)
 		}
 	}
 }

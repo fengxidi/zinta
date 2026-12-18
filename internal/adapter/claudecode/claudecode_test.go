@@ -22,23 +22,23 @@ func TestParseLine(t *testing.T) {
 	}{
 		{
 			name:  "assistant text",
-			line:  `{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Hello there"}]}}`,
+			line:  `{"type":"assistant","session_id":"s1","message":{"role":"assistant","content":[{"type":"text","text":"Hello there"}]}}`,
 			kinds: []protocol.EventKind{protocol.EventText},
 			check: func(t *testing.T, evs []protocol.Event) {
-				if evs[0].Text != "Hello there" {
-					t.Fatalf("text = %q", evs[0].Text)
+				if evs[0].Text != "Hello there" || evs[0].SessionID != "s1" {
+					t.Fatalf("text event = %+v", evs[0])
 				}
 			},
 		},
 		{
 			name:  "assistant tool use",
-			line:  `{"type":"assistant","message":{"content":[{"type":"tool_use","id":"tu_1","name":"Bash"}]}}`,
+			line:  `{"type":"assistant","session_id":"s1","message":{"content":[{"type":"tool_use","id":"tu_1","name":"Bash"}]}}`,
 			kinds: []protocol.EventKind{protocol.EventToolCall},
 			check: func(t *testing.T, evs []protocol.Event) {
 				if evs[0].ToolName != "Bash" {
 					t.Fatalf("toolName = %q", evs[0].ToolName)
 				}
-				if evs[0].ToolCallID != "tu_1" || evs[0].ToolStatus != "running" {
+				if evs[0].ToolCallID != "tu_1" || evs[0].ToolStatus != "running" || evs[0].SessionID != "s1" {
 					t.Fatalf("tool call = %+v", evs[0])
 				}
 			},
@@ -70,20 +70,20 @@ func TestParseLine(t *testing.T) {
 		},
 		{
 			name:  "user tool result frame",
-			line:  `{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tu_1","content":[{"type":"text","text":"command output"}],"is_error":false}]}}`,
+			line:  `{"type":"user","session_id":"s1","message":{"content":[{"type":"tool_result","tool_use_id":"tu_1","content":[{"type":"text","text":"command output"}],"is_error":false}]}}`,
 			kinds: []protocol.EventKind{protocol.EventToolResult},
 			check: func(t *testing.T, evs []protocol.Event) {
-				if evs[0].ToolCallID != "tu_1" || evs[0].Text != "command output" || evs[0].ToolStatus != "completed" {
+				if evs[0].ToolCallID != "tu_1" || evs[0].Text != "command output" || evs[0].ToolStatus != "completed" || evs[0].SessionID != "s1" {
 					t.Fatalf("tool result = %+v", evs[0])
 				}
 			},
 		},
 		{
 			name:  "thinking block",
-			line:  `{"type":"assistant","message":{"content":[{"type":"thinking","thinking":"inspect first"}]}}`,
+			line:  `{"type":"assistant","session_id":"s1","message":{"content":[{"type":"thinking","thinking":"inspect first"}]}}`,
 			kinds: []protocol.EventKind{protocol.EventThinking},
 			check: func(t *testing.T, evs []protocol.Event) {
-				if evs[0].Text != "inspect first" {
+				if evs[0].Text != "inspect first" || evs[0].SessionID != "s1" {
 					t.Fatalf("thinking = %q", evs[0].Text)
 				}
 			},

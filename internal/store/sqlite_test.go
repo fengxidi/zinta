@@ -269,6 +269,15 @@ func TestSQLiteStoreWorkflowAndPersistence(t *testing.T) {
 	if gotInterrupted.Status != protocol.TurnError || gotInterrupted.FinishedAt == nil {
 		t.Fatalf("interrupted turn = %+v", gotInterrupted)
 	}
+	if err := st.CreateTurn(ctx, protocol.Turn{ID: "tn-error", SessionID: session.ID, Seq: 3, PromptDigest: "y", Status: protocol.TurnStreaming, CreatedAt: now.Add(2 * time.Millisecond)}); err != nil {
+		t.Fatal(err)
+	}
+	must(t, "finish failed turn with native session", st.FinishTurnAndSession(ctx, "tn-error", session.ID, protocol.TurnError, "failed", 1, 0, now.Add(3*time.Millisecond), "native-after-error"))
+	sessionAfter, err = st.SessionByID(ctx, session.ID)
+	must(t, "get session after failed turn", err)
+	if sessionAfter.Turns != 1 || sessionAfter.NativeSessionID != "native-after-error" {
+		t.Fatalf("session after failed turn = %+v", sessionAfter)
+	}
 
 	// Audit pagination.
 	for _, action := range []string{"one", "two", "three"} {

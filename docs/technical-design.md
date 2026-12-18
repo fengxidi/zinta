@@ -254,7 +254,7 @@ CREATE TABLE turn_events (
   tool_name  VARCHAR(128) NULL,
   tool_call_id VARCHAR(191) NULL,
   tool_status VARCHAR(16)  NULL,               -- running|completed|failed
-  session_id VARCHAR(191) NULL,               -- result 事件携带的 native session id
+  session_id VARCHAR(191) NULL,               -- Adapter 已知后回填的 native session id
   approval   MEDIUMTEXT   NULL,               -- approval request/resolved 的 JSON 内容
   created_at DATETIME(3)  NOT NULL,
   PRIMARY KEY (turn_id, seq),
@@ -446,7 +446,7 @@ type Event struct {
     ToolName  string    `json:"toolName,omitempty"`      // tool_call
     ToolCallID string   `json:"toolCallId,omitempty"`    // correlates tool_call and tool_result
     ToolStatus string   `json:"toolStatus,omitempty"`    // running | completed | failed
-    SessionID string    `json:"sessionId,omitempty"`     // result:native session id for backfill
+    SessionID string    `json:"sessionId,omitempty"`     // native session id when known
     Approval  *Approval `json:"approval,omitempty"`      // approval_request / approval_resolved
 }
 

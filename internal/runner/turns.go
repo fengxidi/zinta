@@ -3,6 +3,9 @@ package runner
 import (
 	"context"
 	"fmt"
+	"path/filepath"
+	"strings"
+	"time"
 
 	"agentregistry/internal/adapter"
 	"agentregistry/internal/protocol"
@@ -87,7 +90,10 @@ func mcpBinding(f protocol.Frame) *protocol.MCPBinding {
 // requestApproval emits a durable approval_request event, blocks the adapter
 // until a decision arrives, then emits approval_resolved. Cancelling the turn
 // or losing the runner connection wakes the wait immediately.
-func (r *Runner) requestApproval(ctx context.Context, c *wsConn, reqID string, approval protocol.Approval) (protocol.ApprovalDecision, error) {
+func (r *Runner) requestApproval(ctx context.Context, c *wsConn, reqID, sessionKey string, approval protocol.Approval) (protocol.ApprovalDecision, error) {
+	if sessionKey != "" && r.approvalAllowed(sessionKey, approval) {
+		return protocol.ApprovalAccept, nil
+	}
 	if approval.ID == "" {
 		approval.ID = protocol.NewID("ap")
 	}
@@ -120,6 +126,9 @@ func (r *Runner) requestApproval(ctx context.Context, c *wsConn, reqID string, a
 	case decision = <-ch:
 	case <-ctx.Done():
 		return protocol.ApprovalCancel, ctx.Err()
+	}
+	if decision == protocol.ApprovalAcceptForSession && sessionKey != "" {
+		r.rememberSessionApproval(sessionKey, approval)
 	}
 	resolved := request
 	resolved.Decision = decision
@@ -168,7 +177,7 @@ func (r *Runner) execTurn(ctx context.Context, c *wsConn, f protocol.Frame, gate
 		return
 	}
 	cfg := adapter.Config{Raw: la.Native}
-	drv, err := adapter.Open(la.Type, cfg)
+	drv, err := r.driverFor(f.AgentName, la)
 	if err != nil {
 		endError(err.Error())
 		return
@@ -177,7 +186,7 @@ func (r *Runner) execTurn(ctx context.Context, c *wsConn, f protocol.Frame, gate
 		Prompt: f.Prompt, NativeSessionID: f.NativeSessionID,
 		MCP: mcpBinding(f),
 		Approve: func(authCtx context.Context, approval protocol.Approval) (protocol.ApprovalDecision, error) {
-			return r.requestApproval(authCtx, c, f.RequestID, approval)
+			return r.requestApproval(authCtx, c, f.RequestID, approvalSessionKey(f), approval)
 		},
 	})
 	if err != nil {
@@ -195,4 +204,125 @@ func (r *Runner) execTurn(ctx context.Context, c *wsConn, f protocol.Frame, gate
 		return
 	}
 	_ = c.send(protocol.Frame{Type: protocol.FrameEnd, RequestID: f.RequestID, Kind: protocol.EndKindTurn})
+}
+
+const sessionApprovalTTL = 30 * time.Minute
+const maxSessionApprovalRules = 64
+
+// similarCommandTools are development commands whose executable + subcommand
+// form a useful, still-narrow "similar command" rule. Destructive utilities
+// are intentionally not included and therefore require an exact command.
+var similarCommandTools = map[string]bool{
+	"go": true, "git": true, "npm": true, "pnpm": true, "yarn": true, "bun": true,
+	"cargo": true, "make": true, "dotnet": true, "mvn": true, "gradle": true,
+	"python": true, "python3": true, "node": true, "deno": true,
+	"tsc": true, "eslint": true, "prettier": true, "pytest": true,
+}
+
+func approvalSessionKey(f protocol.Frame) string {
+	if f.SessionID != "" {
+		return "session:" + f.SessionID
+	}
+	if f.NativeSessionID != "" {
+		return "native:" + f.AgentName + ":" + f.NativeSessionID
+	}
+	return ""
+}
+
+func normalizeCommand(command string) string {
+	return strings.Join(strings.Fields(command), " ")
+}
+
+func isEnvAssignment(token string) bool {
+	return strings.Contains(token, "=") && !strings.HasPrefix(token, "-")
+}
+
+func commandApprovalKey(command string) string {
+	normalized := normalizeCommand(command)
+	if normalized == "" {
+		return ""
+	}
+	// Compound shell commands and wrappers are kept exact. This prevents a
+	// session rule for "go test" from silently approving a later shell script.
+	if strings.ContainsAny(normalized, "|&;<>(){}`$\n") {
+		return "exact:" + normalized
+	}
+	fields := strings.Fields(normalized)
+	for len(fields) > 0 && isEnvAssignment(fields[0]) {
+		fields = fields[1:]
+	}
+	if len(fields) == 0 {
+		return "exact:" + normalized
+	}
+	exe := filepath.Base(fields[0])
+	if !similarCommandTools[exe] {
+		return "exact:" + normalized
+	}
+	subcommand := ""
+	for _, token := range fields[1:] {
+		if strings.HasPrefix(token, "-") {
+			continue
+		}
+		subcommand = token
+		break
+	}
+	if subcommand == "" {
+		return "family:" + exe
+	}
+	return "family:" + exe + " " + subcommand
+}
+
+func approvalRuleKey(approval protocol.Approval) string {
+	if approval.Kind != "command" && approval.Command == "" {
+		return ""
+	}
+	return commandApprovalKey(approval.Command)
+}
+
+func (r *Runner) approvalAllowed(sessionKey string, approval protocol.Approval) bool {
+	key := approvalRuleKey(approval)
+	if key == "" {
+		return false
+	}
+	now := time.Now()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	rules := r.approvalRules[sessionKey]
+	if rules == nil {
+		return false
+	}
+	expires, ok := rules[key]
+	if !ok {
+		return false
+	}
+	if !expires.After(now) {
+		delete(rules, key)
+		return false
+	}
+	rules[key] = now.Add(sessionApprovalTTL)
+	return true
+}
+
+func (r *Runner) rememberSessionApproval(sessionKey string, approval protocol.Approval) {
+	key := approvalRuleKey(approval)
+	if key == "" {
+		return
+	}
+	now := time.Now()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	rules := r.approvalRules[sessionKey]
+	if rules == nil {
+		rules = map[string]time.Time{}
+		r.approvalRules[sessionKey] = rules
+	}
+	for rule, expires := range rules {
+		if !expires.After(now) {
+			delete(rules, rule)
+		}
+	}
+	if len(rules) >= maxSessionApprovalRules {
+		return
+	}
+	rules[key] = now.Add(sessionApprovalTTL)
 }

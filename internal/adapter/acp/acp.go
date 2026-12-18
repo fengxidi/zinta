@@ -323,7 +323,12 @@ func (c *conn) respondPermission(m wireMessage) {
 
 	decision := c.autoPermissionDecision()
 	if decision == "" {
-		cmd, _ := p.ToolCall.RawInput["command"].(string)
+		cmd := ""
+		if raw, ok := p.ToolCall.RawInput["command"]; ok {
+			if encoded, err := json.Marshal(raw); err == nil {
+				cmd = adapter.JSONText(encoded)
+			}
+		}
 		approval := protocol.Approval{
 			ID:       protocol.NewID("ap"),
 			Kind:     approvalKind(p.ToolCall.Kind),
@@ -619,12 +624,18 @@ func (c *conn) handshake(ctx context.Context, cwd, nativeSessionID string, mcpSe
 }
 
 func (c *conn) streamPrompt(ctx context.Context, sessionID, prompt string, stderr *tailBuffer, yield func(adapter.Event) bool) {
+	emit := func(ev adapter.Event) bool {
+		if ev.SessionID == "" {
+			ev.SessionID = sessionID
+		}
+		return yield(ev)
+	}
 	id, ch, err := c.begin("session/prompt", map[string]any{
 		"sessionId": sessionID,
 		"prompt":    []any{map[string]any{"type": "text", "text": prompt}},
 	})
 	if err != nil {
-		yield(adapter.Event{Type: protocol.EventError, Text: "acp: " + err.Error()})
+		emit(adapter.Event{Type: protocol.EventError, Text: "acp: " + err.Error()})
 		return
 	}
 	defer c.forget(id)
@@ -637,7 +648,7 @@ func (c *conn) streamPrompt(ctx context.Context, sessionID, prompt string, stder
 				if ev.Type == protocol.EventText {
 					full.WriteString(ev.Text)
 				}
-				if !yield(ev) {
+				if !emit(ev) {
 					return false
 				}
 			default:
@@ -652,18 +663,18 @@ func (c *conn) streamPrompt(ctx context.Context, sessionID, prompt string, stder
 			if ev.Type == protocol.EventText {
 				full.WriteString(ev.Text)
 			}
-			if !yield(ev) {
+			if !emit(ev) {
 				return
 			}
 		case m := <-ch:
 			if m.Error != nil {
-				yield(adapter.Event{Type: protocol.EventError, Text: "acp: session/prompt: " + m.Error.Message})
+				emit(adapter.Event{Type: protocol.EventError, Text: "acp: session/prompt: " + m.Error.Message})
 				return
 			}
 			if !drain() {
 				return
 			}
-			yield(adapter.Event{Type: protocol.EventResult, Text: full.String(), SessionID: sessionID})
+			emit(adapter.Event{Type: protocol.EventResult, Text: full.String()})
 			return
 		case <-ctx.Done():
 			// Cooperative cancel, then the deferred kill tears the process
@@ -676,7 +687,7 @@ func (c *conn) streamPrompt(ctx context.Context, sessionID, prompt string, stder
 			return
 		case <-c.done:
 			if err := c.err(); err != nil && ctx.Err() == nil {
-				yield(adapter.Event{Type: protocol.EventError, Text: "acp: " + withStderr(err, stderr)})
+				emit(adapter.Event{Type: protocol.EventError, Text: "acp: " + withStderr(err, stderr)})
 			}
 			return
 		}

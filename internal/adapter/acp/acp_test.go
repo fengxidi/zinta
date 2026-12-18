@@ -186,6 +186,11 @@ func TestChatStream(t *testing.T) {
 	if last.Text != "hello from acp" {
 		t.Fatalf("result text = %q", last.Text)
 	}
+	for _, ev := range events {
+		if ev.SessionID != "sess-new" {
+			t.Fatalf("event lost session id: %+v", ev)
+		}
+	}
 
 	var text strings.Builder
 	var tools []string

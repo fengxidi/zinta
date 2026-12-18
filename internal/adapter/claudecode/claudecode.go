@@ -163,6 +163,7 @@ func (d *driver) ChatStream(ctx context.Context, cfg adapter.Config, req adapter
 		}
 
 		sawTerminal := false
+		sessionID := req.NativeSessionID
 		sc := bufio.NewScanner(stdout)
 		sc.Buffer(make([]byte, 0, 256<<10), 16<<20)
 		for sc.Scan() {
@@ -171,6 +172,12 @@ func (d *driver) ChatStream(ctx context.Context, cfg adapter.Config, req adapter
 				continue
 			}
 			for _, ev := range parseLine([]byte(line)) {
+				if ev.SessionID != "" {
+					sessionID = ev.SessionID
+				}
+				if ev.SessionID == "" {
+					ev.SessionID = sessionID
+				}
 				if ev.Type == protocol.EventResult || ev.Type == protocol.EventError {
 					sawTerminal = true
 				}
@@ -193,7 +200,7 @@ func (d *driver) ChatStream(ctx context.Context, cfg adapter.Config, req adapter
 			if msg == "" {
 				msg = "claude exited without a result"
 			}
-			yield(adapter.Event{Type: protocol.EventError, Text: "claudecode: " + adapter.Truncate(msg, 2000)})
+			yield(adapter.Event{Type: protocol.EventError, Text: "claudecode: " + adapter.Truncate(msg, 2000), SessionID: sessionID})
 		}
 	}, nil
 }
@@ -260,7 +267,7 @@ func parseLine(line []byte) []adapter.Event {
 			switch block.Type {
 			case "text":
 				if block.Text != "" {
-					out = append(out, adapter.Event{Type: protocol.EventText, Text: block.Text})
+					out = append(out, adapter.Event{Type: protocol.EventText, Text: block.Text, SessionID: m.SessionID})
 				}
 			case "tool_use":
 				if block.Name != "" {
@@ -270,11 +277,12 @@ func parseLine(line []byte) []adapter.Event {
 						ToolName:   block.Name,
 						Text:       adapter.Truncate(adapter.JSONText(block.Input), adapter.MaxToolInputBytes),
 						ToolStatus: "running",
+						SessionID:  m.SessionID,
 					})
 				}
 			case "thinking":
 				if block.Thinking != "" {
-					out = append(out, adapter.Event{Type: protocol.EventThinking, Text: block.Thinking})
+					out = append(out, adapter.Event{Type: protocol.EventThinking, Text: block.Thinking, SessionID: m.SessionID})
 				}
 			}
 		}
@@ -294,6 +302,7 @@ func parseLine(line []byte) []adapter.Event {
 				ToolCallID: block.ToolUseID,
 				Text:       adapter.Truncate(adapter.JSONText(block.Content), adapter.MaxToolOutputBytes),
 				ToolStatus: status,
+				SessionID:  m.SessionID,
 			})
 		}
 		return out

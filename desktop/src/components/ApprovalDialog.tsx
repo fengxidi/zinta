@@ -26,10 +26,14 @@ function decisionLabel(decision?: ApprovalDecision): string {
 
 export function ApprovalDialog({ approval, onDecision, onCancelTurn }: ApprovalDialogProps) {
   const busy = approval.status === 'submitting'
-  const supportsSession = approval.options?.some((option) => {
+  const supportsNativeSession = approval.options?.some((option) => {
     const kind = option.kind?.toLowerCase() ?? ''
     return option.id === 'acceptForSession' || kind.includes('always')
   }) ?? false
+  // Command approvals get a session rule even when an adapter only exposes
+  // allow-once; Runner applies the same or a closely related command family.
+  const supportsSession = approval.kind === 'command' || supportsNativeSession
+  const sessionLabel = approval.kind === 'command' ? '允许相似命令' : '本会话允许'
 
   return (
     <div className="message-approval" role="presentation">
@@ -80,8 +84,14 @@ export function ApprovalDialog({ approval, onDecision, onCancelTurn }: ApprovalD
               <Icon name="check" size={15} />允许一次
             </button>
             {supportsSession && (
-              <button className="secondary-button" type="button" onClick={() => onDecision('acceptForSession', 'session')} disabled={busy}>
-                本会话允许
+              <button
+                className="secondary-button"
+                type="button"
+                onClick={() => onDecision('acceptForSession', 'session')}
+                disabled={busy}
+                title="本会话内自动允许相同或类似命令"
+              >
+                {sessionLabel}
               </button>
             )}
           </div>

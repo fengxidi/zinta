@@ -95,6 +95,7 @@ func (d *driver) streamInteractive(ctx context.Context, cfg adapter.Config, req 
 			}
 		}()
 
+		sessionID := req.NativeSessionID
 		// Claude Code's stream-json input expects an SDK user message. The
 		// empty session_id lets the CLI assign one for a new conversation.
 		if err := send(map[string]any{
@@ -106,7 +107,7 @@ func (d *driver) streamInteractive(ctx context.Context, cfg adapter.Config, req 
 			"parent_tool_use_id": nil,
 			"session_id":         req.NativeSessionID,
 		}); err != nil {
-			yield(adapter.Event{Type: protocol.EventError, Text: "claudecode: write prompt: " + err.Error()})
+			yield(adapter.Event{Type: protocol.EventError, Text: "claudecode: write prompt: " + err.Error(), SessionID: sessionID})
 			return
 		}
 
@@ -119,6 +120,9 @@ func (d *driver) streamInteractive(ctx context.Context, cfg adapter.Config, req 
 				continue
 			}
 			if handled, control := parseControlRequest([]byte(line)); handled {
+				if control.sessionID != "" {
+					sessionID = control.sessionID
+				}
 				decision := protocol.ApprovalDecline
 				if req.Approve != nil {
 					if got, err := req.Approve(ctx, control.approval); err == nil {
@@ -131,12 +135,18 @@ func (d *driver) streamInteractive(ctx context.Context, cfg adapter.Config, req 
 				}
 				response := control.response(decision)
 				if err := send(response); err != nil {
-					yield(adapter.Event{Type: protocol.EventError, Text: "claudecode: approval response: " + err.Error()})
+					yield(adapter.Event{Type: protocol.EventError, Text: "claudecode: approval response: " + err.Error(), SessionID: sessionID})
 					return
 				}
 				continue
 			}
 			for _, ev := range parseLine([]byte(line)) {
+				if ev.SessionID != "" {
+					sessionID = ev.SessionID
+				}
+				if ev.SessionID == "" {
+					ev.SessionID = sessionID
+				}
 				terminal := ev.Type == protocol.EventResult || ev.Type == protocol.EventError
 				if terminal {
 					sawTerminal = true
@@ -168,29 +178,35 @@ func (d *driver) streamInteractive(ctx context.Context, cfg adapter.Config, req 
 		if msg == "" {
 			msg = "claude exited without a result"
 		}
-		yield(adapter.Event{Type: protocol.EventError, Text: "claudecode: " + adapter.Truncate(msg, 2000)})
+		yield(adapter.Event{Type: protocol.EventError, Text: "claudecode: " + adapter.Truncate(msg, 2000), SessionID: sessionID})
 	}, nil
 }
 
 type claudeControlRequest struct {
-	RequestID string          `json:"request_id"`
-	Input     json.RawMessage `json:"input"`
-	approval  protocol.Approval
+	RequestID   string          `json:"request_id"`
+	Input       json.RawMessage `json:"input"`
+	suggestions []json.RawMessage
+	toolUseID   string
+	sessionID   string
+	approval    protocol.Approval
 }
 
 func parseControlRequest(line []byte) (bool, claudeControlRequest) {
 	var raw struct {
 		Type      string          `json:"type"`
 		RequestID string          `json:"request_id"`
+		SessionID string          `json:"session_id"`
 		Request   json.RawMessage `json:"request"`
 	}
 	if json.Unmarshal(line, &raw) != nil || raw.Type != "control_request" {
 		return false, claudeControlRequest{}
 	}
 	var req struct {
-		Subtype  string          `json:"subtype"`
-		ToolName string          `json:"tool_name"`
-		Input    json.RawMessage `json:"input"`
+		Subtype     string            `json:"subtype"`
+		ToolName    string            `json:"tool_name"`
+		Input       json.RawMessage   `json:"input"`
+		ToolUseID   string            `json:"tool_use_id"`
+		Suggestions []json.RawMessage `json:"permission_suggestions"`
 	}
 	if json.Unmarshal(raw.Request, &req) != nil || req.Subtype != "can_use_tool" {
 		return false, claudeControlRequest{}
@@ -220,10 +236,18 @@ func parseControlRequest(line []byte) (bool, claudeControlRequest) {
 		ToolName: req.ToolName,
 		Reason:   "Claude Code requested permission to use a tool",
 	}
+	if len(req.Suggestions) > 0 {
+		approval.Options = []protocol.ApprovalOption{
+			{ID: "acceptForSession", Label: "本会话允许", Kind: "allow_always"},
+		}
+	}
 	return true, claudeControlRequest{
-		RequestID: raw.RequestID,
-		Input:     req.Input,
-		approval:  approval,
+		RequestID:   raw.RequestID,
+		Input:       req.Input,
+		suggestions: req.Suggestions,
+		toolUseID:   req.ToolUseID,
+		sessionID:   raw.SessionID,
+		approval:    approval,
 	}
 }
 
@@ -236,8 +260,16 @@ func (c claudeControlRequest) response(decision protocol.ApprovalDecision) map[s
 			_ = json.Unmarshal(c.Input, &input)
 		}
 		result = map[string]any{"behavior": "allow", "updatedInput": input}
+		if decision == protocol.ApprovalAcceptForSession {
+			if updates := sessionPermissionUpdates(c.suggestions); len(updates) > 0 {
+				result["updatedPermissions"] = updates
+			}
+		}
 	default:
 		result = map[string]any{"behavior": "deny", "message": "Denied by user"}
+	}
+	if c.toolUseID != "" {
+		result["toolUseID"] = c.toolUseID
 	}
 	return map[string]any{
 		"type": "control_response",
@@ -247,4 +279,19 @@ func (c claudeControlRequest) response(decision protocol.ApprovalDecision) map[s
 			"response":   result,
 		},
 	}
+}
+
+// sessionPermissionUpdates turns Claude's suggested settings changes into
+// session-only permission updates. It never writes user or project settings.
+func sessionPermissionUpdates(raw []json.RawMessage) []any {
+	updates := make([]any, 0, len(raw))
+	for _, item := range raw {
+		var suggestion map[string]any
+		if json.Unmarshal(item, &suggestion) != nil || suggestion == nil {
+			continue
+		}
+		suggestion["destination"] = "session"
+		updates = append(updates, suggestion)
+	}
+	return updates
 }

@@ -479,7 +479,7 @@ func (s *Service) dispatch(ctx context.Context, req Request, session protocol.Se
 		events, err := s.dispatchHTTP(ctx, req, session)
 		return events, nil, err
 	}
-	stream, err := s.hub.Execute(ctx, req.Agent, req.Prompt, session.NativeSessionID, agentTimeout(req.Agent), req.MCP)
+	stream, err := s.hub.Execute(ctx, req.Agent, session.ID, req.Prompt, session.NativeSessionID, agentTimeout(req.Agent), req.MCP)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -555,11 +555,14 @@ func (s *Service) consume(ctx context.Context, cancel context.CancelFunc, req Re
 		count++
 		ev.Seq = count
 		ev.TurnID = turn.ID
+		// Native session IDs can arrive before the terminal result. Keep the
+		// latest value so a failed or canceled turn can still continue its
+		// conversation on the next turn.
+		if ev.SessionID != "" {
+			nativeID = ev.SessionID
+		}
 		switch ev.Type {
 		case protocol.EventResult:
-			if ev.SessionID != "" {
-				nativeID = ev.SessionID
-			}
 			textLen += len(ev.Text)
 		case protocol.EventError:
 			errMsg = ev.Text

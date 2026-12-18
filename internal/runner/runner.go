@@ -56,6 +56,19 @@ type Runner struct {
 	gates     map[string]*agentGate // one execution slot per agent
 	cancels   map[string]context.CancelFunc
 	approvals map[string]chan protocol.ApprovalDecision
+	// approvalRules remembers "allow for this session" choices at the Runner
+	// boundary, including for adapters whose native protocol only offers
+	// allow-once.
+	approvalRules map[string]map[string]time.Time
+
+	driverMu sync.Mutex
+	drivers  map[string]cachedDriver
+}
+
+type cachedDriver struct {
+	typeName  string
+	signature string
+	driver    adapter.Driver
 }
 
 type localAgent struct {
@@ -101,15 +114,17 @@ func New(cfg Config) (*Runner, error) {
 		filter = re
 	}
 	r := &Runner{
-		cfg:       cfg,
-		log:       log,
-		hostname:  hostname,
-		filter:    filter,
-		api:       client.New(cfg.HubURL, cfg.Key),
-		local:     map[string]localAgent{},
-		gates:     map[string]*agentGate{},
-		cancels:   map[string]context.CancelFunc{},
-		approvals: map[string]chan protocol.ApprovalDecision{},
+		cfg:           cfg,
+		log:           log,
+		hostname:      hostname,
+		filter:        filter,
+		api:           client.New(cfg.HubURL, cfg.Key),
+		local:         map[string]localAgent{},
+		gates:         map[string]*agentGate{},
+		cancels:       map[string]context.CancelFunc{},
+		approvals:     map[string]chan protocol.ApprovalDecision{},
+		approvalRules: map[string]map[string]time.Time{},
+		drivers:       map[string]cachedDriver{},
 	}
 	if err := r.loadState(); err != nil {
 		return nil, err
@@ -160,6 +175,7 @@ func (r *Runner) RunnerID() string { return r.runnerID }
 // Run serves the control socket and maintains the hub connection until ctx
 // is cancelled or the runner is replaced.
 func (r *Runner) Run(ctx context.Context) error {
+	defer r.closeAllDrivers()
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
@@ -229,7 +245,90 @@ func (r *Runner) refreshClaims(ctx context.Context) error {
 	r.mu.Lock()
 	r.local = local
 	r.mu.Unlock()
+	r.closeStaleDrivers(local)
 	return nil
+}
+
+func localAgentSignature(la localAgent) string {
+	raw, _ := json.Marshal(struct {
+		Type   string         `json:"type"`
+		Native map[string]any `json:"native"`
+	}{Type: la.Type, Native: la.Native})
+	return string(raw)
+}
+
+// driverFor returns the cached driver for one agent. The Runner serializes
+// turns per agent, so a driver can safely keep one warm provider process
+// without changing the Hub/Runner wire contract.
+func (r *Runner) driverFor(agentName string, la localAgent) (adapter.Driver, error) {
+	signature := localAgentSignature(la)
+	r.driverMu.Lock()
+	cached, ok := r.drivers[agentName]
+	if ok && cached.typeName == la.Type && cached.signature == signature {
+		r.driverMu.Unlock()
+		return cached.driver, nil
+	}
+	drv, err := adapter.Open(la.Type, adapter.Config{Raw: la.Native})
+	if err != nil {
+		r.driverMu.Unlock()
+		return nil, err
+	}
+	var old adapter.Driver
+	if ok {
+		old = cached.driver
+	}
+	r.drivers[agentName] = cachedDriver{typeName: la.Type, signature: signature, driver: drv}
+	r.driverMu.Unlock()
+	closeAdapterDriver(old)
+	return drv, nil
+}
+
+func (r *Runner) closeStaleDrivers(local map[string]localAgent) {
+	r.driverMu.Lock()
+	var closing []adapter.Driver
+	for name, cached := range r.drivers {
+		_, ok := local[name]
+		if ok {
+			// A changed configuration is replaced by driverFor on the next
+			// turn, after any current turn has released the agent gate.
+			continue
+		}
+		r.mu.Lock()
+		gate := r.gates[name]
+		active := gate != nil && gate.refs > 0
+		r.mu.Unlock()
+		if active {
+			continue
+		}
+		closing = append(closing, cached.driver)
+		delete(r.drivers, name)
+	}
+	r.driverMu.Unlock()
+	for _, drv := range closing {
+		closeAdapterDriver(drv)
+	}
+}
+
+func (r *Runner) closeAllDrivers() {
+	r.driverMu.Lock()
+	closing := make([]adapter.Driver, 0, len(r.drivers))
+	for name, cached := range r.drivers {
+		closing = append(closing, cached.driver)
+		delete(r.drivers, name)
+	}
+	r.driverMu.Unlock()
+	for _, drv := range closing {
+		closeAdapterDriver(drv)
+	}
+}
+
+func closeAdapterDriver(drv adapter.Driver) {
+	if drv == nil {
+		return
+	}
+	if closer, ok := drv.(adapter.Closer); ok {
+		_ = closer.Close()
+	}
 }
 
 // claimsForHello renders the current local table as hello claims.

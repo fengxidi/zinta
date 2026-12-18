@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import { useAppStore } from '../store/useAppStore'
 import { Markdown } from './Markdown'
 import { ApprovalDialog } from './ApprovalDialog'
@@ -27,15 +27,34 @@ export function ChatView({ onQuickStart }: ChatViewProps) {
   } = useAppStore()
   const [prompt, setPrompt] = useState('')
   const scrollRef = useRef<HTMLDivElement>(null)
+  const followOutputRef = useRef(true)
   const selectedAgent = agents.find((agent) => agent.id === selectedAgentId)
   const suggestions = ['梳理当前项目结构', '检查最近的改动', '运行测试并修复失败']
-  useEffect(() => {
-    scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: 'smooth' })
+
+  // Keep the transcript pinned to the latest output without replaying a smooth
+  // scroll animation on every streaming token or tool-output update.
+  useLayoutEffect(() => {
+    const el = scrollRef.current
+    if (!el || !followOutputRef.current) return
+    el.scrollTop = el.scrollHeight
   }, [messages, streaming])
+
+  useLayoutEffect(() => {
+    followOutputRef.current = true
+    const el = scrollRef.current
+    if (el) el.scrollTop = el.scrollHeight
+  }, [activeSessionId])
+
+  const handleMessageScroll = () => {
+    const el = scrollRef.current
+    if (!el) return
+    followOutputRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48
+  }
 
   const submit = async () => {
     if (!prompt.trim() || streaming) return
     const current = prompt
+    followOutputRef.current = true
     setPrompt('')
     await sendMessage(current)
   }
@@ -118,7 +137,7 @@ export function ChatView({ onQuickStart }: ChatViewProps) {
           </div>
         </div>
 
-        <div className="message-list" ref={scrollRef}>
+        <div className="message-list" ref={scrollRef} onScroll={handleMessageScroll}>
           {!selectedAgent && (
             <div className="chat-empty">
               <strong>选择一个 Agent 开始对话</strong>

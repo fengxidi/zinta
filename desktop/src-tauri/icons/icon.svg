@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bg" x1="120" y1="80" x2="900" y2="960" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#2B4D6D"/>
+      <stop offset="0.48" stop-color="#1D3652"/>
+      <stop offset="1" stop-color="#13263D"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0" cy="0" r="1" gradientTransform="translate(512 250) rotate(90) scale(520 430)" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#9BDFF5" stop-opacity="0.22"/>
+      <stop offset="0.55" stop-color="#78BBD9" stop-opacity="0.08"/>
+      <stop offset="1" stop-color="#78BBD9" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="gold" x1="330" y1="210" x2="720" y2="760" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFE7B7"/>
+      <stop offset="0.45" stop-color="#F4C06A"/>
+      <stop offset="1" stop-color="#D98B35"/>
+    </linearGradient>
+    <linearGradient id="cyan" x1="250" y1="690" x2="780" y2="850" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#C5EEFA"/>
+      <stop offset="1" stop-color="#65B9DB"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="150" y1="70" x2="870" y2="950" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#D4EEFF" stop-opacity="0.42"/>
+      <stop offset="0.5" stop-color="#9BC5E3" stop-opacity="0.12"/>
+      <stop offset="1" stop-color="#8EB8D6" stop-opacity="0.2"/>
+    </linearGradient>
+  </defs>
+
+  <rect x="52" y="52" width="920" height="920" rx="232" fill="url(#bg)"/>
+  <rect x="52" y="52" width="920" height="920" rx="232" fill="url(#glow)"/>
+  <rect x="66" y="66" width="892" height="892" rx="218" fill="none" stroke="url(#rim)" stroke-width="10"/>
+
+  <!-- Orbit line: the registry boundary behind the agent network. -->
+  <path d="M218 520C218 352 350 218 512 218C674 218 806 352 806 520" fill="none" stroke="#B7E2F4" stroke-opacity="0.14" stroke-width="18" stroke-linecap="round"/>
+
+  <g>
+    <!-- A-shaped network: two connected agent branches and a shared registry bar. -->
+    <path d="M270 754L512 270L754 754" fill="none" stroke="url(#gold)" stroke-width="68" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M356 598H668" fill="none" stroke="#F6C875" stroke-width="56" stroke-linecap="round"/>
+
+    <!-- Agent nodes. -->
+    <circle cx="512" cy="270" r="96" fill="url(#gold)"/>
+    <circle cx="512" cy="270" r="35" fill="#18314B"/>
+    <circle cx="270" cy="754" r="86" fill="url(#cyan)"/>
+    <circle cx="270" cy="754" r="29" fill="#16304A"/>
+    <circle cx="754" cy="754" r="86" fill="url(#cyan)"/>
+    <circle cx="754" cy="754" r="29" fill="#16304A"/>
+  </g>
+</svg>

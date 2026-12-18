@@ -311,3 +311,61 @@ func TestHTTPDirectTurnReceivesMCPBinding(t *testing.T) {
 		t.Fatal("adapter did not receive MCP binding")
 	}
 }
+
+type earlySessionDriver struct{}
+
+func (d *earlySessionDriver) Name() string                  { return "early-session" }
+func (d *earlySessionDriver) Validate(adapter.Config) error { return nil }
+func (d *earlySessionDriver) Detect(context.Context, adapter.Config) (adapter.DetectInfo, error) {
+	return adapter.DetectInfo{}, nil
+}
+func (d *earlySessionDriver) Capabilities() adapter.Capabilities {
+	return adapter.Capabilities{Streaming: true, Sessions: true}
+}
+func (d *earlySessionDriver) ChatStream(context.Context, adapter.Config, adapter.ChatRequest) (iter.Seq[adapter.Event], error) {
+	return func(yield func(adapter.Event) bool) {
+		yield(adapter.Event{Type: protocol.EventText, Text: "partial", SessionID: "native-early"})
+		yield(adapter.Event{Type: protocol.EventError, Text: "failed after session creation"})
+	}, nil
+}
+
+func TestFailedTurnStillPersistsEarlyNativeSessionID(t *testing.T) {
+	t.Parallel()
+	typeName := protocol.NewID("early-session")
+	adapter.Register(typeName, func(adapter.Config) (adapter.Driver, error) {
+		return &earlySessionDriver{}, nil
+	})
+
+	ctx := context.Background()
+	st := store.NewMem()
+	svc := New(st, nil, nil)
+	now := protocol.Now()
+	user := protocol.User{ID: "u-early", Name: "early", CreatedAt: now}
+	agent := protocol.Agent{
+		ID: "ag-early", Name: "agent", OwnerID: user.ID, Type: typeName,
+		Conn: protocol.Conn{Mode: protocol.ConnModeHTTP}, Status: protocol.StatusOnline,
+		CreatedAt: now, UpdatedAt: now,
+	}
+	if err := st.CreateUser(ctx, user); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CreateAgent(ctx, agent); err != nil {
+		t.Fatal(err)
+	}
+
+	stream, _, err := svc.Start(ctx, Request{User: user, Agent: agent, Prompt: "hello"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := stream.Wait()
+	if state.Status != protocol.TurnError || state.NativeSessionID != "native-early" {
+		t.Fatalf("end state = %+v", state)
+	}
+	session, err := st.SessionByID(ctx, stream.SessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if session.NativeSessionID != "native-early" || session.Turns != 0 {
+		t.Fatalf("session after failed turn = %+v", session)
+	}
+}

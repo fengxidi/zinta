@@ -984,10 +984,14 @@ func (m *MemStore) FinishTurnAndSession(_ context.Context, turnID, sessionID, st
 	t.TextLen = textLen
 	t.FinishedAt = &at
 	m.turns[turnID] = t
+	s, ok := m.sessions[sessionID]
 	if status != protocol.TurnDone {
+		if nativeSessionID != "" && ok {
+			s.NativeSessionID = nativeSessionID
+			m.sessions[sessionID] = s
+		}
 		return nil
 	}
-	s, ok := m.sessions[sessionID]
 	if !ok {
 		return fmt.Errorf("%w: session %q", protocol.ErrNotFound, sessionID)
 	}

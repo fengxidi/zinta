@@ -73,6 +73,7 @@ type Frame struct {
 	// execute / check / cancel
 	RequestID       string     `json:"requestId,omitempty"`
 	AgentName       string     `json:"agentName,omitempty"`
+	SessionID       string     `json:"sessionId,omitempty"`
 	Prompt          string     `json:"prompt,omitempty"`
 	NativeSessionID string     `json:"nativeSessionId,omitempty"`
 	MCPURL          string     `json:"mcpUrl,omitempty"`

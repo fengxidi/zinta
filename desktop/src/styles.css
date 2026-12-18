@@ -678,7 +678,7 @@ input[type="radio"], input[type="checkbox"] { width: auto; min-height: 0; accent
 .agent-status.online { color: var(--teal); border-color: rgba(117, 184, 244, 0.22); background: var(--teal-soft); }
 .agent-status.offline { color: var(--muted); }
 .agent-status.disabled { color: var(--danger); border-color: rgba(255, 118, 111, 0.2); background: var(--danger-soft); }
-.message-list { flex: 1; min-height: 0; overflow-y: auto; padding: 26px clamp(20px, 4vw, 52px) 28px; display: flex; flex-direction: column; gap: 25px; scroll-behavior: smooth; }
+.message-list { flex: 1; min-height: 0; overflow-y: auto; padding: 26px clamp(20px, 4vw, 52px) 28px; display: flex; flex-direction: column; gap: 25px; overscroll-behavior: contain; }
 .message { width: min(900px, 100%); display: flex; gap: 11px; animation: message-enter 220ms ease-out both; }
 @keyframes message-enter { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
 .message.user { align-self: flex-end; flex-direction: row-reverse; width: min(76%, 760px); }

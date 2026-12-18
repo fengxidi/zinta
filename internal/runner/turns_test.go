@@ -270,3 +270,96 @@ func TestApprovalDecisionRoundTrip(t *testing.T) {
 		t.Fatal("runner did not pass MCP binding to adapter")
 	}
 }
+
+type cacheTestDriver struct {
+	id     int
+	closed chan int
+}
+
+func (d *cacheTestDriver) Name() string                  { return "cache-test" }
+func (d *cacheTestDriver) Validate(adapter.Config) error { return nil }
+func (d *cacheTestDriver) Detect(context.Context, adapter.Config) (adapter.DetectInfo, error) {
+	return adapter.DetectInfo{}, nil
+}
+func (d *cacheTestDriver) Capabilities() adapter.Capabilities {
+	return adapter.Capabilities{Streaming: true}
+}
+func (d *cacheTestDriver) ChatStream(context.Context, adapter.Config, adapter.ChatRequest) (iter.Seq[adapter.Event], error) {
+	return func(func(adapter.Event) bool) {}, nil
+}
+func (d *cacheTestDriver) Close() error {
+	select {
+	case d.closed <- d.id:
+	default:
+	}
+	return nil
+}
+
+func TestDriverCacheReusesAndClosesChangedDriver(t *testing.T) {
+	typeName := protocol.NewID("cache")
+	closed := make(chan int, 4)
+	nextID := 0
+	adapter.Register(typeName, func(adapter.Config) (adapter.Driver, error) {
+		nextID++
+		return &cacheTestDriver{id: nextID, closed: closed}, nil
+	})
+	r, err := New(Config{HubURL: "http://example.invalid", Key: "test", StateDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	la := localAgent{Type: typeName, Native: map[string]any{"model": "one"}}
+	first, err := r.driverFor("worker", la)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := r.driverFor("worker", la)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first != second {
+		t.Fatal("unchanged agent config did not reuse driver")
+	}
+	la.Native = map[string]any{"model": "two"}
+	third, err := r.driverFor("worker", la)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if third == first {
+		t.Fatal("changed agent config reused stale driver")
+	}
+	select {
+	case id := <-closed:
+		if id != 1 {
+			t.Fatalf("closed driver %d, want 1", id)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("old driver was not closed")
+	}
+	r.closeAllDrivers()
+}
+
+func TestSessionApprovalRemembersSimilarCommands(t *testing.T) {
+	r, err := New(Config{HubURL: "http://example.invalid", Key: "test", StateDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := "session:cs-1"
+	r.rememberSessionApproval(session, protocol.Approval{Kind: "command", Command: "go test ./internal/..."})
+	if !r.approvalAllowed(session, protocol.Approval{Kind: "command", Command: "go test ./..."}) {
+		t.Fatal("similar go test command was not auto-approved")
+	}
+	if r.approvalAllowed(session, protocol.Approval{Kind: "command", Command: "git status"}) {
+		t.Fatal("unrelated command was auto-approved")
+	}
+	if r.approvalAllowed("session:cs-2", protocol.Approval{Kind: "command", Command: "go test ./..."}) {
+		t.Fatal("approval rule leaked to another session")
+	}
+
+	r.rememberSessionApproval(session, protocol.Approval{Kind: "command", Command: "rm -rf /tmp/a"})
+	if r.approvalAllowed(session, protocol.Approval{Kind: "command", Command: "rm -rf /tmp/b"}) {
+		t.Fatal("destructive command was treated as similar")
+	}
+	if !r.approvalAllowed(session, protocol.Approval{Kind: "command", Command: "rm -rf /tmp/a"}) {
+		t.Fatal("exact destructive command was not remembered")
+	}
+}

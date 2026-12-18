@@ -1022,7 +1022,11 @@ func (m *MySQL) FinishTurnAndSession(ctx context.Context, turnID, sessionID, sta
 			return wrapNotFound("turn")
 		}
 		if status != protocol.TurnDone {
-			return nil
+			if nativeSessionID == "" {
+				return nil
+			}
+			return tx.Model(&protocol.Session{}).Where("id = ?", sessionID).
+				Update("native_session_id", nativeSessionID).Error
 		}
 		updates := map[string]any{
 			"turns":      gorm.Expr("turns + 1"),

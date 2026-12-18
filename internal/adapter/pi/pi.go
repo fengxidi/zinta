@@ -231,6 +231,9 @@ func (d *driver) streamJSON(ctx context.Context, cmd *exec.Cmd, stdout io.Reader
 				continue
 			}
 			for _, ev := range parseLine(line) {
+				if ev.SessionID == "" {
+					ev.SessionID = sessionID
+				}
 				switch ev.Type {
 				case protocol.EventText:
 					full.WriteString(ev.Text)
@@ -256,7 +259,7 @@ func (d *driver) streamJSON(ctx context.Context, cmd *exec.Cmd, stdout io.Reader
 				msg = waitErr.Error()
 			}
 			if msg != "" {
-				yield(adapter.Event{Type: protocol.EventError, Text: "pi: " + adapter.Truncate(msg, 2000)})
+				yield(adapter.Event{Type: protocol.EventError, Text: "pi: " + adapter.Truncate(msg, 2000), SessionID: sessionID})
 				return
 			}
 		}

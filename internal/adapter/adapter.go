@@ -97,6 +97,13 @@ type ChatRequest struct {
 	Approve func(context.Context, protocol.Approval) (protocol.ApprovalDecision, error)
 }
 
+// Closer is optionally implemented by drivers that keep long-lived child
+// processes or other session resources. Runner closes cached drivers when an
+// agent is removed, changed, or the runner exits.
+type Closer interface {
+	Close() error
+}
+
 // Driver is one agent type implementation. See design §6.1 for contracts:
 // Validate is static (called on registration), Detect touches the host
 // (<= ~5s), and ChatStream's sequence always ends with exactly one result

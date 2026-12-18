@@ -115,7 +115,7 @@ func (s *Stream) Approve(approvalID string, decision protocol.ApprovalDecision, 
 // Execute sends one turn down the reverse channel (design §7.2) and returns
 // its event stream. Cancelling ctx sends a cancel frame; a hard deadline
 // force-finishes so the waiter can never leak.
-func (h *Hub) Execute(ctx context.Context, ag protocol.Agent, prompt, nativeSession string, timeout time.Duration, mcp *protocol.MCPBinding) (*Stream, error) {
+func (h *Hub) Execute(ctx context.Context, ag protocol.Agent, sessionID, prompt, nativeSession string, timeout time.Duration, mcp *protocol.MCPBinding) (*Stream, error) {
 	c := h.connFor(ag.ID)
 	if c == nil {
 		return nil, fmt.Errorf("%w: agent %q has no runner connection", protocol.ErrOffline, ag.Name)
@@ -146,6 +146,7 @@ func (h *Hub) Execute(ctx context.Context, ag protocol.Agent, prompt, nativeSess
 		Type:            protocol.FrameExecute,
 		RequestID:       reqID,
 		AgentName:       ag.Name,
+		SessionID:       sessionID,
 		Prompt:          prompt,
 		NativeSessionID: nativeSession,
 		DeadlineAt:      &deadline,

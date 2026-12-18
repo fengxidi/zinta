@@ -28,8 +28,6 @@ func init() {
 	})
 }
 
-type driver struct{}
-
 func (d *driver) Name() string { return "codex" }
 
 func (d *driver) Capabilities() adapter.Capabilities {

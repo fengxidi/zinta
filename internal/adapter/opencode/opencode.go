@@ -234,6 +234,9 @@ func (d *driver) streamJSON(ctx context.Context, cmd *exec.Cmd, stdout io.Reader
 				if ev.SessionID != "" {
 					sessionID = ev.SessionID
 				}
+				if ev.SessionID == "" {
+					ev.SessionID = sessionID
+				}
 				switch ev.Type {
 				case protocol.EventText:
 					full.WriteString(ev.Text)
@@ -260,7 +263,7 @@ func (d *driver) streamJSON(ctx context.Context, cmd *exec.Cmd, stdout io.Reader
 				msg = waitErr.Error()
 			}
 			if msg != "" {
-				yield(adapter.Event{Type: protocol.EventError, Text: "opencode: " + adapter.Truncate(msg, 2000)})
+				yield(adapter.Event{Type: protocol.EventError, Text: "opencode: " + adapter.Truncate(msg, 2000), SessionID: sessionID})
 				return
 			}
 			yield(adapter.Event{Type: protocol.EventResult, Text: full.String(), SessionID: sessionID})

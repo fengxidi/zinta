@@ -76,7 +76,7 @@ type Event struct {
 	ToolName   string    `json:"toolName,omitempty"`   // tool_call / tool_result
 	ToolCallID string    `json:"toolCallId,omitempty"` // correlates tool_call and tool_result
 	ToolStatus string    `json:"toolStatus,omitempty"` // running | completed | failed
-	SessionID  string    `json:"sessionId,omitempty"`  // result: native session id for backfill
+	SessionID  string    `json:"sessionId,omitempty"`  // native session id when known
 	Approval   *Approval `json:"approval,omitempty"`   // approval_request / approval_resolved
 	Seq        int       `json:"seq,omitempty"`        // 1-based position inside the turn
 	TurnID     string    `json:"turnId,omitempty"`

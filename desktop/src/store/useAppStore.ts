@@ -29,6 +29,13 @@ type Mode = 'local' | 'remote'
 type PageName = 'chat' | 'compare' | 'workspace' | 'agents' | 'keys' | 'settings'
 type ServiceState = 'idle' | 'starting' | 'ready' | 'error'
 
+interface AgentConversationState {
+  activeSessionId: string | null
+  messages: ChatMessage[]
+  streaming: boolean
+  activeTurnId: string | null
+}
+
 interface Notice {
   kind: 'info' | 'success' | 'error'
   text: string
@@ -51,6 +58,8 @@ interface AppState {
   agents: Agent[]
   selectedAgentId: string | null
   sessions: Session[]
+  sessionsByAgent: Record<string, Session[]>
+  conversations: Record<string, AgentConversationState>
   activeSessionId: string | null
   messages: ChatMessage[]
   streaming: boolean
@@ -130,7 +139,10 @@ export const useAppStore = create<AppState>((set, get) => {
     const client = clientFor(get())
     if (!client) return
     const page = await client.listSessions(agentId, 50)
-    if (get().selectedAgentId === agentId) set({ sessions: page.items })
+    set((state) => ({
+      sessionsByAgent: { ...state.sessionsByAgent, [agentId]: page.items },
+      ...(state.selectedAgentId === agentId ? { sessions: page.items } : {}),
+    }))
   }
 
   return {
@@ -150,6 +162,8 @@ export const useAppStore = create<AppState>((set, get) => {
     agents: [],
     selectedAgentId: null,
     sessions: [],
+    sessionsByAgent: {},
+    conversations: {},
     activeSessionId: null,
     messages: [],
     streaming: false,
@@ -204,8 +218,12 @@ export const useAppStore = create<AppState>((set, get) => {
           agents: [],
           selectedAgentId: null,
           sessions: [],
+          sessionsByAgent: {},
+          conversations: {},
           activeSessionId: null,
           messages: [],
+          streaming: false,
+          activeTurnId: null,
           keys: [],
         })
         await Promise.all([get().refreshAgents(), get().refreshKeys()])
@@ -247,7 +265,20 @@ export const useAppStore = create<AppState>((set, get) => {
         const me = await client.me()
         localStorage.setItem(MODE_KEY, 'remote')
         localStorage.setItem(PROFILE_KEY, profile.id)
-        set({ currentUser: me, serviceState: 'ready', agents: [], selectedAgentId: null, sessions: [], activeSessionId: null, messages: [], keys: [] })
+        set({
+          currentUser: me,
+          serviceState: 'ready',
+          agents: [],
+          selectedAgentId: null,
+          sessions: [],
+          sessionsByAgent: {},
+          conversations: {},
+          activeSessionId: null,
+          messages: [],
+          streaming: false,
+          activeTurnId: null,
+          keys: [],
+        })
         await Promise.all([get().refreshAgents(), get().refreshKeys()])
       } catch (error) {
         set({ serviceState: 'error', error: errText(error) })
@@ -278,14 +309,37 @@ export const useAppStore = create<AppState>((set, get) => {
       if (!client) return
       const page = await client.listAgents({ limit: 200 })
       const selected = get().selectedAgentId
-      set({
+      const nextSelected = selected && page.items.some((agent) => agent.id === selected) ? selected : null
+      set((state) => ({
         agents: page.items,
-        selectedAgentId: selected && page.items.some((agent) => agent.id === selected) ? selected : null,
-      })
+        selectedAgentId: nextSelected,
+        ...(nextSelected ? {} : {
+          sessions: [],
+          activeSessionId: null,
+          messages: [],
+          streaming: false,
+          activeTurnId: null,
+        }),
+      }))
     },
 
     selectAgent: async (id) => {
-      set({ selectedAgentId: id, activeSessionId: null, messages: [], sessions: [], page: 'chat' })
+      const state = get()
+      const conversations = { ...state.conversations }
+      if (state.selectedAgentId) {
+        conversations[state.selectedAgentId] = currentConversation(state)
+      }
+      const next = conversations[id] ?? emptyConversation()
+      set({
+        selectedAgentId: id,
+        conversations,
+        sessions: state.sessionsByAgent[id] ?? [],
+        activeSessionId: next.activeSessionId,
+        messages: next.messages,
+        streaming: next.streaming,
+        activeTurnId: next.activeTurnId,
+        page: 'chat',
+      })
       try {
         await refreshSessions(id)
       } catch (error) {
@@ -293,11 +347,32 @@ export const useAppStore = create<AppState>((set, get) => {
       }
     },
 
-    newSession: () => set({ activeSessionId: null, messages: [], activeTurnId: null, streaming: false }),
+    newSession: () => {
+      const state = get()
+      const agentId = state.selectedAgentId
+      if (!agentId) return
+      if (state.streaming) {
+        notify('info', '当前任务仍在运行，请等待完成或先停止。')
+        return
+      }
+      set((current) => withConversation(current, agentId, emptyConversation()))
+    },
 
     openSession: async (id) => {
       const client = requireClient()
-      set({ activeSessionId: id, messages: [], streaming: false, activeTurnId: null })
+      const state = get()
+      const agentId = state.selectedAgentId
+      if (!agentId) return
+      if (state.streaming) {
+        notify('info', '当前任务仍在运行，请等待完成或先停止。')
+        return
+      }
+      set((current) => withConversation(current, agentId, {
+        activeSessionId: id,
+        messages: [],
+        streaming: false,
+        activeTurnId: null,
+      }))
       try {
         const page = await client.listTurns(id, 100)
         const turns = [...page.items].reverse().sort((a, b) => a.seq - b.seq)
@@ -321,24 +396,41 @@ export const useAppStore = create<AppState>((set, get) => {
           })
           targets.push({ turnId: turn.id, messageId, terminal })
         }
-        set({ messages })
+        const runningTurn = turns.find((turn) => !['done', 'error', 'canceled', 'timeout'].includes(turn.status))
+        set((current) => withConversation(current, agentId, {
+          activeSessionId: id,
+          messages,
+          streaming: Boolean(runningTurn),
+          activeTurnId: runningTurn?.id ?? null,
+        }))
         for (const target of targets) {
           try {
             const end = await client.turnEvents(target.turnId, {
               onEvent: (event) => {
-                updateMessage(set, target.messageId, (message) => applyChatEvent(message, event))
+                updateMessage(set, target.messageId, (message) => applyChatEvent(message, event), agentId)
               },
             })
             updateMessage(set, target.messageId, (message) => ({
               ...message,
               status: end ? statusFromEnd(end.status) : 'done',
-            }))
+            }), agentId)
           } catch (error) {
             updateMessage(set, target.messageId, (message) => ({
               ...message,
               status: 'error',
               content: `${message.content}\n\n${errText(error)}`.trim(),
-            }))
+            }), agentId)
+          }
+          if (runningTurn?.id === target.turnId) {
+            set((current) => {
+              const conversation = conversationFor(current, agentId)
+              if (conversation.activeTurnId !== target.turnId) return {}
+              return withConversation(current, agentId, {
+                ...conversation,
+                streaming: false,
+                activeTurnId: null,
+              })
+            })
           }
         }
       } catch (error) {
@@ -348,11 +440,19 @@ export const useAppStore = create<AppState>((set, get) => {
     },
 
     openAgentSession: async (agentId, sessionId) => {
+      const state = get()
+      const conversations = { ...state.conversations }
+      if (state.selectedAgentId) {
+        conversations[state.selectedAgentId] = currentConversation(state)
+      }
       set({
         selectedAgentId: agentId,
+        conversations,
+        sessions: state.sessionsByAgent[agentId] ?? [],
         activeSessionId: null,
-        sessions: [],
         messages: [],
+        streaming: false,
+        activeTurnId: null,
         page: 'chat',
       })
       await refreshSessions(agentId)
@@ -370,6 +470,8 @@ export const useAppStore = create<AppState>((set, get) => {
       const text = prompt.trim()
       if (!text) return
       const client = requireClient()
+      const currentConversation = conversationFor(state, agentId)
+      const activeSessionId = currentConversation.activeSessionId
       const userMessage: ChatMessage = { id: newId('u'), role: 'user', content: text, status: 'done' }
       const assistantId = newId('a')
       const assistantMessage: ChatMessage = {
@@ -378,60 +480,88 @@ export const useAppStore = create<AppState>((set, get) => {
         content: '',
         status: 'streaming',
       }
-      set((current) => ({
-        messages: [...current.messages, userMessage, assistantMessage],
-        streaming: true,
-        activeTurnId: null,
-      }))
+      set((current) => {
+        const conversation = conversationFor(current, agentId)
+        return withConversation(current, agentId, {
+          ...conversation,
+          messages: [...conversation.messages, userMessage, assistantMessage],
+          streaming: true,
+          activeTurnId: null,
+        })
+      })
 
       try {
         const handlers = {
           onMeta: (meta: { turnId: string; sessionId: string }) => {
-            set((current) => ({
-              activeTurnId: meta.turnId || null,
-              activeSessionId: meta.sessionId || current.activeSessionId,
-            }))
-            updateMessage(set, assistantId, (message) => ({ ...message, turnId: meta.turnId }))
+            set((current) => {
+              const conversation = conversationFor(current, agentId)
+              return withConversation(current, agentId, {
+                ...conversation,
+                activeTurnId: meta.turnId || conversation.activeTurnId,
+                activeSessionId: meta.sessionId || conversation.activeSessionId,
+              })
+            })
+            updateMessage(set, assistantId, (message) => ({ ...message, turnId: meta.turnId }), agentId)
           },
           onEvent: (event: Parameters<typeof applyChatEvent>[1]) => {
-            updateMessage(set, assistantId, (message) => applyChatEvent(message, event))
+            updateMessage(set, assistantId, (message) => applyChatEvent(message, event), agentId)
           },
         }
-        const result = state.activeSessionId
-          ? await client.streamSessionMessage(state.activeSessionId, text, handlers)
+        const result = activeSessionId
+          ? await client.streamSessionMessage(activeSessionId, text, handlers)
           : await client.streamAgentMessage(agentId, text, null, handlers)
         updateMessage(set, assistantId, (message) => ({
           ...message,
           status: statusFromEnd(result.end.status),
           turnId: result.meta.turnId,
-        }))
-        set({ activeSessionId: result.meta.sessionId || get().activeSessionId })
+        }), agentId)
+        set((current) => {
+          const conversation = conversationFor(current, agentId)
+          return withConversation(current, agentId, {
+            ...conversation,
+            activeSessionId: result.meta.sessionId || conversation.activeSessionId,
+            streaming: false,
+            activeTurnId: null,
+          })
+        })
         await refreshSessions(agentId).catch(() => undefined)
       } catch (error) {
         updateMessage(set, assistantId, (message) => ({
           ...message,
           status: 'error',
           content: message.content || `发送失败：${errText(error)}`,
-        }))
+        }), agentId)
         notify('error', errText(error))
       } finally {
-        set({ streaming: false, activeTurnId: null })
+        set((current) => {
+          const conversation = conversationFor(current, agentId)
+          if (!conversation.streaming) return {}
+          return withConversation(current, agentId, {
+            ...conversation,
+            streaming: false,
+            activeTurnId: null,
+          })
+        })
       }
     },
 
     cancelTurn: async () => {
-      const turnId = get().activeTurnId
-      if (!turnId) return
+      const state = get()
+      const agentId = state.selectedAgentId
+      const turnId = state.activeTurnId
+      if (!agentId || !turnId) return
       try {
         await requireClient().cancelTurn(turnId)
-        set((state) => ({
-          messages: state.messages.map((message) => ({
+        set((current) => {
+          const conversation = conversationFor(current, agentId)
+          const messages = conversation.messages.map((message) => ({
             ...message,
             approvals: message.approvals?.map((approval) => approval.status === 'pending' || approval.status === 'submitting'
               ? { ...approval, status: 'canceled' as const }
               : approval),
-          })),
-        }))
+          }))
+          return withConversation(current, agentId, { ...conversation, messages })
+        })
         notify('info', '已请求取消当前 Turn。')
       } catch (error) {
         notify('error', errText(error))
@@ -439,15 +569,19 @@ export const useAppStore = create<AppState>((set, get) => {
     },
 
     decideApproval: async (turnId, approvalId, decision, scope) => {
+      const agentId = get().selectedAgentId
+      if (!agentId) return
       const setState = (status: ApprovalEntry['status']) => {
-        set((state) => ({
-          messages: state.messages.map((message) => ({
+        set((current) => {
+          const conversation = conversationFor(current, agentId)
+          const messages = conversation.messages.map((message) => ({
             ...message,
             approvals: message.approvals?.map((approval) => approval.id === approvalId
               ? { ...approval, status, decision, scope }
               : approval),
-          })),
-        }))
+          }))
+          return withConversation(current, agentId, { ...conversation, messages })
+        })
       }
       setState('submitting')
       try {
@@ -541,12 +675,21 @@ export const useAppStore = create<AppState>((set, get) => {
         if (agent.status === 'online') break
       }
       await get().refreshAgents()
-      set({
-        selectedAgentId: agent.id,
-        activeSessionId: null,
-        sessions: [],
-        messages: [],
-        page: 'chat',
+      set((current) => {
+        const conversations = { ...current.conversations }
+        if (current.selectedAgentId) {
+          conversations[current.selectedAgentId] = currentConversation(current)
+        }
+        return {
+          conversations,
+          selectedAgentId: agent.id,
+          activeSessionId: null,
+          sessions: current.sessionsByAgent[agent.id] ?? [],
+          messages: [],
+          streaming: false,
+          activeTurnId: null,
+          page: 'chat',
+        }
       })
       if (agent.status !== 'online') {
         notify('info', 'Agent 已创建，但 Runner 尚未将其标记为在线，可稍后重试。')
@@ -597,9 +740,23 @@ export const useAppStore = create<AppState>((set, get) => {
           await client.cancelTurn(get().activeTurnId!).catch(() => undefined)
         }
         await client.deleteAgent(id, true)
-        if (get().selectedAgentId === id) {
-          set({ selectedAgentId: null, activeSessionId: null, messages: [], sessions: [] })
-        }
+        set((state) => {
+          const conversations = { ...state.conversations }
+          const sessionsByAgent = { ...state.sessionsByAgent }
+          delete conversations[id]
+          delete sessionsByAgent[id]
+          if (state.selectedAgentId !== id) return { conversations, sessionsByAgent }
+          return {
+            conversations,
+            sessionsByAgent,
+            selectedAgentId: null,
+            activeSessionId: null,
+            messages: [],
+            sessions: [],
+            streaming: false,
+            activeTurnId: null,
+          }
+        })
         await get().refreshAgents()
         notify('success', 'Agent 已删除。')
       } catch (error) {
@@ -658,12 +815,58 @@ export const useAppStore = create<AppState>((set, get) => {
   }
 })
 
+function emptyConversation(): AgentConversationState {
+  return {
+    activeSessionId: null,
+    messages: [],
+    streaming: false,
+    activeTurnId: null,
+  }
+}
+
+function currentConversation(state: AppState): AgentConversationState {
+  return {
+    activeSessionId: state.activeSessionId,
+    messages: state.messages,
+    streaming: state.streaming,
+    activeTurnId: state.activeTurnId,
+  }
+}
+
+function conversationFor(state: Pick<AppState, 'conversations'>, agentId: string): AgentConversationState {
+  return state.conversations[agentId] ?? emptyConversation()
+}
+
+function withConversation(
+  state: AppState,
+  agentId: string,
+  conversation: AgentConversationState,
+): Partial<AppState> {
+  const conversations = { ...state.conversations, [agentId]: conversation }
+  if (state.selectedAgentId !== agentId) return { conversations }
+  return {
+    conversations,
+    activeSessionId: conversation.activeSessionId,
+    messages: conversation.messages,
+    streaming: conversation.streaming,
+    activeTurnId: conversation.activeTurnId,
+  }
+}
+
 function updateMessage(
   set: (partial: Partial<AppState> | ((state: AppState) => Partial<AppState>)) => void,
   id: string,
   updater: (message: ChatMessage) => ChatMessage,
+  agentId?: string,
 ): void {
-  set((state) => ({ messages: state.messages.map((message) => message.id === id ? updater(message) : message) }))
+  set((state) => {
+    if (!agentId) {
+      return { messages: state.messages.map((message) => message.id === id ? updater(message) : message) }
+    }
+    const conversation = conversationFor(state, agentId)
+    const messages = conversation.messages.map((message) => message.id === id ? updater(message) : message)
+    return withConversation(state, agentId, { ...conversation, messages })
+  })
 }
 
 

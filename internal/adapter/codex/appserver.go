@@ -3,6 +3,8 @@ package codex
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,11 +23,130 @@ import (
 	"agentregistry/internal/protocol"
 )
 
-// appServerStream implements interactive turn execution through Codex's
-// bidirectional app-server protocol. Unlike `codex exec --json`, app-server
-// lets the client answer command/file/permission approval requests before the
-// native agent performs the action.
-func (d *driver) appServerStream(ctx context.Context, cfg adapter.Config, req adapter.ChatRequest) (iter.Seq[adapter.Event], error) {
+type driver struct {
+	mu      sync.Mutex
+	session *appServerSession
+}
+
+// Close stops the warm app-server owned by this driver.
+func (d *driver) Close() error {
+	d.mu.Lock()
+	s := d.session
+	d.session = nil
+	if s != nil && s.idleTimer != nil {
+		s.idleTimer.Stop()
+		s.idleTimer = nil
+	}
+	d.mu.Unlock()
+	if s != nil {
+		s.close()
+	}
+	return nil
+}
+
+func (d *driver) clearIdleTimerLocked(s *appServerSession) {
+	if s != nil && s.idleTimer != nil {
+		s.idleTimer.Stop()
+		s.idleTimer = nil
+	}
+}
+
+func (d *driver) armIdleClose(s *appServerSession) {
+	d.mu.Lock()
+	if d.session != s {
+		d.mu.Unlock()
+		return
+	}
+	d.clearIdleTimerLocked(s)
+	var timer *time.Timer
+	timer = time.AfterFunc(appServerIdleTimeout, func() {
+		d.mu.Lock()
+		if d.session != s || s.idleTimer != timer {
+			d.mu.Unlock()
+			return
+		}
+		d.session = nil
+		s.idleTimer = nil
+		d.mu.Unlock()
+		s.close()
+	})
+	s.idleTimer = timer
+	d.mu.Unlock()
+}
+
+const appServerIdleTimeout = 5 * time.Minute
+
+type appServerSession struct {
+	cmd        *exec.Cmd
+	client     *appServerClient
+	stderr     *tailBuffer
+	procCancel context.CancelFunc
+	nativeID   string
+	signature  string
+	idleTimer  *time.Timer // guarded by driver.mu
+	closeOnce  sync.Once
+}
+
+func (s *appServerSession) alive() bool {
+	if s == nil || s.client == nil {
+		return false
+	}
+	select {
+	case <-s.client.done:
+		return false
+	default:
+		return true
+	}
+}
+
+func (s *appServerSession) matches(nativeID, signature string) bool {
+	return s != nil && s.alive() && s.nativeID == nativeID && s.signature == signature
+}
+
+func (s *appServerSession) close() {
+	s.closeOnce.Do(func() {
+		s.client.close()
+		s.procCancel()
+		if s.cmd.Process != nil {
+			_ = syscall.Kill(-s.cmd.Process.Pid, syscall.SIGKILL)
+		}
+		// Let the stdout reader observe EOF before Wait closes the pipe.
+		select {
+		case <-s.client.done:
+		case <-time.After(2 * time.Second):
+		}
+		_ = s.cmd.Wait()
+	})
+}
+
+func appServerMCPKey(binding *protocol.MCPBinding) string {
+	if binding == nil || binding.URL == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(binding.URL + "\x00" + binding.Token + "\x00" + binding.AgentID))
+	return hex.EncodeToString(sum[:])
+}
+
+func appServerSessionSignature(cfg adapter.Config, req adapter.ChatRequest) string {
+	raw, _ := json.Marshal(struct {
+		Binary  string   `json:"binary"`
+		Workdir string   `json:"workdir"`
+		Model   string   `json:"model"`
+		Policy  string   `json:"policy"`
+		Args    []string `json:"args"`
+		MCP     string   `json:"mcp,omitempty"`
+	}{
+		Binary:  cfg.String("binary", "codex"),
+		Workdir: cfg.String("workdir", ""),
+		Model:   cfg.String("model", ""),
+		Policy:  cfg.String("approvalPolicy", "ask"),
+		Args:    cfg.StringSlice("args"),
+		MCP:     appServerMCPKey(req.MCP),
+	})
+	return string(raw)
+}
+
+func startAppServerSession(ctx context.Context, cfg adapter.Config, req adapter.ChatRequest, signature string) (*appServerSession, error) {
 	bin := cfg.String("binary", "codex")
 	workdir, err := adapter.Workdir("codex", cfg.String("workdir", ""))
 	if err != nil {
@@ -36,10 +157,9 @@ func (d *driver) appServerStream(ctx context.Context, cfg adapter.Config, req ad
 	}
 
 	args := append(codexMCPArgs(req), "app-server", "--stdio")
-	// Keep extra flags usable for advanced Codex configuration. The normal
-	// quick-start path only needs the structured thread parameters below.
 	args = append(args, cfg.StringSlice("args")...)
-	cmd := exec.CommandContext(ctx, bin, args...)
+	procCtx, procCancel := context.WithCancel(context.Background())
+	cmd := exec.CommandContext(procCtx, bin, args...)
 	if req.MCP != nil && req.MCP.Token != "" {
 		cmd.Env = adapter.EnvWithValue(os.Environ(), adapter.MCPTokenEnv, req.MCP.Token)
 	}
@@ -55,131 +175,193 @@ func (d *driver) appServerStream(ctx context.Context, cfg adapter.Config, req ad
 
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
-		return nil, fmt.Errorf("codex app-server stdin: %w", err)
+		procCancel()
+		return nil, fmt.Errorf("stdin: %w", err)
 	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		return nil, fmt.Errorf("codex app-server stdout: %w", err)
+		_ = stdin.Close()
+		procCancel()
+		return nil, fmt.Errorf("stdout: %w", err)
 	}
-	var stderr tailBuffer
-	cmd.Stderr = &stderr
+	stderr := &tailBuffer{}
+	cmd.Stderr = stderr
+	if err := cmd.Start(); err != nil {
+		procCancel()
+		return nil, fmt.Errorf("start: %w", err)
+	}
 
-	policy := cfg.String("approvalPolicy", "ask")
-	model := cfg.String("model", "")
+	client := newAppServerClient(procCtx, stdin, stdout, req.Approve, cfg.String("approvalPolicy", "ask"))
+	client.startReader()
+	session := &appServerSession{
+		cmd: cmd, client: client, stderr: stderr,
+		procCancel: procCancel, signature: signature,
+	}
+	if _, err := client.call(ctx, "initialize", map[string]any{
+		"clientInfo": map[string]any{
+			"name": "agent-registry", "title": "Agent Registry Desktop", "version": protocol.Version,
+		},
+		"capabilities": nil,
+	}); err != nil {
+		session.close()
+		return nil, fmt.Errorf("initialize: %s", withAppServerStderr(err, stderr))
+	}
+	if err := client.notify("initialized", nil); err != nil {
+		session.close()
+		return nil, fmt.Errorf("initialized: %w", err)
+	}
+
+	approvalPolicy, reviewer, sandbox := appServerPolicy(cfg.String("approvalPolicy", "ask"))
+	threadParams := map[string]any{
+		"cwd":               workdir,
+		"approvalPolicy":    approvalPolicy,
+		"approvalsReviewer": reviewer,
+		"sandbox":           sandbox,
+	}
+	if model := cfg.String("model", ""); model != "" {
+		threadParams["model"] = model
+	}
+	var threadID string
+	if req.NativeSessionID != "" {
+		resume := cloneMap(threadParams)
+		resume["threadId"] = req.NativeSessionID
+		if raw, err := client.call(ctx, "thread/resume", resume); err == nil {
+			threadID = appServerThreadID(raw)
+		}
+	}
+	if threadID == "" {
+		raw, err := client.call(ctx, "thread/start", threadParams)
+		if err != nil {
+			session.close()
+			return nil, fmt.Errorf("thread/start: %s", withAppServerStderr(err, stderr))
+		}
+		threadID = appServerThreadID(raw)
+		if threadID == "" {
+			session.close()
+			return nil, errors.New("thread/start returned no thread id")
+		}
+	}
+	client.setThreadID(threadID)
+	session.nativeID = threadID
+	return session, nil
+}
+
+func (d *driver) dropSession(s *appServerSession) {
+	d.mu.Lock()
+	if d.session == s {
+		d.session = nil
+	}
+	d.clearIdleTimerLocked(s)
+	d.mu.Unlock()
+	s.close()
+}
+
+// appServerStream implements interactive turn execution through Codex's
+// bidirectional app-server protocol. A warm process is reused for consecutive
+// turns of the same native session; any mismatch or dead process is replaced.
+func (d *driver) appServerStream(ctx context.Context, cfg adapter.Config, req adapter.ChatRequest) (iter.Seq[adapter.Event], error) {
+	signature := appServerSessionSignature(cfg, req)
+	d.mu.Lock()
+	if d.session != nil {
+		d.clearIdleTimerLocked(d.session)
+	}
+	if d.session != nil && !d.session.matches(req.NativeSessionID, signature) {
+		old := d.session
+		d.session = nil
+		d.mu.Unlock()
+		old.close()
+		d.mu.Lock()
+	}
+	s := d.session
+	d.mu.Unlock()
 
 	return func(yield func(adapter.Event) bool) {
-		if err := cmd.Start(); err != nil {
-			yield(adapter.Event{Type: protocol.EventError, Text: "codex app-server: " + err.Error()})
-			return
-		}
-
-		client := newAppServerClient(ctx, stdin, stdout, req.Approve, policy)
-		client.startReader()
-		defer func() {
-			client.close()
-			if cmd.Process != nil {
-				_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-			}
-			_ = cmd.Wait()
-		}()
-
-		if _, err := client.call(ctx, "initialize", map[string]any{
-			"clientInfo": map[string]any{
-				"name": "agent-registry", "title": "Agent Registry Desktop", "version": protocol.Version,
-			},
-			"capabilities": nil,
-		}); err != nil {
-			client.emitError("codex app-server initialize: " + withAppServerStderr(err, &stderr))
-			return
-		}
-		if err := client.notify("initialized", nil); err != nil {
-			client.emitError("codex app-server initialized: " + err.Error())
-			return
-		}
-
-		approvalPolicy, reviewer, sandbox := appServerPolicy(policy)
-		threadParams := map[string]any{
-			"cwd":               workdir,
-			"approvalPolicy":    approvalPolicy,
-			"approvalsReviewer": reviewer,
-			"sandbox":           sandbox,
-		}
-		if model != "" {
-			threadParams["model"] = model
-		}
-
-		var threadID string
-		if req.NativeSessionID != "" {
-			resume := cloneMap(threadParams)
-			resume["threadId"] = req.NativeSessionID
-			if raw, err := client.call(ctx, "thread/resume", resume); err == nil {
-				threadID = appServerThreadID(raw)
-			}
-		}
-		if threadID == "" {
-			raw, err := client.call(ctx, "thread/start", threadParams)
+		if s == nil {
+			var err error
+			s, err = startAppServerSession(ctx, cfg, req, signature)
 			if err != nil {
-				client.emitError("codex app-server thread/start: " + withAppServerStderr(err, &stderr))
+				if ctx.Err() == nil {
+					yield(adapter.Event{Type: protocol.EventError, Text: "codex app-server: " + err.Error()})
+				}
 				return
 			}
-			threadID = appServerThreadID(raw)
-			if threadID == "" {
-				client.emitError("codex app-server thread/start returned no thread id")
-				return
-			}
+			d.mu.Lock()
+			d.session = s
+			d.mu.Unlock()
+		} else {
+			s.client.setApprovalCallback(req.Approve)
 		}
-		client.setThreadID(threadID)
+		s.client.beginTurn(ctx)
 
-		raw, err := client.call(ctx, "turn/start", map[string]any{
-			"threadId": threadID,
+		raw, err := s.client.call(ctx, "turn/start", map[string]any{
+			"threadId": s.nativeID,
 			"input": []any{map[string]any{
 				"type": "text", "text": req.Prompt, "text_elements": []any{},
 			}},
 		})
 		if err != nil {
-			client.emitError("codex app-server turn/start: " + withAppServerStderr(err, &stderr))
+			msg := "codex app-server turn/start: " + withAppServerStderr(err, s.stderr)
+			yield(adapter.Event{Type: protocol.EventError, Text: adapter.Truncate(msg, 2000), SessionID: s.nativeID})
+			if !s.alive() {
+				d.dropSession(s)
+			} else {
+				d.armIdleClose(s)
+			}
 			return
 		}
-		client.setTurnID(appServerTurnID(raw))
+		s.client.setTurnID(appServerTurnID(raw))
 
 		for {
 			select {
-			case ev := <-client.events:
+			case ev := <-s.client.events:
+				if ev.SessionID == "" {
+					ev.SessionID = s.nativeID
+				}
 				if !yield(ev) {
+					d.dropSession(s)
 					return
 				}
 				if ev.Type == protocol.EventResult || ev.Type == protocol.EventError {
+					if !s.alive() {
+						d.dropSession(s)
+					} else {
+						d.armIdleClose(s)
+					}
 					return
 				}
-			case <-client.done:
+			case <-s.client.done:
 				for {
 					select {
-					case ev := <-client.events:
+					case ev := <-s.client.events:
+						if ev.SessionID == "" {
+							ev.SessionID = s.nativeID
+						}
 						if !yield(ev) {
+							d.dropSession(s)
 							return
 						}
 						if ev.Type == protocol.EventResult || ev.Type == protocol.EventError {
+							d.dropSession(s)
 							return
 						}
 					default:
 						if ctx.Err() != nil {
+							d.dropSession(s)
 							return
 						}
 						msg := "codex app-server connection closed"
-						if err := client.errOrClosed(); err != nil {
+						if err := s.client.errOrClosed(); err != nil {
 							msg += ": " + err.Error()
-						} else if tail := stderr.String(); tail != "" {
+						} else if tail := s.stderr.String(); tail != "" {
 							msg += ": " + tail
 						}
-						yield(adapter.Event{Type: protocol.EventError, Text: adapter.Truncate(msg, 2000)})
+						yield(adapter.Event{Type: protocol.EventError, Text: adapter.Truncate(msg, 2000), SessionID: s.nativeID})
+						d.dropSession(s)
 						return
 					}
 				}
 			case <-ctx.Done():
-				// CommandContext kills the whole process group. Closing stdin
-				// first lets app-server record the turn as interrupted when it
-				// observes EOF.
-				client.closeInput()
+				d.dropSession(s)
 				return
 			}
 		}
@@ -226,11 +408,13 @@ func appServerTurnID(raw json.RawMessage) string {
 }
 
 type appServerClient struct {
-	ctx     context.Context
-	in      io.WriteCloser
-	out     *bufio.Reader
-	approve func(context.Context, adapter.Approval) (protocol.ApprovalDecision, error)
-	policy  string
+	ctx    context.Context // process lifetime
+	in     io.WriteCloser
+	out    *bufio.Reader
+	policy string
+
+	approveMu sync.RWMutex
+	approve   func(context.Context, adapter.Approval) (protocol.ApprovalDecision, error)
 
 	writeMu sync.Mutex
 	nextID  atomic.Int64
@@ -247,6 +431,7 @@ type appServerClient struct {
 	stateMu     sync.RWMutex
 	threadID    string
 	turnID      string
+	turnCtx     context.Context
 	sawDelta    bool
 	sawThinking bool
 	closeOnce   sync.Once
@@ -273,10 +458,66 @@ func newAppServerClient(ctx context.Context, in io.WriteCloser, out io.Reader, a
 		out:     bufio.NewReaderSize(out, 256<<10),
 		approve: approve,
 		policy:  policy,
+		turnCtx: ctx,
 		pending: map[string]chan appServerMessage{},
 		events:  make(chan adapter.Event, 128),
 		done:    make(chan struct{}),
 	}
+}
+
+func (c *appServerClient) setApprovalCallback(approve func(context.Context, adapter.Approval) (protocol.ApprovalDecision, error)) {
+	c.approveMu.Lock()
+	c.approve = approve
+	c.approveMu.Unlock()
+}
+
+func (c *appServerClient) approvalCallback() func(context.Context, adapter.Approval) (protocol.ApprovalDecision, error) {
+	c.approveMu.RLock()
+	defer c.approveMu.RUnlock()
+	return c.approve
+}
+
+func (c *appServerClient) beginTurn(ctx context.Context) {
+	c.stateMu.Lock()
+	c.turnID = ""
+	c.turnCtx = ctx
+	c.sawDelta = false
+	c.sawThinking = false
+	c.stateMu.Unlock()
+}
+
+func (c *appServerClient) currentTurnContext() context.Context {
+	c.stateMu.RLock()
+	ctx := c.turnCtx
+	c.stateMu.RUnlock()
+	if ctx == nil {
+		return c.ctx
+	}
+	return ctx
+}
+
+func (c *appServerClient) noteDelta() {
+	c.stateMu.Lock()
+	c.sawDelta = true
+	c.stateMu.Unlock()
+}
+
+func (c *appServerClient) noteThinking() {
+	c.stateMu.Lock()
+	c.sawThinking = true
+	c.stateMu.Unlock()
+}
+
+func (c *appServerClient) sawDeltaValue() bool {
+	c.stateMu.RLock()
+	defer c.stateMu.RUnlock()
+	return c.sawDelta
+}
+
+func (c *appServerClient) sawThinkingValue() bool {
+	c.stateMu.RLock()
+	defer c.stateMu.RUnlock()
+	return c.sawThinking
 }
 
 func (c *appServerClient) startReader() {
@@ -399,6 +640,11 @@ func (c *appServerClient) ids() (string, string) {
 }
 
 func (c *appServerClient) emit(ev adapter.Event) {
+	if ev.SessionID == "" {
+		if threadID, _ := c.ids(); threadID != "" {
+			ev.SessionID = threadID
+		}
+	}
 	select {
 	case c.events <- ev:
 	case <-c.done:
@@ -431,7 +677,7 @@ func (c *appServerClient) handleNotification(m appServerMessage) {
 			Delta string `json:"delta"`
 		}
 		if json.Unmarshal(m.Params, &p) == nil && p.Delta != "" {
-			c.sawDelta = true
+			c.noteDelta()
 			c.emit(adapter.Event{Type: protocol.EventText, Text: p.Delta})
 		}
 	case "item/reasoning/summaryTextDelta", "item/reasoning/textDelta":
@@ -439,7 +685,7 @@ func (c *appServerClient) handleNotification(m appServerMessage) {
 			Delta string `json:"delta"`
 		}
 		if json.Unmarshal(m.Params, &p) == nil && p.Delta != "" {
-			c.sawThinking = true
+			c.noteThinking()
 			c.emit(adapter.Event{Type: protocol.EventThinking, Text: p.Delta})
 		}
 	case "item/started", "item/completed":
@@ -452,7 +698,7 @@ func (c *appServerClient) handleNotification(m appServerMessage) {
 		// app-server performs item lifecycle notifications through these
 		// methods; emit tool calls once and let the UI fold them.
 		if p.Item.Type == "agentMessage" {
-			if m.Method == "item/completed" && p.Item.Text != "" && !c.sawDelta {
+			if m.Method == "item/completed" && p.Item.Text != "" && !c.sawDeltaValue() {
 				// Deltas normally carry the text. Keeping the final item as a
 				// fallback avoids losing the answer when no deltas were sent.
 				c.emit(adapter.Event{Type: protocol.EventText, Text: p.Item.Text})
@@ -460,7 +706,7 @@ func (c *appServerClient) handleNotification(m appServerMessage) {
 			return
 		}
 		if p.Item.Type == "reasoning" {
-			if m.Method == "item/completed" && !c.sawThinking {
+			if m.Method == "item/completed" && !c.sawThinkingValue() {
 				text := strings.Join(p.Item.Summary, "\n")
 				if text == "" {
 					text = strings.Join(p.Item.Content, "\n")
@@ -507,6 +753,7 @@ func (c *appServerClient) handleNotification(m appServerMessage) {
 		_ = json.Unmarshal(m.Params, &p)
 		if p.ThreadID != "" {
 			threadID = p.ThreadID
+			c.setThreadID(p.ThreadID)
 		}
 		if p.Turn.Status == "completed" {
 			c.emit(adapter.Event{Type: protocol.EventResult, SessionID: threadID})
@@ -660,10 +907,11 @@ func (c *appServerClient) decision(approval protocol.Approval) protocol.Approval
 	if c.policy == "never" || c.policy == "ai" {
 		return protocol.ApprovalAccept
 	}
-	if c.approve == nil {
+	approve := c.approvalCallback()
+	if approve == nil {
 		return protocol.ApprovalDecline
 	}
-	decision, err := c.approve(c.ctx, approval)
+	decision, err := approve(c.currentTurnContext(), approval)
 	if err != nil {
 		return protocol.ApprovalCancel
 	}

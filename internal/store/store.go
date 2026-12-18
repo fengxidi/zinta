@@ -103,9 +103,10 @@ type Store interface {
 	MaxTurnSeq(ctx context.Context, sessionID string) (int, error)
 	MarkTurnStarted(ctx context.Context, id string, at time.Time) error
 	FinishTurn(ctx context.Context, id, status, errMsg string, events, textLen int, at time.Time) error
-	// FinishTurnAndSession settles a turn and, on success, its session rollup
-	// in one transaction so a crash can never leave a done turn without the
-	// matching session counters / native session id.
+	// FinishTurnAndSession settles a turn and its session rollup in one
+	// transaction. Successful turns advance the session turn counter; any
+	// terminal outcome persists a newly discovered native session id so a
+	// failed or canceled turn can still be continued.
 	FinishTurnAndSession(ctx context.Context, turnID, sessionID, status, errMsg string, events, textLen int, at time.Time, nativeSessionID string) error
 
 	// Turn events (durable replay, design §7.1.4)
