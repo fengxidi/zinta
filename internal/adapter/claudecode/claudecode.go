@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"iter"
+	"os"
 	"os/exec"
 	"strings"
 	"syscall"
@@ -118,6 +119,7 @@ func (d *driver) ChatStream(ctx context.Context, cfg adapter.Config, req adapter
 	case "never":
 		args = append(args, "--dangerously-skip-permissions")
 	}
+	args = append(args, claudeMCPArgs(req)...)
 	if model := cfg.String("model", ""); model != "" {
 		args = append(args, "--model", model)
 	}
@@ -131,6 +133,9 @@ func (d *driver) ChatStream(ctx context.Context, cfg adapter.Config, req adapter
 	}
 
 	cmd := exec.CommandContext(ctx, bin, args...)
+	if req.MCP != nil && req.MCP.Token != "" {
+		cmd.Env = adapter.EnvWithValue(os.Environ(), adapter.MCPTokenEnv, req.MCP.Token)
+	}
 	cmd.Dir = workdir
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error {
@@ -191,6 +196,32 @@ func (d *driver) ChatStream(ctx context.Context, cfg adapter.Config, req adapter
 			yield(adapter.Event{Type: protocol.EventError, Text: "claudecode: " + adapter.Truncate(msg, 2000)})
 		}
 	}, nil
+}
+
+func claudeMCPArgs(req adapter.ChatRequest) []string {
+	if req.MCP == nil || req.MCP.URL == "" {
+		return nil
+	}
+	server := map[string]any{"type": "http", "url": req.MCP.URL}
+	headers := map[string]any{}
+	if req.MCP.Token != "" {
+		headers["Authorization"] = "Bearer ${" + adapter.MCPTokenEnv + "}"
+	}
+	if req.MCP.AgentID != "" {
+		headers[protocol.MCPAgentIDHeader] = req.MCP.AgentID
+	}
+	if len(headers) > 0 {
+		server["headers"] = headers
+	}
+	payload, err := json.Marshal(map[string]any{
+		"mcpServers": map[string]any{adapter.MCPRegistryServerName: server},
+	})
+	if err != nil {
+		return nil
+	}
+	// String options that accept multiple values must be joined with "=" here;
+	// otherwise Claude consumes the prompt positional argument as another descriptor.
+	return []string{"--mcp-config=" + string(payload)}
 }
 
 // sdkMessage is the subset of claude stream-json events we consume.

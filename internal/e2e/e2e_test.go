@@ -434,13 +434,17 @@ func TestUIServed(t *testing.T) {
 
 // authTransport attaches the bearer token to every MCP request.
 type authTransport struct {
-	base  http.RoundTripper
-	token string
+	base    http.RoundTripper
+	token   string
+	agentID string
 }
 
 func (a *authTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	r2 := r.Clone(r.Context())
 	r2.Header.Set("Authorization", "Bearer "+a.token)
+	if a.agentID != "" {
+		r2.Header.Set(protocol.MCPAgentIDHeader, a.agentID)
+	}
 	return a.base.RoundTrip(r2)
 }
 

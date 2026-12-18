@@ -15,6 +15,9 @@ export type IconName =
   | 'close'
   | 'check'
   | 'terminal'
+  | 'workspace'
+  | 'merge'
+  | 'compare'
   | 'shield'
   | 'chevron-down'
   | 'send'
@@ -36,6 +39,9 @@ const paths: Record<IconName, ReactNode> = {
   close: <path d="m6 6 12 12M18 6 6 18" />,
   check: <path d="m5 12.5 4.2 4.2L19 7" />,
   terminal: <><path d="m5 7 4.5 5L5 17M11 17h8" /></>,
+  workspace: <><circle cx="6" cy="6" r="2" /><circle cx="6" cy="18" r="2" /><circle cx="18" cy="8" r="2" /><path d="M6 8v8M8 8h4a4 4 0 0 0 4-4" /><path d="M8 18h4a4 4 0 0 0 4-4v-4" /></>,
+  merge: <><circle cx="7" cy="5" r="2" /><circle cx="7" cy="19" r="2" /><circle cx="17" cy="12" r="2" /><path d="M7 7v10M9 7h2a4 4 0 0 1 4 4v0M9 17h2a4 4 0 0 0 4-4v-1" /></>,
+  compare: <><rect x="3.5" y="4" width="7" height="16" rx="1.5" /><rect x="13.5" y="4" width="7" height="16" rx="1.5" /><path d="M7 9h0M17 15h0" /></>,
   shield: <><path d="M12 3.5 19 6v5.4c0 4.4-2.8 7.7-7 9.1-4.2-1.4-7-4.7-7-9.1V6l7-2.5Z" /><path d="m9 12 2 2 4-4" /></>,
   'chevron-down': <path d="m7 9 5 5 5-5" />,
   send: <><path d="m4 12 15-7-4 15-4-6-7-2Z" /><path d="m11 14 8-9" /></>,

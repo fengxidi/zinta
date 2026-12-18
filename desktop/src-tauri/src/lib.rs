@@ -13,6 +13,9 @@ use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State};
 use tauri_plugin_dialog::DialogExt;
 
+mod terminal;
+mod workspace;
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 struct ReadyInfo {
@@ -470,8 +473,11 @@ mod tests {
 
 pub fn run() {
     let manager = ServiceManager::default();
+    let terminal_manager = terminal::TerminalManager::default();
+    let terminal_manager_for_exit = terminal_manager.clone();
     let app = tauri::Builder::default()
         .manage(manager)
+        .manage(terminal_manager)
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.show();
@@ -488,16 +494,27 @@ pub fn run() {
             runner_control,
             load_profiles,
             save_profiles,
-            pick_directory
+            pick_directory,
+            workspace::git_workspace_open,
+            workspace::git_worktree_create,
+            workspace::git_worktree_remove,
+            workspace::git_diff_snapshot,
+            workspace::git_merge_into,
+            workspace::git_merge_abort,
+            terminal::terminal_start,
+            terminal::terminal_write,
+            terminal::terminal_resize,
+            terminal::terminal_stop
         ])
         .build(tauri::generate_context!())
         .expect("failed to build Agent Registry desktop application");
 
-    app.run(|app_handle, event| {
+    app.run(move |app_handle, event| {
         if matches!(event, RunEvent::Exit | RunEvent::ExitRequested { .. }) {
             if let Some(manager) = app_handle.try_state::<ServiceManager>() {
                 let _ = manager.stop();
             }
+            terminal_manager_for_exit.stop_all();
         }
     });
 }

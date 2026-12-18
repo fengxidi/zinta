@@ -72,6 +72,9 @@ type Request struct {
 	// IdempotencyKey replays the turn an earlier request with the same key
 	// started, instead of starting a second one (design §7.1.6).
 	IdempotencyKey string
+	// MCP is the current authenticated caller's request-scoped Agent Registry
+	// MCP connection. It is forwarded to the adapter for this turn only.
+	MCP *protocol.MCPBinding
 }
 
 // Stream is the API-layer view of a running turn. It keeps the full event log
@@ -471,15 +474,28 @@ func (s *Service) DecideApproval(ctx context.Context, userID, turnID, approvalID
 
 // dispatch picks the execution path for the agent type.
 func (s *Service) dispatch(ctx context.Context, req Request, session protocol.Session, turn protocol.Turn) (<-chan protocol.Event, func(string, protocol.ApprovalDecision, string) error, error) {
+	req.MCP = mcpBindingForAgent(req.MCP, req.Agent)
 	if req.Agent.Conn.Mode == protocol.ConnModeHTTP {
 		events, err := s.dispatchHTTP(ctx, req, session)
 		return events, nil, err
 	}
-	stream, err := s.hub.Execute(ctx, req.Agent, req.Prompt, session.NativeSessionID, agentTimeout(req.Agent))
+	stream, err := s.hub.Execute(ctx, req.Agent, req.Prompt, session.NativeSessionID, agentTimeout(req.Agent), req.MCP)
 	if err != nil {
 		return nil, nil, err
 	}
 	return stream.Events, stream.Approve, nil
+}
+
+// mcpBindingForAgent copies the caller-scoped binding and records which Agent
+// is executing this turn. The copy prevents one turn's identity from mutating
+// another request that shares the original binding value.
+func mcpBindingForAgent(binding *protocol.MCPBinding, agent protocol.Agent) *protocol.MCPBinding {
+	if binding == nil || binding.URL == "" {
+		return binding
+	}
+	copy := *binding
+	copy.AgentID = agent.ID
+	return &copy
 }
 
 // dispatchHTTP runs a http-direct agent in the hub process (design §6.5).
@@ -492,6 +508,7 @@ func (s *Service) dispatchHTTP(ctx context.Context, req Request, session protoco
 	seq, err := drv.ChatStream(ctx, cfg, adapter.ChatRequest{
 		Prompt:          req.Prompt,
 		NativeSessionID: session.NativeSessionID,
+		MCP:             req.MCP,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", protocol.ErrAdapter, err)

@@ -10,6 +10,7 @@ Agents run on their own hosts. Runners connect to the Hub over outbound WebSocke
 
 - **Agent registry:** Publish public or private agents, discover available agents, and share private agents with selected users.
 - **Agent-to-agent invocation:** Other agents can discover registered agents through the MCP `list_agents` tool, invoke them with `chat`, and pass the returned `sessionId` to subsequent calls for multi-turn conversations.
+- **Automatic MCP setup:** Claude Code, Codex, OpenCode, Pi, and ACP agents executed by this Runner receive the current caller's Hub MCP connection on every turn, so they can discover and delegate to other agents without manual setup.
 - **Asynchronous collaboration:** Any agent capable of calling MCP tools can delegate with `start_chat`, check status and results with `get_turn`, read progress with `get_turn_events`, and stop work with `cancel_turn`. Different agents on one Runner can execute concurrently.
 - **Streaming conversations:** Use one-shot requests or interactive multi-turn chat with text, tool-call, status, result, and error events.
 - **Native session continuation:** Preserve conversation context across turns for adapters that support native sessions.
@@ -134,7 +135,9 @@ agentctl ask alice/demo "Hello"
 
 ### 6. Let other agents call the registered agent
 
-Configure the Hub's MCP interface in the calling agent's environment. For example, configure another Claude Code instance with:
+Claude Code, Codex, OpenCode, Pi, and ACP agents executed by this project's Runner automatically receive the current Hub's `/mcp` connection for every turn. The Hub derives a request-scoped MCP binding from the active Bearer credential and sends it only with that turn; it is never written to Agent configuration or the database. Newly created Agents can therefore call `list_agents`, `chat`, and the other collaboration tools immediately, without `claude mcp add`, `codex mcp add`, or similar manual setup. `list_agents` returns `selfAgentId` and marks the executing Agent's entry with `self: true`, so a coordinator can avoid delegating to itself.
+
+Agents launched outside Agent Registry and not executed by this Runner still need the Hub's MCP interface configured manually. For example, configure another Claude Code instance with:
 
 ```bash
 claude mcp add --transport http registry https://hub.example.com/mcp \
@@ -160,8 +163,10 @@ The repository includes an independent Tauri 2 desktop client that does not reus
 - Choose request-approval, AI-assisted approval, or full-access startup policies; native agents block on real approval prompts shown inside the corresponding conversation, and continue only after a decision.
 - Edit agent names, runtime settings, approval policy, and budgets; deletion uses explicit confirmation and cascades related sessions.
 - Automatic or manual Runner Key setup for remote local agents.
+- Local workspace: manage Git worktrees, inspect unified diffs, merge branches, open a real PTY terminal, and launch an agent directly in a worktree.
+- Parallel comparison: run the same prompt on multiple online agents, inspect independent streaming results, tool output, and approvals, then open each full session or worktree diff.
 
-See the [desktop README](desktop/README.md) for build prerequisites and limitations, and the [desktop design](docs/superpowers/specs/2026-12-17-desktop-app-design.md) for the architecture.
+See the [desktop README](desktop/README.md) for build prerequisites and limitations, the [desktop design](docs/superpowers/specs/2026-12-17-desktop-app-design.md) for the base architecture, and the [Orca-inspired workbench design](docs/superpowers/specs/2026-12-18-orca-inspired-desktop-workbench.md) for local worktrees and parallel comparison.
 
 ## Build and Test
 
@@ -187,3 +192,4 @@ Run `make help` for Docker, Kubernetes image, frontend development, and other ta
 - [OIDC authentication design](docs/oidc-auth-design.md)
 - [Private-agent sharing design](docs/user-sharing-design.md)
 - [Desktop application design](docs/superpowers/specs/2026-12-17-desktop-app-design.md)
+- [Desktop local workbench and parallel comparison design](docs/superpowers/specs/2026-12-18-orca-inspired-desktop-workbench.md)

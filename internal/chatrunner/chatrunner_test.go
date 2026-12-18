@@ -3,9 +3,11 @@ package chatrunner
 import (
 	"context"
 	"errors"
+	"iter"
 	"testing"
 	"time"
 
+	"agentregistry/internal/adapter"
 	"agentregistry/internal/protocol"
 	"agentregistry/internal/store"
 )
@@ -245,5 +247,67 @@ func TestDecideApprovalChecksTurnOwner(t *testing.T) {
 	}
 	if err := svc.DecideApproval(ctx, u1.ID, turn.ID, "ap-1", protocol.ApprovalAccept, "once"); err != nil {
 		t.Fatalf("owner decision: %v", err)
+	}
+}
+
+type mcpCaptureDriver struct {
+	got chan *protocol.MCPBinding
+}
+
+func (d *mcpCaptureDriver) Name() string                  { return "mcp-capture" }
+func (d *mcpCaptureDriver) Validate(adapter.Config) error { return nil }
+func (d *mcpCaptureDriver) Detect(context.Context, adapter.Config) (adapter.DetectInfo, error) {
+	return adapter.DetectInfo{}, nil
+}
+func (d *mcpCaptureDriver) Capabilities() adapter.Capabilities {
+	return adapter.Capabilities{Streaming: true}
+}
+func (d *mcpCaptureDriver) ChatStream(_ context.Context, _ adapter.Config, req adapter.ChatRequest) (iter.Seq[adapter.Event], error) {
+	d.got <- req.MCP
+	return func(yield func(adapter.Event) bool) {
+		yield(adapter.Event{Type: protocol.EventResult, Text: "ok"})
+	}, nil
+}
+
+func TestHTTPDirectTurnReceivesMCPBinding(t *testing.T) {
+	t.Parallel()
+	typeName := protocol.NewID("mcp-http")
+	driver := &mcpCaptureDriver{got: make(chan *protocol.MCPBinding, 1)}
+	adapter.Register(typeName, func(adapter.Config) (adapter.Driver, error) { return driver, nil })
+
+	ctx := context.Background()
+	st := store.NewMem()
+	svc := New(st, nil, nil)
+	now := protocol.Now()
+	user := protocol.User{ID: "u-mcp", Name: "mcp", CreatedAt: now}
+	agent := protocol.Agent{
+		ID: "ag-mcp", Name: "agent", OwnerID: user.ID, Type: typeName,
+		Conn: protocol.Conn{Mode: protocol.ConnModeHTTP}, Status: protocol.StatusOnline,
+		CreatedAt: now, UpdatedAt: now,
+	}
+	if err := st.CreateUser(ctx, user); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CreateAgent(ctx, agent); err != nil {
+		t.Fatal(err)
+	}
+	binding := &protocol.MCPBinding{URL: "https://hub.example/mcp", Token: "caller-token", AgentID: "ag-caller"}
+	stream, _, err := svc.Start(ctx, Request{User: user, Agent: agent, Prompt: "discover", MCP: binding})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state := stream.Wait(); state.Status != protocol.TurnDone {
+		t.Fatalf("turn state = %+v", state)
+	}
+	select {
+	case got := <-driver.got:
+		if got == nil || got.URL != binding.URL || got.Token != binding.Token || got.AgentID != agent.ID {
+			t.Fatalf("MCP binding = %+v", got)
+		}
+		if binding.AgentID != "ag-caller" {
+			t.Fatalf("original binding was mutated: %+v", binding)
+		}
+	default:
+		t.Fatal("adapter did not receive MCP binding")
 	}
 }

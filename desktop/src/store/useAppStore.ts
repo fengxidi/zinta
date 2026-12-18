@@ -13,6 +13,7 @@ import type {
 import { HubClient, type UpdateAgentInput } from '../lib/api'
 import { buildNativeConfig, validateQuickAgent } from '../lib/agentPresets'
 import { applyChatEvent } from '../lib/chatEvents'
+import { initialTheme, themeMode, THEME_STORAGE_KEY, type Theme } from '../lib/themes'
 import {
   isDesktopRuntime,
   loadProfiles,
@@ -25,9 +26,8 @@ import {
 } from '../lib/tauri'
 
 type Mode = 'local' | 'remote'
-type PageName = 'chat' | 'agents' | 'keys' | 'settings'
+type PageName = 'chat' | 'compare' | 'workspace' | 'agents' | 'keys' | 'settings'
 type ServiceState = 'idle' | 'starting' | 'ready' | 'error'
-export type Theme = 'dark' | 'light'
 
 interface Notice {
   kind: 'info' | 'success' | 'error'
@@ -65,11 +65,11 @@ interface AppState {
   removeProfile: (id: string) => Promise<void>
   setPage: (page: PageName) => void
   setTheme: (theme: Theme) => void
-  toggleTheme: () => void
   refreshAgents: () => Promise<void>
   selectAgent: (id: string) => Promise<void>
   newSession: () => void
   openSession: (id: string) => Promise<void>
+  openAgentSession: (agentId: string, sessionId: string) => Promise<void>
   sendMessage: (prompt: string) => Promise<void>
   cancelTurn: () => Promise<void>
   decideApproval: (turnId: string, approvalId: string, decision: ApprovalDecision, scope?: 'once' | 'session') => Promise<void>
@@ -87,13 +87,7 @@ interface AppState {
 
 const MODE_KEY = 'agent-registry.desktop.mode'
 const PROFILE_KEY = 'agent-registry.desktop.profile'
-const THEME_KEY = 'agent-registry.desktop.theme'
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
-
-function initialTheme(): Theme {
-  if (typeof window === 'undefined') return 'dark'
-  return window.localStorage.getItem(THEME_KEY) === 'light' ? 'light' : 'dark'
-}
 
 function errText(error: unknown): string {
   if (error instanceof Error) return error.message
@@ -274,10 +268,10 @@ export const useAppStore = create<AppState>((set, get) => {
     setPage: (page) => set({ page }),
     setTheme: (theme) => {
       document.documentElement.dataset.theme = theme
-      window.localStorage.setItem(THEME_KEY, theme)
+      document.documentElement.dataset.mode = themeMode(theme)
+      window.localStorage.setItem(THEME_STORAGE_KEY, theme)
       set({ theme })
     },
-    toggleTheme: () => get().setTheme(get().theme === 'dark' ? 'light' : 'dark'),
 
     refreshAgents: async () => {
       const client = clientFor(get())
@@ -351,6 +345,18 @@ export const useAppStore = create<AppState>((set, get) => {
         notify('error', errText(error))
         throw error
       }
+    },
+
+    openAgentSession: async (agentId, sessionId) => {
+      set({
+        selectedAgentId: agentId,
+        activeSessionId: null,
+        sessions: [],
+        messages: [],
+        page: 'chat',
+      })
+      await refreshSessions(agentId)
+      await get().openSession(sessionId)
     },
 
     sendMessage: async (prompt) => {
@@ -676,3 +682,8 @@ function statusFromTurn(status: string): ChatMessage['status'] {
   return 'streaming'
 }
 
+
+
+export function hubClientForCurrentState(): HubClient | null {
+  return clientFor(useAppStore.getState())
+}

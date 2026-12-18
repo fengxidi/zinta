@@ -146,7 +146,9 @@ func TestConnectionLossCancelsActiveAndQueuedTurns(t *testing.T) {
 	}
 }
 
-type approvalTestDriver struct{}
+type approvalTestDriver struct {
+	mcp chan *protocol.MCPBinding
+}
 
 func (d *approvalTestDriver) Name() string                  { return "approval-test" }
 func (d *approvalTestDriver) Validate(adapter.Config) error { return nil }
@@ -157,6 +159,9 @@ func (d *approvalTestDriver) Capabilities() adapter.Capabilities {
 	return adapter.Capabilities{Streaming: true}
 }
 func (d *approvalTestDriver) ChatStream(ctx context.Context, _ adapter.Config, req adapter.ChatRequest) (iter.Seq[adapter.Event], error) {
+	if d.mcp != nil {
+		d.mcp <- req.MCP
+	}
 	return func(yield func(adapter.Event) bool) {
 		decision, err := req.Approve(ctx, adapter.Approval{
 			ID: "adapter-approval", Kind: "command", Title: "Run command", Command: "echo ok",
@@ -175,7 +180,8 @@ func (d *approvalTestDriver) ChatStream(ctx context.Context, _ adapter.Config, r
 
 func TestApprovalDecisionRoundTrip(t *testing.T) {
 	typeName := protocol.NewID("approval")
-	adapter.Register(typeName, func(adapter.Config) (adapter.Driver, error) { return &approvalTestDriver{}, nil })
+	driver := &approvalTestDriver{mcp: make(chan *protocol.MCPBinding, 1)}
+	adapter.Register(typeName, func(adapter.Config) (adapter.Driver, error) { return driver, nil })
 	agent := protocol.Agent{Name: "worker", Type: typeName, Conn: protocol.Conn{Mode: protocol.ConnModeWS}}
 	upgrader := websocket.Upgrader{}
 	connected := make(chan *websocket.Conn, 1)
@@ -203,7 +209,10 @@ func TestApprovalDecisionRoundTrip(t *testing.T) {
 	ws := <-connected
 	t.Cleanup(func() { _ = ws.Close() })
 
-	if err := ws.WriteJSON(protocol.Frame{Type: protocol.FrameExecute, RequestID: "rq-approval", AgentName: agent.Name, Prompt: "go"}); err != nil {
+	if err := ws.WriteJSON(protocol.Frame{
+		Type: protocol.FrameExecute, RequestID: "rq-approval", AgentName: agent.Name, Prompt: "go",
+		MCPURL: "https://hub.example/mcp", MCPToken: "caller-token", MCPAgentID: "ag-worker",
+	}); err != nil {
 		t.Fatal(err)
 	}
 	var approvalID string
@@ -251,5 +260,13 @@ func TestApprovalDecisionRoundTrip(t *testing.T) {
 	}
 	if !sawResolved || !sawResult {
 		t.Fatalf("resolved=%v result=%v", sawResolved, sawResult)
+	}
+	select {
+	case mcp := <-driver.mcp:
+		if mcp == nil || mcp.URL != "https://hub.example/mcp" || mcp.Token != "caller-token" || mcp.AgentID != "ag-worker" {
+			t.Fatalf("runner MCP binding = %+v", mcp)
+		}
+	default:
+		t.Fatal("runner did not pass MCP binding to adapter")
 	}
 }

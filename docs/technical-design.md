@@ -819,9 +819,9 @@ mux.Handle("/mcp", authMiddleware(h))     // 与 REST 同一 Bearer 中间件
     "type":  { "type": "string", "description": "按 adapter 类型过滤(可选)" }
   }, "additionalProperties": false }
 // list_agents —— 输出(text content 内 JSON)
-{ "agents": [
+{ "selfAgentId": "ag-k3f9d2", "agents": [
     { "id": "ag-k3f9d2", "name": "pony/claude-main", "type": "claudecode",
-      "status": "online", "description": "通用编码助手" } ] }
+      "status": "online", "description": "通用编码助手", "self": true } ] }
 
 // get_agent —— 输入
 { "type": "object", "properties": {
@@ -830,7 +830,7 @@ mux.Handle("/mcp", authMiddleware(h))     // 与 REST 同一 Bearer 中间件
 // get_agent —— 输出
 { "id": "ag-k3f9d2", "name": "pony/claude-main", "type": "claudecode",
   "status": "online", "visibility": "public", "description": "通用编码助手",
-  "lastCheck": { "at": "...", "ok": true, "detail": "" } }
+  "self": true, "lastCheck": { "at": "...", "ok": true, "detail": "" } }
 
 // chat —— 输入
 { "type": "object", "properties": {
@@ -877,6 +877,26 @@ MCP 规范要求 HTTP 传输支持 OAuth;T3 Code 的 `/mcp` 就是"服务端即�
 - **吊销**:`POST /oauth/revoke`(RFC 7009)按 token 值把 `revoked` 置真,未知 token 也回 200;令牌本身只存 sha256。
 - **审计**:`oauth_client_registered`、`oauth_token_issued` 写入 `audit_log`;同意页 token 校验失败记 `auth_fail`。
 - 限制:授权码/令牌都是不透明随机串(32 字节 base64url),不做 JWT;单 hub 部署下由 SQL Store 唯一键保证一次性;多副本部署需要把限流/连接态一起外移(§12)。
+
+#### 8.3 Agent 执行时自动注入 MCP
+
+> 本节是现有设计 §8 之上的增量实现，不改变 `list_agents` / `chat` 等工具和 Bearer scope 的语义。
+
+为了让由本项目 Runner 执行的 Agent 开箱即可发现、调用其他 Agent，Hub 对每一轮对话做**请求级 MCP 注入**：
+
+1. REST 与 MCP 请求进入 `authUser` 后，从当前 `Authorization: Bearer <token>` 与对外 base URL 构造 `protocol.MCPBinding{URL:"<base>/mcp", Token:"<token>"}`。
+2. binding 经 `chatrunner.Request.MCP`、Runner WebSocket `execute` 帧（`mcpUrl` / `mcpToken` / `mcpAgentId`）传入 `adapter.ChatRequest.MCP`；`chatrunner` 把当前目标 Agent 的 ID 写成 `AgentID`，它只属于当前 Turn，不进入 Agent `conn.native`、数据库或持久化会话。
+3. 适配器把它作为**额外的**原生 MCP Server（固定名称 `agent-registry`）注入本轮进程：
+   - Claude Code：`--mcp-config=<JSON>`，header 使用 `${AGENT_REGISTRY_MCP_TOKEN}`，明文 Token 仅在子进程环境。
+   - Codex：`-c mcp_servers.agent-registry.url=...` 与 `bearer_token_env_var=AGENT_REGISTRY_MCP_TOKEN`。
+   - OpenCode：合并 `OPENCODE_CONFIG_CONTENT`；交互审批模式（ACP）通过 `session/new` 的 `mcpServers` 注入。
+   - ACP：`session/new` / `session/load` 的 `mcpServers` 使用 `{type:"http", name, url, headers:[...]}`。
+   - Pi：无内置 MCP，使用每轮 `0600` 临时扩展桥接 Streamable HTTP；Token 走环境变量，Turn 结束清理文件。
+4. Adapter 在 Registry MCP 请求中附带 `X-Agent-Registry-Agent-ID: <AgentID>`。Hub 的 `list_agents` 用该 ID 返回顶层 `selfAgentId` 并在对应条目上设置 `self:true`，`get_agent` 也对自身返回 `self:true`；该头只用于识别，不参与授权，scope 仍由 Bearer Token 决定。
+5. 嵌套 MCP 调用继续转发当前请求的 binding，并对下游 Agent 重新写入其自身 ID，因此 A 委派 B、B 再发现 C 时 B 能识别自己，调用仍保持同一用户身份和 scope；Hub 不提升权限。REST 对话、MCP 对话、本地 Hub 与远程 Hub 复用同一链路。
+6. 直接连接 Hub、但不是由本项目 Runner 启动的外部 Agent 不受此注入影响，仍需按 §8 手工配置。
+
+安全性：`MCPToken` 只存在请求上下文、Runner 帧与子进程环境中，不写日志/数据库；它等同于本次请求携带的 Bearer 凭证，Turn 结束即丢弃。
 
 ## 9. 安全模型
 
@@ -1247,6 +1267,28 @@ type HubMetrics struct {
 - 单实例内存计数即可(重启清零可接受);限流状态无持久化与跨实例共享需求,不再引入 Redis 组件;未来多实例部署时抽 `Limiter` 接口换共享计数实现。
 - 令牌桶按需惰性补充(记录上次补充时间),不跑定时器;每 key 一条互斥计数,key 数上限 10k(LRU 淘汰)防内存膨胀。
 - 命中写审计(`chat`/`auth_fail` + `meta.reason=rate_limited`)并 WARN 日志;与 §9.3 的异常模式告警联动。
+
+## 18. 桌面端本地工作区与并行对比
+
+桌面端新增的 Orca-inspired 本地工作流由 Tauri/Rust 管理本机 Git 与 PTY，不扩展远程 Hub 的文件系统或命令执行 API。
+
+### 18.1 边界
+
+- Hub 仍是 Agent、Session、Turn、审批和权限的唯一权威。
+- `desktop/src-tauri/src/workspace.rs` 负责 Git Worktree、状态、Diff、Merge 和冲突检测；所有 Git 命令使用参数数组，不经过 shell 拼接。
+- `desktop/src-tauri/src/terminal.rs` 在 Linux 使用 `script(1)` 分配伪终端，通过 Tauri 事件发送输出；关闭面板或退出应用会结束子进程。
+- React 新增“工作区”和“并行对比”页面。工作区可通过 Quick Start 预填 `workdir`；并行对比通过现有 Hub REST/NDJSON 同时创建多个独立会话。
+- Worktree 创建目录限制在应用数据目录 `worktrees/<repo>/<branch-slug>` 下；分支名必须通过 `git check-ref-format`；目标有未提交改动时禁止合并；冲突不会自动覆盖或提交。
+- Diff 上限为 2 MiB；本地路径、Diff 和终端内容不发送到 Hub。
+
+### 18.2 验收重点
+
+- 创建 Worktree 不污染主工作区，可将其路径作为 Agent `conn.native.workdir`。
+- Diff 覆盖 tracked 的暂存/未暂存变更，并列出未跟踪文件；合并冲突可显示并中止。
+- 并行对比中每个 Agent 使用独立 Session，审批只在对应卡片出现并回传对应 Turn。
+- 远程模式下本地工作区能力仍只作用于桌面机器，不绕过 Hub 权限。
+
+详细设计见 `docs/superpowers/specs/2026-12-18-orca-inspired-desktop-workbench.md`。
 
 ## 附录 A 术语表
 

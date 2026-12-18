@@ -8,11 +8,13 @@ package pi
 import (
 	"bufio"
 	"context"
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"iter"
+	"os"
 	"os/exec"
 	"strings"
 	"syscall"
@@ -21,6 +23,9 @@ import (
 	"agentregistry/internal/adapter"
 	"agentregistry/internal/protocol"
 )
+
+//go:embed mcp_extension.js
+var mcpExtensionSource []byte
 
 func init() {
 	adapter.Register("pi", func(cfg adapter.Config) (adapter.Driver, error) {
@@ -103,7 +108,20 @@ func (d *driver) ChatStream(ctx context.Context, cfg adapter.Config, req adapter
 		return nil, err
 	}
 
-	cmd := exec.CommandContext(ctx, bin, d.buildArgs(cfg, req)...)
+	extensionPath := ""
+	if req.MCP != nil && req.MCP.URL != "" {
+		extensionPath, err = writeMCPExtension()
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	cmd := exec.CommandContext(ctx, bin, d.buildArgsWithExtension(cfg, req, extensionPath)...)
+	if extensionPath != "" {
+		cmd.Env = adapter.EnvWithValue(os.Environ(), "AGENT_REGISTRY_MCP_URL", req.MCP.URL)
+		cmd.Env = adapter.EnvWithValue(cmd.Env, adapter.MCPTokenEnv, req.MCP.Token)
+		cmd.Env = adapter.EnvWithValue(cmd.Env, adapter.MCPAgentIDEnv, req.MCP.AgentID)
+	}
 	cmd.Dir = workdir
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error {
@@ -116,17 +134,57 @@ func (d *driver) ChatStream(ctx context.Context, cfg adapter.Config, req adapter
 	cmd.WaitDelay = 5 * time.Second
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
+		if extensionPath != "" {
+			_ = os.Remove(extensionPath)
+		}
 		return nil, err
 	}
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
 
-	return d.streamJSON(ctx, cmd, stdout, &stderr), nil
+	seq := d.streamJSON(ctx, cmd, stdout, &stderr)
+	return func(yield func(adapter.Event) bool) {
+		defer func() {
+			if extensionPath != "" {
+				_ = os.Remove(extensionPath)
+			}
+		}()
+		seq(yield)
+	}, nil
 }
 
 // buildArgs constructs the pi invocation. Prompt is separated by "--" so a
 // leading dash is never parsed as a flag.
 func (d *driver) buildArgs(cfg adapter.Config, req adapter.ChatRequest) []string {
+	return d.buildArgsWithExtension(cfg, req, "")
+}
+
+func writeMCPExtension() (string, error) {
+	f, err := os.CreateTemp("", "agent-registry-pi-mcp-*.js")
+	if err != nil {
+		return "", fmt.Errorf("pi: create MCP extension: %w", err)
+	}
+	path := f.Name()
+	cleanup := func() {
+		_ = f.Close()
+		_ = os.Remove(path)
+	}
+	if _, err := f.Write(mcpExtensionSource); err != nil {
+		cleanup()
+		return "", fmt.Errorf("pi: write MCP extension: %w", err)
+	}
+	if err := f.Chmod(0o600); err != nil {
+		cleanup()
+		return "", fmt.Errorf("pi: secure MCP extension: %w", err)
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(path)
+		return "", fmt.Errorf("pi: close MCP extension: %w", err)
+	}
+	return path, nil
+}
+
+func (d *driver) buildArgsWithExtension(cfg adapter.Config, req adapter.ChatRequest, extensionPath string) []string {
 	args := []string{"-p", "--mode", "json"}
 	if provider := cfg.String("provider", ""); provider != "" {
 		args = append(args, "--provider", provider)
@@ -139,6 +197,9 @@ func (d *driver) buildArgs(cfg adapter.Config, req adapter.ChatRequest) []string
 	}
 	if req.NativeSessionID != "" {
 		args = append(args, "--session-id", req.NativeSessionID)
+	}
+	if extensionPath != "" {
+		args = append(args, "--extension", extensionPath)
 	}
 	args = append(args, cfg.StringSlice("args")...)
 	args = append(args, "--", req.Prompt)

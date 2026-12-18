@@ -11,7 +11,24 @@ import (
 const (
 	MaxToolInputBytes  = 32 << 10
 	MaxToolOutputBytes = 64 << 10
+	// MCPRegistryServerName is the standard server key injected into agent
+	// runtimes. MCPTokenEnv is used by adapters that keep secrets out of argv.
+	MCPRegistryServerName = "agent-registry"
+	MCPTokenEnv           = "AGENT_REGISTRY_MCP_TOKEN"
+	MCPAgentIDEnv         = "AGENT_REGISTRY_AGENT_ID"
 )
+
+// EnvWithValue replaces (or adds) one environment variable in base.
+func EnvWithValue(base []string, key, value string) []string {
+	prefix := key + "="
+	out := make([]string, 0, len(base)+1)
+	for _, entry := range base {
+		if !strings.HasPrefix(entry, prefix) {
+			out = append(out, entry)
+		}
+	}
+	return append(out, prefix+value)
+}
 
 // JSONText renders a protocol JSON value for human-readable tool arguments or
 // output. Strings are returned directly, content-block arrays are concatenated,

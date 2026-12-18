@@ -87,6 +87,10 @@ type DetectInfo struct {
 type ChatRequest struct {
 	Prompt          string
 	NativeSessionID string // empty = new session; else continue
+	// MCP is a request-scoped Agent Registry MCP connection. It is additional
+	// to any MCP servers configured by the user and is never persisted in the
+	// agent record.
+	MCP *protocol.MCPBinding
 	// Approve blocks until a human (or the configured approval policy) has
 	// decided an agent permission request. Adapters that support native
 	// interactive approval call it before performing the privileged action.

@@ -55,16 +55,63 @@ func TestRunnerNestedMCPChat(t *testing.T) {
 	coordinator := h.registerCollaborationAgent("coordinator", &collaborationDriver{
 		stream: func(ctx context.Context, req adapter.ChatRequest) iter.Seq[adapter.Event] {
 			return func(yield func(adapter.Event) bool) {
+				if req.MCP == nil || req.MCP.URL == "" || req.MCP.Token == "" || req.MCP.AgentID == "" {
+					yield(adapter.Event{Type: protocol.EventError, Text: "runner did not inject registry MCP binding"})
+					return
+				}
 				ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 				defer cancel()
 				c := mcp.NewClient(&mcp.Implementation{Name: "coordinator", Version: "test"}, nil)
-				hc := &http.Client{Transport: &authTransport{base: http.DefaultTransport, token: h.userToken}}
-				session, err := c.Connect(ctx, &mcp.StreamableClientTransport{Endpoint: h.srv.URL + "/mcp", HTTPClient: hc}, nil)
+				hc := &http.Client{Transport: &authTransport{base: http.DefaultTransport, token: req.MCP.Token, agentID: req.MCP.AgentID}}
+				session, err := c.Connect(ctx, &mcp.StreamableClientTransport{Endpoint: req.MCP.URL, HTTPClient: hc}, nil)
 				if err != nil {
 					yield(adapter.Event{Type: protocol.EventError, Text: err.Error()})
 					return
 				}
 				defer session.Close()
+				listed, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "list_agents", Arguments: map[string]any{}})
+				if err != nil {
+					yield(adapter.Event{Type: protocol.EventError, Text: "list_agents: " + err.Error()})
+					return
+				}
+				if listed.IsError {
+					yield(adapter.Event{Type: protocol.EventError, Text: "list_agents: " + toolText(listed)})
+					return
+				}
+				var listOut struct {
+					SelfAgentID string `json:"selfAgentId"`
+					Agents      []struct {
+						ID   string `json:"id"`
+						Self bool   `json:"self"`
+					} `json:"agents"`
+				}
+				if err := json.Unmarshal([]byte(toolText(listed)), &listOut); err != nil {
+					yield(adapter.Event{Type: protocol.EventError, Text: err.Error()})
+					return
+				}
+				selfMarked := false
+				for _, ag := range listOut.Agents {
+					if ag.ID == req.MCP.AgentID && ag.Self {
+						selfMarked = true
+					}
+				}
+				if listOut.SelfAgentID != req.MCP.AgentID || !selfMarked {
+					yield(adapter.Event{Type: protocol.EventError, Text: "list_agents did not identify the executing agent"})
+					return
+				}
+				selfRes, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "get_agent", Arguments: map[string]any{"agent": req.MCP.AgentID}})
+				if err != nil {
+					yield(adapter.Event{Type: protocol.EventError, Text: "get_agent self: " + err.Error()})
+					return
+				}
+				var selfOut struct {
+					ID   string `json:"id"`
+					Self bool   `json:"self"`
+				}
+				if selfRes.IsError || json.Unmarshal([]byte(toolText(selfRes)), &selfOut) != nil || selfOut.ID != req.MCP.AgentID || !selfOut.Self {
+					yield(adapter.Event{Type: protocol.EventError, Text: "get_agent did not identify the executing agent"})
+					return
+				}
 				res, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "chat", Arguments: map[string]any{"agent": worker.ID, "prompt": req.Prompt}})
 				if err != nil {
 					yield(adapter.Event{Type: protocol.EventError, Text: "nested call: " + err.Error()})

@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"iter"
+	"os"
 	"os/exec"
 	"strings"
 	"syscall"
@@ -120,6 +121,9 @@ func (d *driver) ChatStream(ctx context.Context, cfg adapter.Config, req adapter
 	args := d.buildArgs(cfg, req, isOpencode)
 
 	cmd := exec.CommandContext(ctx, bin, args...)
+	if req.MCP != nil && req.MCP.URL != "" {
+		cmd.Env = opencodeMCPEnv(req.MCP)
+	}
 	cmd.Dir = workdir
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error {
@@ -141,6 +145,35 @@ func (d *driver) ChatStream(ctx context.Context, cfg adapter.Config, req adapter
 		return d.streamJSON(ctx, cmd, stdout, &stderr), nil
 	}
 	return d.streamPlain(ctx, cmd, stdout, &stderr), nil
+}
+
+func opencodeMCPEnv(binding *protocol.MCPBinding) []string {
+	content := map[string]any{}
+	if raw := os.Getenv("OPENCODE_CONFIG_CONTENT"); raw != "" {
+		_ = json.Unmarshal([]byte(raw), &content)
+	}
+	mcp, _ := content["mcp"].(map[string]any)
+	if mcp == nil {
+		mcp = map[string]any{}
+	}
+	server := map[string]any{"type": "remote", "url": binding.URL, "enabled": true}
+	headers := map[string]any{}
+	if binding.Token != "" {
+		headers["Authorization"] = "Bearer " + binding.Token
+	}
+	if binding.AgentID != "" {
+		headers[protocol.MCPAgentIDHeader] = binding.AgentID
+	}
+	if len(headers) > 0 {
+		server["headers"] = headers
+	}
+	mcp[adapter.MCPRegistryServerName] = server
+	content["mcp"] = mcp
+	raw, err := json.Marshal(content)
+	if err != nil {
+		return os.Environ()
+	}
+	return adapter.EnvWithValue(os.Environ(), "OPENCODE_CONFIG_CONTENT", string(raw))
 }
 
 // buildArgs constructs CLI arguments based on whether we're running

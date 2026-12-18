@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useAppStore } from './store/useAppStore'
 import { isDesktopRuntime, onServiceExit, onServiceLog } from './lib/tauri'
+import { themeMode } from './lib/themes'
 import { Sidebar } from './components/Sidebar'
 import { TopBar } from './components/TopBar'
 import { ChatView } from './components/ChatView'
@@ -9,6 +10,8 @@ import { KeysView } from './components/KeysView'
 import { SettingsView } from './components/SettingsView'
 import { QuickStartDialog } from './components/QuickStartDialog'
 import { ConnectionDialog } from './components/ConnectionDialog'
+import { WorkspaceView } from './components/WorkspaceView'
+import { CompareView } from './components/CompareView'
 
 export function App() {
   const {
@@ -25,11 +28,19 @@ export function App() {
     activateLocal,
   } = useAppStore()
   const [quickOpen, setQuickOpen] = useState(false)
+  const [quickWorkdir, setQuickWorkdir] = useState<string | null>(null)
+  const [workspaceRequest, setWorkspaceRequest] = useState<{ path: string; token: number } | null>(null)
   const [connectOpen, setConnectOpen] = useState(false)
   const bootStarted = useRef(false)
 
+  const openQuickStart = (workdir?: string) => {
+    setQuickWorkdir(workdir ?? null)
+    setQuickOpen(true)
+  }
+
   useLayoutEffect(() => {
     document.documentElement.dataset.theme = theme
+    document.documentElement.dataset.mode = themeMode(theme)
   }, [theme])
 
   useEffect(() => {
@@ -83,12 +94,12 @@ export function App() {
   return (
     <div className="app-shell">
       <Sidebar
-        onQuickStart={() => setQuickOpen(true)}
+        onQuickStart={() => openQuickStart()}
         onConnectRemote={() => setConnectOpen(true)}
       />
       <div className="main-shell">
         <TopBar
-          onQuickStart={() => setQuickOpen(true)}
+          onQuickStart={() => openQuickStart()}
           onConnectRemote={() => setConnectOpen(true)}
         />
         {(error || serviceState === 'error') && (
@@ -102,14 +113,38 @@ export function App() {
           </div>
         )}
         <main className="page-content">
-          {page === 'chat' && <ChatView onQuickStart={() => setQuickOpen(true)} />}
-          {page === 'agents' && <AgentsView onQuickStart={() => setQuickOpen(true)} />}
+          {page === 'chat' && <ChatView onQuickStart={() => openQuickStart()} />}
+          {page === 'compare' && (
+            <CompareView
+              onQuickStart={() => openQuickStart()}
+              onOpenSession={(agentId, sessionId) => {
+                void useAppStore.getState().openAgentSession(agentId, sessionId).catch(() => undefined)
+              }}
+              onOpenWorkspace={(path) => {
+                setWorkspaceRequest({ path, token: Date.now() })
+                useAppStore.getState().setPage('workspace')
+              }}
+            />
+          )}
+          {page === 'workspace' && (
+            <WorkspaceView
+              onQuickStart={(workdir) => openQuickStart(workdir)}
+              requestPath={workspaceRequest?.path}
+              requestToken={workspaceRequest?.token}
+            />
+          )}
+          {page === 'agents' && <AgentsView onQuickStart={() => openQuickStart()} />}
           {page === 'keys' && <KeysView />}
           {page === 'settings' && <SettingsView onConnectRemote={() => setConnectOpen(true)} />}
         </main>
       </div>
 
-      {quickOpen && <QuickStartDialog onClose={() => setQuickOpen(false)} />}
+      {quickOpen && (
+        <QuickStartDialog
+          initialWorkdir={quickWorkdir ?? undefined}
+          onClose={() => { setQuickOpen(false); setQuickWorkdir(null) }}
+        />
+      )}
       {connectOpen && <ConnectionDialog onClose={() => setConnectOpen(false)} />}
 
       {notice && (

@@ -8,6 +8,8 @@ interface SidebarProps {
 
 const navItems = [
   { id: 'chat', label: '对话', icon: 'chat' },
+  { id: 'compare', label: '并行对比', icon: 'compare' },
+  { id: 'workspace', label: '工作区', icon: 'workspace' },
   { id: 'agents', label: 'Agents', icon: 'agents' },
   { id: 'keys', label: 'API Keys', icon: 'key' },
   { id: 'settings', label: '设置', icon: 'settings' },
@@ -95,7 +97,7 @@ export function Sidebar({ onQuickStart, onConnectRemote }: SidebarProps) {
             onClick={() => selectAgent(agent.id)}
             title={agent.description || agent.name}
           >
-            <span className={`status-dot ${agent.status === 'online' ? 'online' : agent.status === 'disabled' ? 'error' : ''}`} />
+            <span className={`status-dot ${agent.status === 'online' ? 'online' : agent.status === 'disabled' ? 'disabled' : ''}`} />
             <span className="agent-name">
               <strong>{agent.name}</strong>
               <small>{agent.type}</small>

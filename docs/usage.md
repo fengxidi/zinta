@@ -148,7 +148,9 @@ agentctl version
 
 ## 4. 通过 MCP 组织 Agent 协作
 
-任何支持 Streamable HTTP MCP 工具调用的 Agent，都可以连接 Hub 的 `/mcp` 接口，发现其他 Agent、讨论方案和派发工作。调用方使用自己的凭证，无需安装 `agentctl`；被调用方需要先注册并保持可用。下面以 Claude Code 为配置示例：
+任何支持 Streamable HTTP MCP 工具调用的 Agent，都可以连接 Hub 的 `/mcp` 接口，发现其他 Agent、讨论方案和派发工作。调用方使用自己的凭证，无需安装 `agentctl`；被调用方需要先注册并保持可用。
+
+由本项目的 Runner 执行且适配器受支持时，Claude Code、Codex、OpenCode、Pi 和 ACP Agent 会自动接入当前 Hub `/mcp`：Hub 从本轮请求的 Bearer 凭证派生 MCP URL 与 Token，并只在内存和 Runner 控制帧中传给当前 Turn，不写入 Agent 配置或数据库。因此，通过桌面端快捷启动或 `agentctl register` 创建的这类 Agent 无需手工配置即可发现、调用其他 Agent。Pi 没有内置 MCP，Adapter 会在该轮临时加载一个桥接扩展；外部单独启动的 Agent 仍需手工配置。下面以外部 Claude Code 为配置示例：
 
 ```bash
 claude mcp add --transport http registry https://hub:7788/mcp \
@@ -159,8 +161,8 @@ claude mcp add --transport http registry https://hub:7788/mcp \
 
 | 工具 | 参数 | 返回 |
 | ---- | ---- | ---- |
-| `list_agents` | `owner?` `type?` | 可见 agent 摘要列表(需要 `mcp:read`) |
-| `get_agent` | `agent`(owner/name 或 id) | 单个 agent 元数据(需要 `mcp:read`) |
+| `list_agents` | `owner?` `type?` | 可见 agent 摘要列表，含 `selfAgentId` 和当前 Agent 条目的 `self:true`(需要 `mcp:read`) |
+| `get_agent` | `agent`(owner/name 或 id) | 单个 agent 元数据；当前 Agent 返回 `self:true`(需要 `mcp:read`) |
 | `chat` | `agent`、`prompt`、`sessionId?`、`idempotencyKey?` | 等待完整回复，返回 `{result, sessionId, turnId, status}` |
 | `start_chat` | `agent`、`prompt`、`sessionId?`、`idempotencyKey?` | 立即返回 `{turnId, sessionId, status, replayed}` |
 | `get_turn` | `turnId` | 当前状态、会话 ID，以及终态的 `result`、`error`、`resultTruncated`（如适用） |
@@ -213,11 +215,14 @@ Hub 内置管理面板(Vue3,静态资源已嵌入 agentctl 二进制),浏览器�
 
 `--config k=v` 传给对应驱动,均可省略(取默认值):
 
+> 上述原生 Agent 只要经由本项目 Runner 执行，每一轮都会自动注入当前调用者的 Hub MCP 连接，无需修改各自已有的 MCP 配置；详见 §4。
+
 | 类型 | 说明 | 配置项 |
 | ---- | ---- | ---- |
 | `claudecode` | Claude Code(headless stream-json) | `binary`(默认 claude)、`model`、`workdir`、`timeout`(默认 10m)、`args`(数组) |
 | `codex` | Codex CLI(非交互 JSONL) | `binary`(默认 codex)、`model`、`workdir`、`timeout`(默认 10m)、`args`(数组,≤32) |
 | `opencode` | opencode CLI(JSON 事件流) | `binary`(默认 opencode)、`model`(格式 provider/model)、`workdir`、`timeout`(默认 10m)、`args`(数组,≤32) |
+| `pi` | Pi CLI(JSON 事件流) | `binary`(默认 pi)、`provider`、`model`、`thinking`、`workdir`、`timeout`(默认 10m)、`args`(数组,≤32) |
 | `http` | 自托管 HTTP agent(OpenAI 兼容,`--mode http-direct`) | `baseUrl`(必填,默认取 `--endpoint`)、`apiKey`、`model`、`chatPath`(默认 `/v1/chat/completions`) |
 | `acp` | 任意 ACP(Agent Client Protocol)兼容 agent | `binary`(必填)、`args`(数组,≤32)、`workdir`、`permission`(`allow` 默认 / `deny`)、`timeout`(默认 10m) |
 | `mock` | 内置回显(演示/测试) | `delayMs`(分块延迟,默认 15) |
@@ -365,7 +370,24 @@ agentctl register my-opencode --type opencode --visibility public \
 - 每个 runner 可以用 `--claim-filter` 进一步限制它认领哪些 agent(正则匹配 agent 名称)。
 - 同一用户下的多个 runner 共享同一个 runner key(同一个 runner scope 账户),Hub 通过 runner binding 区分哪个 agent 归属哪个 runner。
 
-## 10. 相关文档
+## 10. 桌面端本地工作区与并行对比
+
+桌面端新增的 Worktree、Diff、Merge 和 PTY 能力只操作当前 Linux 桌面机器，不经过 Hub，也不把本机路径、Diff 或终端内容上传到远程服务。
+
+1. 进入“工作区”，选择一个本地 Git 仓库。
+2. 点击“新建”创建隔离 Worktree；输入新分支名，基线留空时使用当前 `HEAD`。
+3. 选中 Worktree 后可以：
+   - 点击“在此启动 Agent”，快捷启动弹窗会预填该 Worktree 路径；
+   - 查看已暂存、未暂存和未跟踪文件，以及统一 Diff；
+   - 点击“打开终端”，在真实 PTY 中运行 shell 命令；
+   - 点击“合并到主 Worktree”，把当前分支合并回主 Worktree。目标有未提交改动时会拒绝合并；冲突时显示冲突文件，可继续在终端解决或点击“中止合并”；
+   - 点击“移除这个 Worktree”，删除隔离目录但保留 Git 分支。
+4. 进入“并行对比”，选择至少两个在线 Agent 并输入同一提示。每个 Agent 使用自己的新会话，结果、思考、工具输出和审批分别显示在各自卡片中，并可独立停止。
+5. 并行任务完成后，可打开完整会话；如果 Agent 的配置包含本地 `workdir`，还可直接打开该目录的 Worktree Diff。
+
+远程模式下这些功能仍操作桌面本机。要使用某个 Worktree 启动 Agent，请通过现有的本地 Runner 连接到远程 Hub；远程机器上的 Agent 文件不会出现在本机 Diff 页面。
+
+## 11. 相关文档
 
 - 部署与运维:[deployment.md](deployment.md)
 - 登录认证设计:[github-auth-design.md](github-auth-design.md) / [oidc-auth-design.md](oidc-auth-design.md)

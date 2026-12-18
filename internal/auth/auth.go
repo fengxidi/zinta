@@ -76,6 +76,21 @@ func MCPAccessFrom(ctx context.Context) (MCPAccess, bool) {
 	return a, ok
 }
 
+type mcpBindingKey struct{}
+
+// WithMCPBinding attaches the current request's Agent Registry MCP endpoint,
+// bearer token, and optional executing Agent identity. It is used only for the
+// lifetime of one request/turn.
+func WithMCPBinding(ctx context.Context, binding protocol.MCPBinding) context.Context {
+	return context.WithValue(ctx, mcpBindingKey{}, binding)
+}
+
+// MCPBindingFrom returns the request-scoped Agent Registry MCP binding.
+func MCPBindingFrom(ctx context.Context) (protocol.MCPBinding, bool) {
+	binding, ok := ctx.Value(mcpBindingKey{}).(protocol.MCPBinding)
+	return binding, ok
+}
+
 // BearerToken extracts the token from an "Authorization: Bearer x" header.
 func BearerToken(header string) (string, bool) {
 	const prefix = "Bearer "

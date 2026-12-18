@@ -1,6 +1,8 @@
 package opencode
 
 import (
+	"encoding/json"
+	"strings"
 	"testing"
 
 	"agentregistry/internal/adapter"
@@ -174,6 +176,36 @@ func TestValidateRejectsShellMeta(t *testing.T) {
 	}
 	if err := d.Validate(mapConfig(map[string]any{"args": []any{"hello;world"}})); err == nil {
 		t.Fatal("expected shell meta in args to be rejected")
+	}
+}
+
+func TestRegistryMCPConfig(t *testing.T) {
+	t.Parallel()
+	env := opencodeMCPEnv(&protocol.MCPBinding{URL: "https://hub.example/mcp", Token: "secret", AgentID: "ag-self"})
+	var raw string
+	for _, entry := range env {
+		if strings.HasPrefix(entry, "OPENCODE_CONFIG_CONTENT=") {
+			raw = strings.TrimPrefix(entry, "OPENCODE_CONFIG_CONTENT=")
+		}
+	}
+	if raw == "" {
+		t.Fatal("OPENCODE_CONFIG_CONTENT was not set")
+	}
+	var cfg struct {
+		MCP map[string]struct {
+			Type    string            `json:"type"`
+			URL     string            `json:"url"`
+			Enabled bool              `json:"enabled"`
+			Headers map[string]string `json:"headers"`
+		} `json:"mcp"`
+	}
+	if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
+		t.Fatal(err)
+	}
+	server := cfg.MCP["agent-registry"]
+	if server.Type != "remote" || server.URL != "https://hub.example/mcp" || !server.Enabled ||
+		server.Headers["Authorization"] != "Bearer secret" || server.Headers[protocol.MCPAgentIDHeader] != "ag-self" {
+		t.Fatalf("mcp config = %+v", server)
 	}
 }
 

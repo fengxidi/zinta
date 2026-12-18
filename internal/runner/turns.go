@@ -77,6 +77,13 @@ func (r *Runner) decideApproval(f protocol.Frame) {
 	}
 }
 
+func mcpBinding(f protocol.Frame) *protocol.MCPBinding {
+	if f.MCPURL == "" {
+		return nil
+	}
+	return &protocol.MCPBinding{URL: f.MCPURL, Token: f.MCPToken, AgentID: f.MCPAgentID}
+}
+
 // requestApproval emits a durable approval_request event, blocks the adapter
 // until a decision arrives, then emits approval_resolved. Cancelling the turn
 // or losing the runner connection wakes the wait immediately.
@@ -168,6 +175,7 @@ func (r *Runner) execTurn(ctx context.Context, c *wsConn, f protocol.Frame, gate
 	}
 	seq, err := drv.ChatStream(ctx, cfg, adapter.ChatRequest{
 		Prompt: f.Prompt, NativeSessionID: f.NativeSessionID,
+		MCP: mcpBinding(f),
 		Approve: func(authCtx context.Context, approval protocol.Approval) (protocol.ApprovalDecision, error) {
 			return r.requestApproval(authCtx, c, f.RequestID, approval)
 		},

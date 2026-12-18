@@ -193,3 +193,63 @@ export interface ChatMessage {
   toolCalls?: ToolCallEntry[]
   approvals?: ApprovalEntry[]
 }
+
+export interface GitWorktree {
+  path: string
+  head: string
+  branch: string
+  isMain: boolean
+  isCurrent: boolean
+  isDetached: boolean
+  dirty: boolean
+  changedFiles: number
+  ahead?: number
+  behind?: number
+}
+
+export interface GitWorkspace {
+  repoPath: string
+  repoName: string
+  currentBranch: string
+  currentHead: string
+  worktrees: GitWorktree[]
+}
+
+export interface GitDiffFile {
+  path: string
+  oldPath?: string
+  status: string
+  additions: number
+  deletions: number
+  binary: boolean
+  untracked: boolean
+}
+
+export interface GitDiffSnapshot {
+  path: string
+  branch: string
+  head: string
+  clean: boolean
+  files: GitDiffFile[]
+  patch: string
+  truncated: boolean
+}
+
+export interface GitMergeResult {
+  ok: boolean
+  conflict: boolean
+  message: string
+  output: string
+  conflictFiles: string[]
+}
+
+export interface TerminalStartResult {
+  id: string
+  shell: string
+  cwd: string
+}
+
+export interface TerminalOutputEvent {
+  id: string
+  data: string
+}

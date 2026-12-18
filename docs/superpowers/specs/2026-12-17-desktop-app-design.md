@@ -212,6 +212,21 @@ Runner Key 是 profile 级凭证，不是每个 Agent 一份。同一条桌面 R
 5. 轮询 `GET /api/v1/agents/{id}`，等待状态变为 `online`。
 6. 成功后选中该 Agent 并直接进入 Chat 页面；若超时，保留 Agent 记录并提示用户查看 Runner 状态。
 
+### 6.3 自动接入当前 Hub MCP
+
+快捷启动的 Agent 不应要求用户手工执行 `claude mcp add`、`codex mcp add` 等命令。实现采用**请求级、单 Turn 注入**：
+
+1. Hub 的 `authUser` 从当前请求的 `Authorization: Bearer` 提取本轮调用者凭证，并派生 `MCPBinding{URL: <external-base>/mcp, Token: <bearer>}`。
+2. 该 binding 随 `chatrunner.Request`、Runner WebSocket `execute` 帧和 `adapter.ChatRequest` 传到当前 Turn；Chatrunner 写入当前目标 Agent ID，Adapter 以 `X-Agent-Registry-Agent-ID` 请求头回传。它不写入 `conn.native`、Agent 记录或持久化会话。
+3. 各适配器把 binding 合并进本轮原生 MCP 配置，同时保留用户已有 MCP 配置：
+   - Claude Code：每轮通过 `--mcp-config=...` 注入 HTTP MCP；Token 通过 `AGENT_REGISTRY_MCP_TOKEN` 环境变量展开，不进入 argv。
+   - Codex：每轮通过 `-c mcp_servers.agent-registry.url=...` 与 `bearer_token_env_var` 注入。
+   - OpenCode：每轮合并 `OPENCODE_CONFIG_CONTENT.mcp.agent-registry`；`ask` 模式走 ACP 的 `mcpServers`。
+   - ACP：在 `session/new` / `session/load` 的 `mcpServers` 中加入 HTTP Server 与 Authorization header。
+   - Pi：Pi 没有内置 MCP；Adapter 为当前 Turn 生成 `0600` 临时扩展并用 `--extension` 加载，桥接 Hub 的七个 MCP 工具；Token 仅通过环境变量提供，Turn 结束后删除临时文件。
+4. `list_agents` 返回顶层 `selfAgentId`，并在当前 Agent 对应的列表中设置 `self:true`；`get_agent` 对自身也返回 `self:true`。因此 Agent 能明确识别自己，不会把自身条目误认为可委派的下游 Agent。通过桌面端快捷启动或 `agentctl register` 创建并由本项目 Runner 执行的 Agent，可在任意一轮直接发现其他 Agent，并通过 `chat`、`start_chat` 等委派工作。调用权限仍严格等于当前 Turn 用户的 Token scope 与 Agent 可见性。
+5. 独立启动且不经过本 Runner 的外部 Agent 仍需手工配置 Hub `/mcp`。
+
 ## 7. 对话与 Turn
 
 桌面端直接使用现有 REST/NDJSON：
@@ -247,7 +262,7 @@ Runner Key 是 profile 级凭证，不是每个 Agent 一份。同一条桌面 R
 
 ## 8. 桌面 UI 信息架构
 
-视觉采用 **Graphite Workbench**，提供并持久化夜间与日间两套完整主题：夜间为钢蓝石墨分层表面与高对比暖白正文，日间为暖纸白表面与深色正文；两套主题共用暖琥珀主操作色、蓝色连接/在线状态和琥珀色审批状态。切换入口位于顶栏和设置页，主题选择写入本机 `localStorage`。所有操作图标使用统一描边 SVG；破坏性操作使用自定义确认弹窗，不使用浏览器原生 `confirm`。界面动效控制在 150–240ms，并支持 `prefers-reduced-motion`。
+视觉采用 **Quiet Workbench**，提供并持久化六套完整配色：夜间包含暖石墨、深海蓝、暮光紫，日间包含暖纸白、雾海蓝、砂岩橙。各主题保持统一的表面层级、圆角、间距和语义状态色，只替换背景、表面、主色、文字及状态强调色；所有组合均保证正文与关键操作的对比度。界面以 15px 为正文基准，元数据不小于 10px，避免低对比灰字与过密微排版；面板、输入框和表格采用统一的圆角与间距节奏。切换入口位于顶栏和设置页，主题选择写入本机 `localStorage`。所有操作图标使用统一描边 SVG；破坏性操作使用自定义确认弹窗，不使用浏览器原生 `confirm`。界面动效控制在 150–240ms，并支持 `prefers-reduced-motion`。
 
 左侧固定导航：
 
@@ -385,3 +400,7 @@ internal/cli/desktop.go
 ## 14. 交付边界
 
 本设计交付一个可构建的 Linux 桌面 MVP 和可独立运行的 Go Sidecar。真实 Claude Code/Codex/OpenCode/Pi 的在线执行依赖宿主已安装并登录对应 CLI；自动化测试使用 Go 适配器测试替身与 frontend 单元测试，不调用外部模型服务。
+
+## 15. 扩展：本地工作区与并行对比
+
+后续 Orca-inspired 本地工作流在保持本设计的 Hub 权威边界之上扩展：Tauri/Rust 管理本机 Git Worktree、Diff、Merge 和 PTY；React 增加“工作区”与“并行对比”页面；Agent 执行仍经现有 Hub REST/NDJSON，不新增远程文件系统 API。详见 `docs/superpowers/specs/2026-12-18-orca-inspired-desktop-workbench.md`。

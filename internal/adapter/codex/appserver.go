@@ -35,11 +35,14 @@ func (d *driver) appServerStream(ctx context.Context, cfg adapter.Config, req ad
 		workdir, _ = os.Getwd()
 	}
 
-	args := []string{"app-server", "--stdio"}
+	args := append(codexMCPArgs(req), "app-server", "--stdio")
 	// Keep extra flags usable for advanced Codex configuration. The normal
 	// quick-start path only needs the structured thread parameters below.
 	args = append(args, cfg.StringSlice("args")...)
 	cmd := exec.CommandContext(ctx, bin, args...)
+	if req.MCP != nil && req.MCP.Token != "" {
+		cmd.Env = adapter.EnvWithValue(os.Environ(), adapter.MCPTokenEnv, req.MCP.Token)
+	}
 	cmd.Dir = workdir
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error {

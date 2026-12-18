@@ -13,11 +13,15 @@ import { Icon } from './Icon'
 
 interface QuickStartDialogProps {
   onClose: () => void
+  initialWorkdir?: string
 }
 
-export function QuickStartDialog({ onClose }: QuickStartDialogProps) {
+export function QuickStartDialog({ onClose, initialWorkdir }: QuickStartDialogProps) {
   const { mode, profiles, activeProfileId, quickStart } = useAppStore()
-  const [input, setInput] = useState<QuickAgentInput>(() => defaultQuickAgent())
+  const [input, setInput] = useState<QuickAgentInput>(() => ({
+    ...defaultQuickAgent(),
+    ...(initialWorkdir ? { workdir: initialWorkdir } : {}),
+  }))
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 

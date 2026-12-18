@@ -1,6 +1,8 @@
 package pi
 
 import (
+	"os"
+	"strings"
 	"testing"
 
 	"agentregistry/internal/adapter"
@@ -200,4 +202,51 @@ func TestBuildArgs(t *testing.T) {
 
 func mapConfig(raw map[string]any) adapter.Config {
 	return adapter.Config{Raw: raw}
+}
+
+func TestBuildArgsWithMCPExtension(t *testing.T) {
+	t.Parallel()
+	d := &driver{}
+	cfg := mapConfig(map[string]any{"args": []any{"--approve"}})
+	got := d.buildArgsWithExtension(cfg, adapter.ChatRequest{Prompt: "hello"}, "/tmp/registry-mcp.js")
+	want := []string{
+		"-p", "--mode", "json",
+		"--extension", "/tmp/registry-mcp.js",
+		"--approve",
+		"--", "hello",
+	}
+	if len(got) != len(want) {
+		t.Fatalf("args = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("arg %d = %q, want %q", i, got[i], want[i])
+		}
+	}
+}
+
+func TestWriteMCPExtensionIsPrivateAndSecretFree(t *testing.T) {
+	t.Parallel()
+	path, err := writeMCPExtension()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Remove(path) })
+	st, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := st.Mode().Perm(); got != 0o600 {
+		t.Fatalf("mode = %o, want 600", got)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := string(raw)
+	for _, want := range []string{"agent_registry_list_agents", "agent_registry_chat", "AGENT_REGISTRY_MCP_TOKEN", "AGENT_REGISTRY_AGENT_ID", "X-Agent-Registry-Agent-ID"} {
+		if !strings.Contains(source, want) {
+			t.Fatalf("extension source missing %q", want)
+		}
+	}
 }

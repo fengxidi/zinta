@@ -28,6 +28,7 @@ export function ChatView({ onQuickStart }: ChatViewProps) {
   const [prompt, setPrompt] = useState('')
   const scrollRef = useRef<HTMLDivElement>(null)
   const selectedAgent = agents.find((agent) => agent.id === selectedAgentId)
+  const suggestions = ['梳理当前项目结构', '检查最近的改动', '运行测试并修复失败']
   useEffect(() => {
     scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: 'smooth' })
   }, [messages, streaming])
@@ -55,44 +56,66 @@ export function ChatView({ onQuickStart }: ChatViewProps) {
     <div className="chat-layout">
       <div className="chat-main panel">
         <div className="chat-toolbar">
-          <div className="field-inline">
-            <label>Agent</label>
-            <select
-              value={selectedAgentId ?? ''}
-              onChange={(event) => {
-                if (event.target.value) selectAgent(event.target.value)
-              }}
-            >
-              <option value="">选择 Agent</option>
-              {agents.map((agent) => (
-                <option key={agent.id} value={agent.id}>
-                  {agent.owner ? `${agent.owner}/` : ''}{agent.name} · {agent.status}
-                </option>
-              ))}
-            </select>
+          <div className="chat-agent-summary">
+            <span className={`chat-agent-mark ${selectedAgent?.type || 'none'}`}>
+              <Icon name="agents" size={18} />
+            </span>
+            <div className="chat-agent-copy">
+              <span className="chat-toolbar-kicker">当前 Agent</span>
+              <strong>{selectedAgent ? `${selectedAgent.owner ? `${selectedAgent.owner}/` : ''}${selectedAgent.name}` : '选择一个 Agent'}</strong>
+              <small>{selectedAgent ? `${selectedAgent.type} · ${selectedAgent.description || '尚未填写描述'}` : '从右侧选择器切换当前对话对象'}</small>
+            </div>
+            {selectedAgent && (
+              <span className={`agent-status ${selectedAgent.status}`}>
+                <span className={`status-dot ${selectedAgent.status === 'online' ? 'online' : selectedAgent.status === 'disabled' ? 'disabled' : ''}`} />
+                {agentStatusLabel(selectedAgent.status)}
+              </span>
+            )}
           </div>
-          <div className="field-inline">
-            <label>会话</label>
-            <select
-              value={activeSessionId ?? ''}
-              onChange={(event) => {
-                if (event.target.value) openSession(event.target.value)
-                else newSession()
-              }}
-              disabled={!selectedAgentId}
-            >
-              <option value="">新会话</option>
-              {sessions.map((session) => (
-                <option key={session.id} value={session.id}>
-                  {session.title || session.id} · {session.turns} turns
-                </option>
-              ))}
-            </select>
+          <div className="chat-toolbar-controls">
+            <label className="field-inline">
+              <span>切换 Agent</span>
+              <select
+                aria-label="切换 Agent"
+                value={selectedAgentId ?? ''}
+                onChange={(event) => {
+                  if (event.target.value) selectAgent(event.target.value)
+                }}
+              >
+                <option value="">选择 Agent</option>
+                {agents.map((agent) => (
+                  <option key={agent.id} value={agent.id}>
+                    {agent.owner ? `${agent.owner}/` : ''}{agent.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="field-inline">
+              <span>当前会话</span>
+              <select
+                aria-label="切换会话"
+                value={activeSessionId ?? ''}
+                onChange={(event) => {
+                  if (event.target.value) openSession(event.target.value)
+                  else newSession()
+                }}
+                disabled={!selectedAgentId}
+              >
+                <option value="">新会话</option>
+                {sessions.map((session) => (
+                  <option key={session.id} value={session.id}>
+                    {session.title || session.id} · {session.turns} 轮
+                  </option>
+                ))}
+              </select>
+            </label>
+            <button className="secondary-button chat-new-session" onClick={newSession} disabled={!selectedAgentId}>
+              <Icon name="plus" size={14} />新会话
+            </button>
+            <button className="secondary-button chat-compare-button" onClick={() => setPage('compare')} title="用同一提示并行运行多个 Agent">
+              <Icon name="compare" size={14} />并行对比
+            </button>
           </div>
-          <button className="secondary-button" onClick={newSession} disabled={!selectedAgentId}><Icon name="plus" size={14} />新会话</button>
-          {selectedAgent && (
-            <span className={`agent-status ${selectedAgent.status}`}>{selectedAgent.status}</span>
-          )}
         </div>
 
         <div className="message-list" ref={scrollRef}>
@@ -104,9 +127,16 @@ export function ChatView({ onQuickStart }: ChatViewProps) {
           )}
           {selectedAgent && messages.length === 0 && (
             <div className="chat-empty">
-              <span className="empty-agent-icon">◉</span>
+              <span className="empty-agent-icon"><Icon name="chat" size={26} /></span>
               <strong>开始与 {selectedAgent.name} 对话</strong>
-              <span>输入内容后，Turn 会流式显示并持久化。</span>
+              <span>输入内容后，Turn 会流式显示并持久化。也可以从下面的建议开始：</span>
+              <div className="prompt-suggestions">
+                {suggestions.map((suggestion) => (
+                  <button key={suggestion} type="button" onClick={() => setPrompt(suggestion)}>
+                    {suggestion}
+                  </button>
+                ))}
+              </div>
             </div>
           )}
           {messages.map((message) => {
@@ -121,7 +151,7 @@ export function ChatView({ onQuickStart }: ChatViewProps) {
                   <div className="message-meta">
                     {selectedAgent?.name || 'Agent'}
                     {message.status && message.status !== 'done' && (
-                      <span className={`message-status ${message.status}`}>{message.status}</span>
+                      <span className={`message-status ${message.status}`}>{messageStatusLabel(message.status)}</span>
                     )}
                   </div>
                 )}
@@ -254,13 +284,16 @@ export function ChatView({ onQuickStart }: ChatViewProps) {
 
       <aside className="chat-side panel">
         <div className="panel-heading">
-          <h3>最近会话</h3>
+          <div>
+            <h3>最近会话</h3>
+            <p>{sessions.length} 个会话</p>
+          </div>
           <button className="text-button" onClick={() => setPage('agents')}>管理 Agents</button>
         </div>
         {selectedAgent ? (
           <div className="session-list">
-            <button className={!activeSessionId ? 'active' : ''} onClick={newSession}>
-              <span>＋ 新会话</span>
+            <button className={`new-session-button${!activeSessionId ? ' active' : ''}`} onClick={newSession}>
+              <Icon name="plus" size={15} /><span>新建会话</span>
             </button>
             {sessions.map((session) => (
               <button
@@ -268,8 +301,11 @@ export function ChatView({ onQuickStart }: ChatViewProps) {
                 className={activeSessionId === session.id ? 'active' : ''}
                 onClick={() => openSession(session.id)}
               >
-                <strong>{session.title || '未命名会话'}</strong>
-                <small>{session.turns} turns · {session.status}</small>
+                <span className={`session-state ${session.status}`} />
+                <span className="session-copy">
+                  <strong>{session.title || '未命名会话'}</strong>
+                  <small>{session.turns} 轮 · {sessionStatusLabel(session.status)}</small>
+                </span>
               </button>
             ))}
             {sessions.length === 0 && <p className="muted">发送第一条消息后会创建会话。</p>}
@@ -281,4 +317,26 @@ export function ChatView({ onQuickStart }: ChatViewProps) {
     </div>
     </>
   )
+}
+
+
+function agentStatusLabel(status: string): string {
+  if (status === 'online') return '在线'
+  if (status === 'disabled') return '已停用'
+  return '离线'
+}
+
+function sessionStatusLabel(status: string): string {
+  return status === 'active' ? '活跃' : status === 'closed' ? '已关闭' : status
+}
+
+function messageStatusLabel(status: string): string {
+  switch (status) {
+    case 'streaming': return '生成中'
+    case 'error': return '失败'
+    case 'canceled': return '已取消'
+    case 'timeout': return '超时'
+    case 'done': return '已完成'
+    default: return status
+  }
 }

@@ -101,7 +101,7 @@ export function AgentsView({ onQuickStart }: AgentsViewProps) {
                   <tr key={agent.id}>
                     <td>
                       <div className="agent-cell">
-                        <span className={`status-dot ${agent.status === 'online' ? 'online' : agent.status === 'disabled' ? 'error' : ''}`} />
+                        <span className={`status-dot ${agent.status === 'online' ? 'online' : agent.status === 'disabled' ? 'disabled' : ''}`} />
                         <div>
                           <strong>{agent.owner ? `${agent.owner}/` : ''}{agent.name}</strong>
                           <small>{agent.description || agent.id}</small>
@@ -109,8 +109,8 @@ export function AgentsView({ onQuickStart }: AgentsViewProps) {
                       </div>
                     </td>
                     <td><span className="tag">{agent.type}</span></td>
-                    <td><span className={`tag status ${agent.status}`}>{agent.status}</span></td>
-                    <td>{agent.visibility}</td>
+                    <td><span className={`tag status ${agent.status}`}>{agentStatusLabel(agent.status)}</span></td>
+                    <td>{agent.visibility === 'public' ? '公开' : '私密'}</td>
                     <td>
                       {agent.lastCheck
                         ? `${agent.lastCheck.ok ? '通过' : '失败'} · ${agent.lastCheck.detail || ''}`
@@ -118,17 +118,27 @@ export function AgentsView({ onQuickStart }: AgentsViewProps) {
                     </td>
                     <td>
                       <div className="row-actions">
-                        <button className="text-button row-action-primary" onClick={() => selectAgent(agent.id)}>
-                          <Icon name="play" size={13} />对话
+                        <button className="text-button row-action-primary" onClick={() => selectAgent(agent.id)} title={`与 ${agent.name} 对话`} aria-label={`与 ${agent.name} 对话`}>
+                          <Icon name="play" size={13} /><span>对话</span>
                         </button>
-                        {owned && <button className="text-button" onClick={() => setEditing(agent)}><Icon name="edit" size={13} />编辑</button>}
-                        {owned && <button className="text-button" onClick={() => checkAgent(agent.id)}><Icon name="refresh" size={13} />检测</button>}
+                        {owned && (
+                          <button className="text-button" onClick={() => setEditing(agent)} title={`编辑 ${agent.name}`} aria-label={`编辑 ${agent.name}`}>
+                            <Icon name="edit" size={13} /><span>编辑</span>
+                          </button>
+                        )}
+                        {owned && (
+                          <button className="text-button" onClick={() => checkAgent(agent.id)} title={`检测 ${agent.name}`} aria-label={`检测 ${agent.name}`}>
+                            <Icon name="refresh" size={13} /><span>检测</span>
+                          </button>
+                        )}
                         {owned && (
                           <button
                             className="text-button danger"
                             onClick={() => setDeleting(agent)}
+                            title={`删除 ${agent.name}`}
+                            aria-label={`删除 ${agent.name}`}
                           >
-                            <Icon name="trash" size={13} />删除
+                            <Icon name="trash" size={13} /><span>删除</span>
                           </button>
                         )}
                       </div>
@@ -158,4 +168,11 @@ export function AgentsView({ onQuickStart }: AgentsViewProps) {
       )}
     </div>
   )
+}
+
+
+function agentStatusLabel(status: string): string {
+  if (status === 'online') return '在线'
+  if (status === 'disabled') return '已停用'
+  return '离线'
 }

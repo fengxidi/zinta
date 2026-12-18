@@ -7,6 +7,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"agentregistry/internal/auth"
 	"agentregistry/internal/chatrunner"
 	"agentregistry/internal/protocol"
 )
@@ -75,8 +76,13 @@ func (s *Server) handleAgentMessages(w http.ResponseWriter, r *http.Request) {
 	if s.rateLimitTurn(w, r, u.ID) {
 		return
 	}
+	var mcp *protocol.MCPBinding
+	if binding, ok := auth.MCPBindingFrom(r.Context()); ok && binding.URL != "" {
+		mcp = &binding
+	}
 	s.startTurn(w, r, chatrunner.Request{
 		User: u, Agent: agent, Prompt: req.Prompt, SessionID: req.SessionID, IP: clientIP(r),
+		MCP: mcp,
 	})
 }
 
@@ -119,8 +125,13 @@ func (s *Server) handleSessionMessages(w http.ResponseWriter, r *http.Request) {
 	if s.rateLimitTurn(w, r, u.ID) {
 		return
 	}
+	var mcp *protocol.MCPBinding
+	if binding, ok := auth.MCPBindingFrom(r.Context()); ok && binding.URL != "" {
+		mcp = &binding
+	}
 	s.startTurn(w, r, chatrunner.Request{
 		User: u, Agent: agent, Prompt: req.Prompt, SessionID: session.ID, IP: clientIP(r),
+		MCP: mcp,
 	})
 }
 

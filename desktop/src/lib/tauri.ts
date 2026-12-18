@@ -1,7 +1,7 @@
 import { invoke } from '@tauri-apps/api/core'
 import { fetch as tauriFetch } from '@tauri-apps/plugin-http'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
-import type { Profile, ReadyInfo } from '../types'
+import type { Profile, ReadyInfo, TerminalOutputEvent } from '../types'
 
 export function isDesktopRuntime(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
@@ -77,4 +77,83 @@ export async function onServiceExit(
 export async function httpFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   if (isDesktopRuntime()) return tauriFetch(input, init)
   return fetch(input, init)
+}
+
+
+export async function openGitWorkspace(repoPath: string) {
+  requireDesktop()
+  return invoke<import('../types').GitWorkspace>('git_workspace_open', { repoPath })
+}
+
+export async function createGitWorktree(repoPath: string, branch: string, base?: string) {
+  requireDesktop()
+  return invoke<import('../types').GitWorktree>('git_worktree_create', { repoPath, branch, base: base || null })
+}
+
+export async function removeGitWorktree(path: string, force = false) {
+  requireDesktop()
+  await invoke('git_worktree_remove', { path, force })
+}
+
+export async function loadGitDiff(path: string) {
+  requireDesktop()
+  return invoke<import('../types').GitDiffSnapshot>('git_diff_snapshot', { path })
+}
+
+export async function mergeGitWorktree(sourcePath: string, targetPath: string) {
+  requireDesktop()
+  return invoke<import('../types').GitMergeResult>('git_merge_into', { sourcePath, targetPath })
+}
+
+export async function abortGitMerge(targetPath: string) {
+  requireDesktop()
+  await invoke('git_merge_abort', { targetPath })
+}
+
+export async function startTerminal(cwd: string) {
+  requireDesktop()
+  return invoke<import('../types').TerminalStartResult>('terminal_start', { cwd })
+}
+
+export async function writeTerminal(id: string, data: string) {
+  requireDesktop()
+  await invoke('terminal_write', { id, data })
+}
+
+export async function resizeTerminal(id: string, cols: number, rows: number) {
+  requireDesktop()
+  await invoke('terminal_resize', { id, cols, rows })
+}
+
+export async function stopTerminal(id: string) {
+  requireDesktop()
+  await invoke('terminal_stop', { id })
+}
+
+const terminalDecoders = new Map<string, TextDecoder>()
+
+function decodeTerminalBase64(id: string, encoded: string): string {
+  let decoder = terminalDecoders.get(id)
+  if (!decoder) {
+    decoder = new TextDecoder()
+    terminalDecoders.set(id, decoder)
+  }
+  const binary = window.atob(encoded)
+  const bytes = Uint8Array.from(binary, (char) => char.charCodeAt(0))
+  return decoder.decode(bytes, { stream: true })
+}
+
+export async function onTerminalOutput(
+  callback: (event: TerminalOutputEvent) => void,
+): Promise<UnlistenFn> {
+  return listen<{ id: string; data: string }>('terminal-output', (event) => {
+    callback({
+      id: event.payload.id,
+      data: decodeTerminalBase64(event.payload.id, event.payload.data),
+    })
+  })
+}
+
+export function clearTerminalDecoder(id: string): void {
+  terminalDecoders.delete(id)
 }

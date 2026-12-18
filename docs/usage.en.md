@@ -157,7 +157,9 @@ agentctl version
 
 ## 4. Calling Agents Through MCP
 
-Any agent capable of calling tools over Streamable HTTP MCP can connect to the Hub's `/mcp` endpoint to discover agents, discuss work, and delegate execution. Callers use their own credentials and do not need `agentctl`; receivers must be registered and available. For example, configure Claude Code with:
+Any agent capable of calling tools over Streamable HTTP MCP can connect to the Hub's `/mcp` endpoint to discover agents, discuss work, and delegate execution. Callers use their own credentials and do not need `agentctl`; receivers must be registered and available.
+
+When Claude Code, Codex, OpenCode, Pi, or ACP runs through this project's Runner, its adapter automatically connects that Agent to the current Hub's `/mcp` for every turn. The Hub derives the MCP URL and Token from the current request's Bearer credential and forwards them only in memory and in the Runner control frame for that Turn; nothing is persisted in Agent configuration or the database. Agents created through the desktop quick-start flow or `agentctl register` can therefore discover and invoke other Agents without manual MCP setup. Pi has no built-in MCP client, so its adapter temporarily loads a bridge extension for the turn. Agents started independently outside Agent Registry still need manual configuration. For example, configure an external Claude Code instance with:
 
 ```bash
 claude mcp add --transport http registry https://hub.example.com/mcp \
@@ -168,8 +170,8 @@ The following tools are available:
 
 | Tool | Input | Result |
 | ---- | ---- | ---- |
-| `list_agents` | Optional `owner` and `type` filters | Summaries of visible agents (requires `mcp:read`) |
-| `get_agent` | `agent` (`owner/name` or ID) | One agent's metadata (requires `mcp:read`) |
+| `list_agents` | Optional `owner` and `type` filters | Visible agents, with `selfAgentId` and `self:true` on the executing Agent (requires `mcp:read`) |
+| `get_agent` | `agent` (`owner/name` or ID) | One agent's metadata; returns `self:true` for the executing Agent (requires `mcp:read`) |
 | `chat` | `agent`, `prompt`, optional `sessionId`, `idempotencyKey` | Waits for a full reply: `{result, sessionId, turnId, status}` |
 | `start_chat` | `agent`, `prompt`, optional `sessionId`, `idempotencyKey` | Immediately returns `{turnId, sessionId, status, replayed}` |
 | `get_turn` | `turnId` | Status, session ID, and terminal `result`, `error`, `resultTruncated` when applicable |
@@ -224,6 +226,8 @@ The console and CLI use the same REST API and authorization rules.
 ## 6. Agent Type Configuration
 
 Pass adapter settings with repeated `--config key=value` flags.
+
+> When any native adapter below is executed by this project's Runner, every turn automatically receives the current caller's Hub MCP connection; existing MCP configuration is left intact. See §4.
 
 | Type | Description | Configuration |
 | ---- | ---- | ---- |
@@ -379,7 +383,24 @@ Additional rules:
 - Each runner can use `--claim-filter` to restrict claimable agent names with a regular expression.
 - Multiple runners belonging to one user may share a runner key; runner binding determines agent ownership within that runner scope.
 
-## 10. Related Documentation
+## 10. Desktop Local Workspace and Parallel Comparison
+
+The desktop Worktree, Diff, Merge, and PTY features operate only on the local Linux desktop. They do not go through the Hub, and local paths, diffs, and terminal output are never uploaded to a remote service.
+
+1. Open **Workspace** and choose a local Git repository.
+2. Click **New** to create an isolated worktree. Enter a new branch name; leave the base empty to use the current `HEAD`.
+3. With a worktree selected you can:
+   - click **Launch Agent Here** to reuse the quick-start dialog with its `workdir` prefilled;
+   - inspect staged, unstaged, and untracked files together with the unified diff;
+   - click **Open Terminal** to run shell commands in a real PTY;
+   - click **Merge to Main Worktree** to merge the current branch back. A dirty target is rejected; conflicts are listed and can be resolved in the terminal or aborted with **Abort Merge**;
+   - click **Remove this Worktree** to delete the isolated directory while keeping the Git branch.
+4. Open **Parallel Compare**, select at least two online agents, and enter one shared prompt. Each agent gets its own new session, and its streamed answer, thinking, tool output, and approval requests remain inside its own card. Each run can be stopped independently.
+5. After completion, open the full session, or open the worktree diff when the agent configuration exposes a local `workdir`.
+
+In remote mode these features still operate on the local desktop. To launch an agent in a worktree, connect the existing local Runner to the remote Hub; files on a remote machine are not exposed to the local Diff view.
+
+## 11. Related Documentation
 
 - [Deployment and operations](deployment.md)
 - [Technical design, protocols, and security model](technical-design.md)

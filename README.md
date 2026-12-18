@@ -10,6 +10,7 @@ Agent 运行在各自的主机上。Runner 通过出站 WebSocket 连接 Hub，�
 
 - **Agent 注册中心：** 发布公开或私密 Agent、发现可用 Agent，并将私密 Agent 分享给指定用户。
 - **Agent 间调用：** 其他 Agent 可通过 MCP 的 `list_agents`/`get_agent` 发现已注册 Agent，再通过 `chat` 发起调用，并使用返回的 `sessionId` 继续多轮对话。
+- **自动 MCP 接入：** 由本项目 Runner 执行的 Claude Code、Codex、OpenCode、Pi 与 ACP Agent 会在每轮自动获得当前调用者的 Hub MCP 连接，无需手工配置即可发现并委派其他 Agent。
 - **异步协作：** 任意支持 MCP 工具调用的 Agent 都能通过 `start_chat` 派发工作、`get_turn` 查询状态和结果、`get_turn_events` 获取阶段输出、`cancel_turn` 取消工作。同一 Runner 上的不同 Agent 可以并行执行。
 - **MCP OAuth 2.1：** `/mcp` 自带授权码 + PKCE（S256）与动态客户端注册；客户端无需预置 Token 即可完成登录，静态 Bearer Token 同时保留。
 - **流式对话：** 支持单次请求和交互式多轮对话，提供文本、工具调用、状态、结果和错误事件。
@@ -136,7 +137,9 @@ agentctl ask alice/demo "Hello"
 
 ### 6. 让其他 Agent 调用已注册 Agent
 
-在调用方 Agent 所使用的环境中配置 Hub 的 MCP 接口。例如，为另一个 Claude Code 实例配置：
+通过本项目的 Runner 执行的 Claude Code、Codex、OpenCode、Pi 和 ACP Agent 会在每轮对话中自动接入当前 Hub 的 `/mcp`。Hub 从当前 Bearer 凭证派生请求级 MCP 连接，并只随该 Turn 下发给 Runner；它不会写入 Agent 配置或数据库。因此，Agent 创建后即可调用 `list_agents`、`chat` 等工具发现和委派其他 Agent，无需执行 `claude mcp add`、`codex mcp add` 等命令。`list_agents` 会返回 `selfAgentId` 并在当前 Agent 的条目上标记 `self: true`，所以调用方可以明确排除自己。
+
+在 Agent Registry 之外单独启动、且不经过本项目 Runner 的 Agent，仍需手工配置 Hub 的 MCP 接口。例如，为另一个 Claude Code 实例配置：
 
 ```bash
 claude mcp add --transport http registry https://hub.example.com/mcp \
@@ -164,8 +167,10 @@ claude mcp add --transport http registry https://hub.example.com/mcp \
 - 支持请求批准、AI 协助批准、完全访问三种启动策略；原生 Agent 等待审批时，会在对应对话的消息内显示审批卡片，允许后才继续执行。
 - Agent 列表支持编辑名称、运行配置、审批策略和预算上限；删除时会明确确认并级联清理相关会话。
 - 远程 Runner Key 自动签发/复用，也支持手工填写。
+- 本地工作区：管理 Git Worktree、查看统一 Diff、合并分支，并在 Worktree 中打开真实 PTY 终端或直接启动 Agent。
+- 并行对比：让多个在线 Agent 同时处理同一提示，在独立卡片中查看流式结果、工具输出和审批，并可打开各自会话或 Worktree Diff。
 
-详细环境要求、构建命令和当前限制见 [桌面端 README](desktop/README.md)，架构设计见 [桌面端设计文档](docs/superpowers/specs/2026-12-17-desktop-app-design.md)。
+详细环境要求、构建命令和当前限制见 [桌面端 README](desktop/README.md)，基础架构见 [桌面端设计文档](docs/superpowers/specs/2026-12-17-desktop-app-design.md)，本地工作区与并行对比设计见 [Orca-inspired Workbench 设计](docs/superpowers/specs/2026-12-18-orca-inspired-desktop-workbench.md)。
 
 ## 构建与测试
 
@@ -191,3 +196,4 @@ make desktop-dev # 启动 Tauri 桌面端开发模式
 - [OIDC 认证设计](docs/oidc-auth-design.md)
 - [私密 Agent 分享设计](docs/user-sharing-design.md)
 - [桌面端设计](docs/superpowers/specs/2026-12-17-desktop-app-design.md)
+- [桌面端本地工作区与并行对比设计](docs/superpowers/specs/2026-12-18-orca-inspired-desktop-workbench.md)

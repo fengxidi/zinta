@@ -197,6 +197,19 @@ func TestBuildArgs(t *testing.T) {
 			req:  adapter.ChatRequest{Prompt: "continue", NativeSessionID: "0199a213-81c0"},
 			want: []string{"exec", "resume", "--json", "--model", "gpt-5.4", "--skip-git-repo-check", "0199a213-81c0", "-"},
 		},
+		{
+			name: "with registry MCP",
+			req: adapter.ChatRequest{
+				Prompt: "find an agent",
+				MCP:    &protocol.MCPBinding{URL: "http://127.0.0.1:7788/mcp", Token: "secret-token", AgentID: "ag-self"},
+			},
+			want: []string{
+				"-c", `mcp_servers.agent-registry.url="http://127.0.0.1:7788/mcp"`,
+				"-c", `mcp_servers.agent-registry.bearer_token_env_var="AGENT_REGISTRY_MCP_TOKEN"`,
+				"-c", `mcp_servers.agent-registry.http_headers={"X-Agent-Registry-Agent-ID"="ag-self"}`,
+				"exec", "--json", "--model", "gpt-5.4", "--skip-git-repo-check", "-",
+			},
+		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

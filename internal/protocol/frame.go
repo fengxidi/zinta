@@ -75,6 +75,9 @@ type Frame struct {
 	AgentName       string     `json:"agentName,omitempty"`
 	Prompt          string     `json:"prompt,omitempty"`
 	NativeSessionID string     `json:"nativeSessionId,omitempty"`
+	MCPURL          string     `json:"mcpUrl,omitempty"`
+	MCPToken        string     `json:"mcpToken,omitempty"`
+	MCPAgentID      string     `json:"mcpAgentId,omitempty"`
 	DeadlineAt      *time.Time `json:"deadlineAt,omitempty"`
 
 	// event

@@ -29,12 +29,12 @@ func New(st store.Store, chat *chatrunner.Service, log *slog.Logger, allowTurn f
 	ro := &mcp.ToolAnnotations{ReadOnlyHint: true}
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "list_agents",
-		Description: "List agents registered in the registry center that are visible to the caller. Requires the " + protocol.ScopeMCPRead + " scope.",
+		Description: "List agents registered in the registry center that are visible to the caller. The top-level selfAgentId and each entry's self flag identify the Agent currently executing this turn. Requires the " + protocol.ScopeMCPRead + " scope.",
 		Annotations: ro,
 	}, h.listAgents)
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "get_agent",
-		Description: "Read one agent's public metadata (type, status, visibility, description, last health check). Requires the " + protocol.ScopeMCPRead + " scope.",
+		Description: "Read one agent's public metadata (type, status, visibility, description, last health check). The self flag is true when this is the Agent currently executing the turn. Requires the " + protocol.ScopeMCPRead + " scope.",
 		Annotations: ro,
 	}, h.getAgent)
 	mcp.AddTool(s, &mcp.Tool{
@@ -81,11 +81,13 @@ type agentBrief struct {
 	Type        string `json:"type"`
 	Status      string `json:"status"`
 	Description string `json:"description,omitempty"`
+	Self        bool   `json:"self,omitempty"`
 }
 
 type listAgentsOut struct {
-	Agents    []agentBrief `json:"agents"`
-	Truncated bool         `json:"truncated,omitempty"`
+	SelfAgentID string       `json:"selfAgentId,omitempty"`
+	Agents      []agentBrief `json:"agents"`
+	Truncated   bool         `json:"truncated,omitempty"`
 }
 
 const listCap = 20 // output size control (design §8)
@@ -114,7 +116,11 @@ func (h *handlers) listAgents(ctx context.Context, _ *mcp.CallToolRequest, in li
 	if err != nil {
 		return nil, listAgentsOut{}, err
 	}
-	out := listAgentsOut{Agents: []agentBrief{}}
+	selfAgentID := ""
+	if binding, ok := auth.MCPBindingFrom(ctx); ok {
+		selfAgentID = binding.AgentID
+	}
+	out := listAgentsOut{SelfAgentID: selfAgentID, Agents: []agentBrief{}}
 	// Batch-resolve owner names to avoid N+1 queries.
 	ownerIDs := make([]string, 0, len(page.Items))
 	for _, a := range page.Items {
@@ -133,6 +139,7 @@ func (h *handlers) listAgents(ctx context.Context, _ *mcp.CallToolRequest, in li
 		}
 		out.Agents = append(out.Agents, agentBrief{
 			ID: a.ID, Name: name, Type: a.Type, Status: a.Status, Description: a.Description,
+			Self: a.ID == selfAgentID,
 		})
 		if len(out.Agents) == listCap {
 			out.Truncated = true
@@ -225,6 +232,7 @@ type getAgentOut struct {
 	Visibility  string              `json:"visibility"`
 	Description string              `json:"description,omitempty"`
 	LastCheck   *protocol.LastCheck `json:"lastCheck,omitempty"`
+	Self        bool                `json:"self,omitempty"`
 }
 
 func (h *handlers) getAgent(ctx context.Context, _ *mcp.CallToolRequest, in getAgentIn) (*mcp.CallToolResult, getAgentOut, error) {
@@ -243,10 +251,14 @@ func (h *handlers) getAgent(ctx context.Context, _ *mcp.CallToolRequest, in getA
 	if owner, err := h.st.UserByID(ctx, agent.OwnerID); err == nil {
 		name = owner.Name + "/" + agent.Name
 	}
+	selfAgentID := ""
+	if binding, ok := auth.MCPBindingFrom(ctx); ok {
+		selfAgentID = binding.AgentID
+	}
 	return nil, getAgentOut{
 		ID: agent.ID, Name: name, Type: agent.Type, Status: agent.Status,
 		Visibility: agent.Visibility, Description: agent.Description,
-		LastCheck: agent.LastCheck,
+		LastCheck: agent.LastCheck, Self: agent.ID == selfAgentID,
 	}, nil
 }
 

@@ -176,6 +176,13 @@ func (s *Server) authUser(next http.HandlerFunc) http.Handler {
 				Chat: key.Allows(protocol.ScopeMCPChat),
 			})
 		}
+		if token, ok := auth.BearerToken(r.Header.Get("Authorization")); ok {
+			ctx = auth.WithMCPBinding(ctx, protocol.MCPBinding{
+				URL:     strings.TrimRight(s.externalBaseURL(r), "/") + "/mcp",
+				Token:   token,
+				AgentID: strings.TrimSpace(r.Header.Get(protocol.MCPAgentIDHeader)),
+			})
+		}
 		next(w, r.WithContext(ctx))
 	})
 }

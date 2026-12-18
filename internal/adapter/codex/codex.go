@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"iter"
+	"os"
 	"os/exec"
 	"strings"
 	"syscall"
@@ -108,6 +109,9 @@ func (d *driver) ChatStream(ctx context.Context, cfg adapter.Config, req adapter
 	}
 
 	cmd := exec.CommandContext(ctx, bin, d.buildArgs(cfg, req)...)
+	if req.MCP != nil && req.MCP.Token != "" {
+		cmd.Env = adapter.EnvWithValue(os.Environ(), adapter.MCPTokenEnv, req.MCP.Token)
+	}
 	cmd.Dir = workdir
 	cmd.Stdin = strings.NewReader(req.Prompt)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -131,7 +135,7 @@ func (d *driver) ChatStream(ctx context.Context, cfg adapter.Config, req adapter
 // buildArgs constructs a new exec session or resumes an existing Codex thread.
 // The final "-" tells Codex to read the prompt from stdin.
 func (d *driver) buildArgs(cfg adapter.Config, req adapter.ChatRequest) []string {
-	args := []string{"exec"}
+	args := append(codexMCPArgs(req), "exec")
 	if req.NativeSessionID != "" {
 		args = append(args, "resume")
 	}
@@ -144,6 +148,25 @@ func (d *driver) buildArgs(cfg adapter.Config, req adapter.ChatRequest) []string
 		args = append(args, req.NativeSessionID)
 	}
 	return append(args, "-")
+}
+
+func codexMCPArgs(req adapter.ChatRequest) []string {
+	if req.MCP == nil || req.MCP.URL == "" {
+		return nil
+	}
+	args := []string{
+		"-c", fmt.Sprintf("mcp_servers.%s.url=%q", adapter.MCPRegistryServerName, req.MCP.URL),
+	}
+	if req.MCP.Token != "" {
+		args = append(args, "-c", fmt.Sprintf("mcp_servers.%s.bearer_token_env_var=%q", adapter.MCPRegistryServerName, adapter.MCPTokenEnv))
+	}
+	if req.MCP.AgentID != "" {
+		args = append(args, "-c", fmt.Sprintf(
+			"mcp_servers.%s.http_headers={\"%s\"=%q}",
+			adapter.MCPRegistryServerName, protocol.MCPAgentIDHeader, req.MCP.AgentID,
+		))
+	}
+	return args
 }
 
 // streamJSON parses Codex's JSONL output and emits exactly one terminal event.

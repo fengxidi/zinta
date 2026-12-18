@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { useAppStore } from '../store/useAppStore'
 import { stopService } from '../lib/tauri'
+import { THEME_OPTIONS } from '../lib/themes'
 import type { Profile } from '../types'
 import { ConfirmDialog } from './ConfirmDialog'
 import { Icon } from './Icon'
@@ -27,6 +28,8 @@ export function SettingsView({ onConnectRemote }: SettingsViewProps) {
   } = useAppStore()
   const [busy, setBusy] = useState(false)
   const [deleting, setDeleting] = useState<Profile | null>(null)
+  const darkThemes = THEME_OPTIONS.filter((item) => item.mode === 'dark')
+  const lightThemes = THEME_OPTIONS.filter((item) => item.mode === 'light')
 
   const stop = async () => {
     setBusy(true)
@@ -92,31 +95,21 @@ export function SettingsView({ onConnectRemote }: SettingsViewProps) {
           </div>
           <span className="muted">自动保存到本机</span>
         </div>
-        <div className="theme-picker" role="group" aria-label="界面主题">
-          <button
-            type="button"
-            className={`theme-card dark${theme === 'dark' ? ' active' : ''}`}
-            onClick={() => setTheme('dark')}
-            aria-pressed={theme === 'dark'}
-          >
-            <span className="theme-swatch dark"><i /><i /><i /></span>
-            <span>
-              <strong><Icon name="moon" size={15} />夜间模式</strong>
-              <small>低亮度石墨工作台，适合长时间编码与终端监控。</small>
-            </span>
-          </button>
-          <button
-            type="button"
-            className={`theme-card light${theme === 'light' ? ' active' : ''}`}
-            onClick={() => setTheme('light')}
-            aria-pressed={theme === 'light'}
-          >
-            <span className="theme-swatch light"><i /><i /><i /></span>
-            <span>
-              <strong><Icon name="sun" size={15} />日间模式</strong>
-              <small>暖纸白背景与深色文字，适合明亮环境。</small>
-            </span>
-          </button>
+        <div className="theme-groups">
+          <ThemeGroup
+            title="夜间配色"
+            description="低亮度表面与高对比文字，适合长时间编码。"
+            options={darkThemes}
+            activeTheme={theme}
+            onSelect={setTheme}
+          />
+          <ThemeGroup
+            title="日间配色"
+            description="明亮背景与柔和色块，适合白天和高亮环境。"
+            options={lightThemes}
+            activeTheme={theme}
+            onSelect={setTheme}
+          />
         </div>
       </section>
 
@@ -183,5 +176,54 @@ function StatusItem({ label, value }: { label: string; value: string }) {
       <span>{label}</span>
       <strong title={value}>{value}</strong>
     </div>
+  )
+}
+
+
+function ThemeGroup({
+  title,
+  description,
+  options,
+  activeTheme,
+  onSelect,
+}: {
+  title: string
+  description: string
+  options: typeof THEME_OPTIONS
+  activeTheme: string
+  onSelect: (theme: (typeof THEME_OPTIONS)[number]['id']) => void
+}) {
+  return (
+    <section className="theme-group">
+      <div className="theme-group-heading">
+        <strong>{title}</strong>
+        <span>{description}</span>
+      </div>
+      <div className="theme-picker" role="group" aria-label={title}>
+        {options.map((option) => {
+          const active = activeTheme === option.id
+          return (
+            <button
+              key={option.id}
+              type="button"
+              className={`theme-card${active ? ' active' : ''}`}
+              onClick={() => onSelect(option.id)}
+              aria-pressed={active}
+            >
+              <span className="theme-swatch" style={{ background: option.preview.background }}>
+                <i style={{ background: option.preview.sidebar }} />
+                <i style={{ background: option.preview.accent }} />
+                <i style={{ background: option.preview.surface }} />
+              </span>
+              <span className="theme-card-copy">
+                <strong><Icon name={option.icon} size={15} />{option.name}</strong>
+                <small>{option.description}</small>
+              </span>
+              {active && <span className="theme-card-check"><Icon name="check" size={12} /></span>}
+            </button>
+          )
+        })}
+      </div>
+    </section>
   )
 }

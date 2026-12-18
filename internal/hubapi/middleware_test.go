@@ -128,3 +128,30 @@ func TestWriteErrHidesInternalDetails(t *testing.T) {
 		t.Fatal("error message should not be empty")
 	}
 }
+
+func TestAuthUserCarriesRequestScopedMCPBinding(t *testing.T) {
+	t.Parallel()
+	s, st := newTestServer(t)
+	s.externalURL = "https://hub.example"
+	_, token := seedUser(t, st, "u-mcp", "mcp-user")
+	var got protocol.MCPBinding
+	handler := s.authUser(func(w http.ResponseWriter, r *http.Request) {
+		binding, ok := auth.MCPBindingFrom(r.Context())
+		if !ok {
+			t.Fatal("missing MCP binding")
+		}
+		got = binding
+		w.WriteHeader(http.StatusNoContent)
+	})
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/agents/ag-1/messages", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set(protocol.MCPAgentIDHeader, "ag-self")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
+	}
+	if got.URL != "https://hub.example/mcp" || got.Token != token || got.AgentID != "ag-self" {
+		t.Fatalf("binding = %+v, want URL, caller token, and self agent", got)
+	}
+}

@@ -83,9 +83,14 @@ func (h *handlers) start(ctx context.Context, in chatIn, tool string) (*chatrunn
 	if h.allowTurn != nil && !h.allowTurn(u.ID) {
 		return nil, false, fmt.Errorf("rate limit exceeded: too many turns, retry in a moment")
 	}
+	mcp, found := auth.MCPBindingFrom(ctx)
+	var binding *protocol.MCPBinding
+	if found && mcp.URL != "" {
+		binding = &mcp
+	}
 	stream, replayed, err := h.chat.Start(ctx, chatrunner.Request{
 		User: u, Agent: agent, Prompt: in.Prompt, SessionID: in.SessionID,
-		IdempotencyKey: in.IdempotencyKey,
+		IdempotencyKey: in.IdempotencyKey, MCP: binding,
 	})
 	if err != nil {
 		return nil, false, err

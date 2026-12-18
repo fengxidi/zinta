@@ -22,6 +22,7 @@ import sys
 
 mode = sys.argv[1] if len(sys.argv) > 1 else "basic"
 next_id = 900
+mcp_seen = False
 
 def send(obj):
     sys.stdout.write(json.dumps(obj) + "\n")
@@ -53,7 +54,13 @@ def permission(sid):
             return "perm:cancelled"
 
 def prompt(sid, mid):
-    chunk = permission(sid) if mode == "permission" else "hello "
+    global mcp_seen
+    if mode == "permission":
+        chunk = permission(sid)
+    elif mode == "mcp":
+        chunk = "mcp-ok" if mcp_seen else "mcp-missing"
+    else:
+        chunk = "hello "
     send({"jsonrpc": "2.0", "method": "session/update",
           "params": {"sessionId": sid, "update": {"sessionUpdate": "agent_message_chunk",
                                                   "content": {"type": "text", "text": chunk}}}})
@@ -81,6 +88,16 @@ while True:
     if method == "initialize":
         reply(mid, {"protocolVersion": 1, "agentCapabilities": {"loadSession": mode != "no-load"}})
     elif method == "session/new":
+        servers = (msg.get("params") or {}).get("mcpServers") or []
+        mcp_seen = any(
+            s.get("name") == "agent-registry" and s.get("type") == "http" and s.get("url")
+            and any(h.get("name") == "X-Agent-Registry-Agent-ID" and h.get("value") == "ag-self"
+                    for h in (s.get("headers") or []))
+            for s in servers
+        )
+        if mode == "mcp" and not mcp_seen:
+            err(mid, -32602, "missing MCP binding")
+            continue
         reply(mid, {"sessionId": "sess-new"})
     elif method == "session/load":
         if mode == "no-load":
@@ -213,6 +230,20 @@ func TestPermissionAllowAndDeny(t *testing.T) {
 	last = assertTerminal(t, events)
 	if last.Text != "perm:deny-1from acp" {
 		t.Fatalf("deny text = %q", last.Text)
+	}
+}
+
+func TestACPMCPBinding(t *testing.T) {
+	cfg, _ := fakeConfig(t, "mcp")
+	events := stream(t, cfg, adapter.ChatRequest{
+		Prompt: "discover agents",
+		MCP: &protocol.MCPBinding{
+			URL: "http://127.0.0.1:7788/mcp", Token: "agt_test", AgentID: "ag-self",
+		},
+	})
+	last := assertTerminal(t, events)
+	if last.Type != protocol.EventResult || last.Text != "mcp-okfrom acp" {
+		t.Fatalf("MCP enabled result = %+v", last)
 	}
 }
 

@@ -4,6 +4,20 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Agent Registry</title>
+    <script>
+      (() => {
+        try {
+          const stored = localStorage.getItem('agent-registry.desktop.theme')
+          const legacy = stored === 'dark' ? 'graphite' : stored === 'light' ? 'paper' : stored
+          const themes = ['graphite', 'midnight', 'plum', 'paper', 'mist', 'clay']
+          const theme = themes.includes(legacy)
+            ? legacy
+            : matchMedia('(prefers-color-scheme: light)').matches ? 'paper' : 'graphite'
+          document.documentElement.dataset.theme = theme
+          document.documentElement.dataset.mode = ['paper', 'mist', 'clay'].includes(theme) ? 'light' : 'dark'
+        } catch {}
+      })()
+    </script>
   </head>
   <body>
     <div id="root"></div>

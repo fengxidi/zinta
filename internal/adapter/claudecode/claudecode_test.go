@@ -1,6 +1,8 @@
 package claudecode
 
 import (
+	"encoding/json"
+	"strings"
 	"testing"
 
 	"agentregistry/internal/adapter"
@@ -123,6 +125,34 @@ func TestValidateRejectsShellMeta(t *testing.T) {
 	}
 	if err := d.Validate(mapConfig(map[string]any{"args": make([]any, 33)})); err == nil {
 		t.Fatal("expected >32 args to be rejected")
+	}
+}
+
+func TestMCPConfigUsesTokenEnv(t *testing.T) {
+	t.Parallel()
+	token := "very-secret-user-token"
+	args := claudeMCPArgs(adapter.ChatRequest{MCP: &protocol.MCPBinding{
+		URL: "https://hub.example/mcp", Token: token, AgentID: "ag-self",
+	}})
+	if len(args) != 1 || !strings.HasPrefix(args[0], "--mcp-config=") {
+		t.Fatalf("args = %v", args)
+	}
+	if !strings.Contains(args[0], "https://hub.example/mcp") || !strings.Contains(args[0], "AGENT_REGISTRY_MCP_TOKEN") {
+		t.Fatalf("mcp config = %s", args[0])
+	}
+	if strings.Contains(args[0], token) {
+		t.Fatalf("plaintext token leaked into argv: %s", args[0])
+	}
+	var cfg struct {
+		MCPServers map[string]struct {
+			Headers map[string]string `json:"headers"`
+		} `json:"mcpServers"`
+	}
+	if err := json.Unmarshal([]byte(strings.TrimPrefix(args[0], "--mcp-config=")), &cfg); err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.MCPServers["agent-registry"].Headers[protocol.MCPAgentIDHeader]; got != "ag-self" {
+		t.Fatalf("self agent header = %q", got)
 	}
 }
 

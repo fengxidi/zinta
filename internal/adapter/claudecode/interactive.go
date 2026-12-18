@@ -38,12 +38,16 @@ func (d *driver) streamInteractive(ctx context.Context, cfg adapter.Config, req 
 	if model := cfg.String("model", ""); model != "" {
 		args = append(args, "--model", model)
 	}
+	args = append(args, claudeMCPArgs(req)...)
 	if req.NativeSessionID != "" {
 		args = append(args, "--resume", req.NativeSessionID)
 	}
 	args = append(args, cfg.StringSlice("args")...)
 
 	cmd := exec.CommandContext(ctx, bin, args...)
+	if req.MCP != nil && req.MCP.Token != "" {
+		cmd.Env = adapter.EnvWithValue(os.Environ(), adapter.MCPTokenEnv, req.MCP.Token)
+	}
 	cmd.Dir = workdir
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error {

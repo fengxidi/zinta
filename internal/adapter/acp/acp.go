@@ -157,7 +157,7 @@ func (d *driver) ChatStream(ctx context.Context, cfg adapter.Config, req adapter
 		if cwd == "" {
 			cwd, _ = os.Getwd()
 		}
-		sessionID, err := conn.handshake(ctx, cwd, req.NativeSessionID)
+		sessionID, err := conn.handshake(ctx, cwd, req.NativeSessionID, acpMCPServers(req.MCP))
 		if err != nil {
 			if ctx.Err() != nil {
 				return
@@ -557,7 +557,29 @@ func (c *conn) call(ctx context.Context, method string, params any) (json.RawMes
 	}
 }
 
-func (c *conn) handshake(ctx context.Context, cwd, nativeSessionID string) (string, error) {
+func acpMCPServers(binding *protocol.MCPBinding) []any {
+	if binding == nil || binding.URL == "" {
+		return []any{}
+	}
+	server := map[string]any{
+		"type": "http",
+		"name": adapter.MCPRegistryServerName,
+		"url":  binding.URL,
+	}
+	headers := []any{}
+	if binding.Token != "" {
+		headers = append(headers, map[string]any{"name": "Authorization", "value": "Bearer " + binding.Token})
+	}
+	if binding.AgentID != "" {
+		headers = append(headers, map[string]any{"name": protocol.MCPAgentIDHeader, "value": binding.AgentID})
+	}
+	if len(headers) > 0 {
+		server["headers"] = headers
+	}
+	return []any{server}
+}
+
+func (c *conn) handshake(ctx context.Context, cwd, nativeSessionID string, mcpServers []any) (string, error) {
 	_, err := c.call(ctx, "initialize", map[string]any{
 		"protocolVersion": acpProtocolVersion,
 		"clientCapabilities": map[string]any{
@@ -575,12 +597,12 @@ func (c *conn) handshake(ctx context.Context, cwd, nativeSessionID string) (stri
 		if _, err := c.call(ctx, "session/load", map[string]any{
 			"sessionId":  nativeSessionID,
 			"cwd":        cwd,
-			"mcpServers": []any{},
+			"mcpServers": mcpServers,
 		}); err == nil {
 			return nativeSessionID, nil
 		}
 	}
-	res, err := c.call(ctx, "session/new", map[string]any{"cwd": cwd, "mcpServers": []any{}})
+	res, err := c.call(ctx, "session/new", map[string]any{"cwd": cwd, "mcpServers": mcpServers})
 	if err != nil {
 		return "", err
 	}
