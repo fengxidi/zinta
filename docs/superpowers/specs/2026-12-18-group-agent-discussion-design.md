@@ -277,7 +277,7 @@ DiscussionExecution 的唯一键为 `(discussionId, revision, round, agentId, ki
 相关设计：
 
 - [桌面端架构](2026-12-17-desktop-app-design.md)
-- [工作区与并行对比](2026-12-18-orca-inspired-desktop-workbench.md)
+- [工作区与并行对比](2026-12-18-desktop-workbench-design.md)
 - [MCP 协作](2026-12-16-mcp-collaboration-design.md)
 - [会话审批与 Agent 切换](2026-12-18-session-approval-and-switch-state.md)
 - [Runner 会话进程复用](2026-12-18-runner-session-process-reuse.md)

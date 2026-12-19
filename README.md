@@ -172,7 +172,7 @@ claude mcp add --transport http registry https://hub.example.com/mcp \
 - 并行对比：让多个在线 Agent 同时处理同一提示，在独立卡片中查看流式结果、工具输出和审批，并可打开各自会话或 Worktree Diff。
 - 群聊：选择 2–4 位成员分两轮讨论，由主持人整理共识、分歧和行动建议；支持默认的纯文本隔离模式和显式的“允许工具”模式，调度在 Hub 侧执行，刷新或重连后仍可恢复。
 
-详细环境要求、构建命令和当前限制见 [桌面端 README](desktop/README.md)，基础架构见 [桌面端设计文档](docs/superpowers/specs/2026-12-17-desktop-app-design.md)，本地工作区与并行对比设计见 [Orca-inspired Workbench 设计](docs/superpowers/specs/2026-12-18-orca-inspired-desktop-workbench.md)，群聊实现见 [多 Agent 群聊设计](docs/superpowers/specs/2026-12-18-group-agent-discussion-design.md)。
+详细环境要求、构建命令和当前限制见 [桌面端 README](desktop/README.md)，基础架构见 [桌面端设计文档](docs/superpowers/specs/2026-12-17-desktop-app-design.md)，本地工作区与并行对比设计见 [桌面端本地工作台设计](docs/superpowers/specs/2026-12-18-desktop-workbench-design.md)，群聊实现见 [多 Agent 群聊设计](docs/superpowers/specs/2026-12-18-group-agent-discussion-design.md)。
 
 ## 构建与测试
 
@@ -199,5 +199,5 @@ make desktop-dev # 启动 Tauri 桌面端开发模式
 - [OIDC 认证设计](docs/oidc-auth-design.md)
 - [私密 Agent 分享设计](docs/user-sharing-design.md)
 - [桌面端设计](docs/superpowers/specs/2026-12-17-desktop-app-design.md)
-- [桌面端本地工作区与并行对比设计](docs/superpowers/specs/2026-12-18-orca-inspired-desktop-workbench.md)
+- [桌面端本地工作区与并行对比设计](docs/superpowers/specs/2026-12-18-desktop-workbench-design.md)
 - [多 Agent 群聊与主题讨论设计](docs/superpowers/specs/2026-12-18-group-agent-discussion-design.md)

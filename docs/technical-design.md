@@ -1272,7 +1272,7 @@ type HubMetrics struct {
 
 ## 18. 桌面端本地工作区与并行对比
 
-桌面端新增的 Orca-inspired 本地工作流由 Tauri/Rust 管理本机 Git 与 PTY，不扩展远程 Hub 的文件系统或命令执行 API。
+桌面端新增的本地工作流由 Tauri/Rust 管理本机 Git 与 PTY，不扩展远程 Hub 的文件系统或命令执行 API。
 
 ### 18.1 边界
 
@@ -1290,7 +1290,7 @@ type HubMetrics struct {
 - 并行对比中每个 Agent 使用独立 Session，审批只在对应卡片出现并回传对应 Turn。
 - 远程模式下本地工作区能力仍只作用于桌面机器，不绕过 Hub 权限。
 
-详细设计见 `docs/superpowers/specs/2026-12-18-orca-inspired-desktop-workbench.md`。
+详细设计见 `docs/superpowers/specs/2026-12-18-desktop-workbench-design.md`。
 
 ## 附录 A 术语表
 

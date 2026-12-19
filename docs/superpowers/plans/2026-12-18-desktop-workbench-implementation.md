@@ -1,4 +1,4 @@
-# Orca-inspired Desktop Workbench Implementation Plan
+# Desktop Workbench Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
@@ -8,7 +8,7 @@
 
 **Tech Stack:** Tauri 2, Rust, React 19, TypeScript, Zustand, xterm.js, Git CLI, Linux `script(1)`.
 
-**Spec:** `docs/superpowers/specs/2026-12-18-orca-inspired-desktop-workbench.md`
+**Spec:** `docs/superpowers/specs/2026-12-18-desktop-workbench-design.md`
 
 ## Global Constraints
 

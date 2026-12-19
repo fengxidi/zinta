@@ -169,7 +169,7 @@ The repository includes an independent Tauri 2 desktop client that does not reus
 - Parallel comparison: run the same prompt on multiple online agents, inspect independent streaming results, tool output, and approvals, then open each full session or worktree diff.
 - Group discussions: select 2–4 agents for independent analysis, cross-review, and a moderated conclusion with preserved disagreements and action items. Choose the default text-only isolation mode or an explicit tools-enabled mode; scheduling stays on the Hub and survives client reconnects.
 
-See the [desktop README](desktop/README.md) for build prerequisites and limitations, the [desktop design](docs/superpowers/specs/2026-12-17-desktop-app-design.md) for the base architecture, and the [Orca-inspired workbench design](docs/superpowers/specs/2026-12-18-orca-inspired-desktop-workbench.md) for local worktrees and parallel comparison, and the [group discussion design](docs/superpowers/specs/2026-12-18-group-agent-discussion-design.md) for server-coordinated discussions.
+See the [desktop README](desktop/README.md) for build prerequisites and limitations, the [desktop design](docs/superpowers/specs/2026-12-17-desktop-app-design.md) for the base architecture, and the [Desktop workbench design](docs/superpowers/specs/2026-12-18-desktop-workbench-design.md) for local worktrees and parallel comparison, and the [group discussion design](docs/superpowers/specs/2026-12-18-group-agent-discussion-design.md) for server-coordinated discussions.
 
 ## Build and Test
 
@@ -196,4 +196,4 @@ Run `make help` for Docker, Kubernetes image, frontend development, and other ta
 - [OIDC authentication design](docs/oidc-auth-design.md)
 - [Private-agent sharing design](docs/user-sharing-design.md)
 - [Desktop application design](docs/superpowers/specs/2026-12-17-desktop-app-design.md)
-- [Desktop local workbench and parallel comparison design](docs/superpowers/specs/2026-12-18-orca-inspired-desktop-workbench.md)
+- [Desktop local workbench and parallel comparison design](docs/superpowers/specs/2026-12-18-desktop-workbench-design.md)

@@ -33,7 +33,7 @@ desktop/
 
 设计文档：[`../docs/superpowers/specs/2026-12-17-desktop-app-design.md`](../docs/superpowers/specs/2026-12-17-desktop-app-design.md)
 
-本地工作区与并行对比设计：[`../docs/superpowers/specs/2026-12-18-orca-inspired-desktop-workbench.md`](../docs/superpowers/specs/2026-12-18-orca-inspired-desktop-workbench.md)
+本地工作区与并行对比设计：[`../docs/superpowers/specs/2026-12-18-desktop-workbench-design.md`](../docs/superpowers/specs/2026-12-18-desktop-workbench-design.md)
 
 ## 环境要求
 

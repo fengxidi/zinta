@@ -8,7 +8,7 @@
 
 当前 Runner 每次执行 Turn 都调用 `adapter.Open` 和 `ChatStream`，Codex 会启动一个新的 `codex app-server` 进程，完成 `initialize`、`thread/resume` 和 `turn/start` 后再退出。
 
-Orca 的做法是保持会话级 Agent 进程，连续 Turn 直接复用同一进程。对于 Codex，当前项目已经使用相同的 `app-server` JSON-RPC 协议，因此只需要调整进程生命周期，不需要重写协议。
+常见实现会保持会话级 Agent 进程，连续 Turn 直接复用同一进程。对于 Codex，当前项目已经使用相同的 `app-server` JSON-RPC 协议，因此只需要调整进程生命周期，不需要重写协议。
 
 ## 3. 范围
 

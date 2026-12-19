@@ -411,4 +411,4 @@ internal/cli/desktop.go
 
 ## 15. 扩展：本地工作区与并行对比
 
-后续 Orca-inspired 本地工作流在保持本设计的 Hub 权威边界之上扩展：Tauri/Rust 管理本机 Git Worktree、Diff、Merge 和 PTY；React 增加“工作区”与“并行对比”页面；Agent 执行仍经现有 Hub REST/NDJSON，不新增远程文件系统 API。详见 `docs/superpowers/specs/2026-12-18-orca-inspired-desktop-workbench.md`。
+后续本地工作流在保持本设计的 Hub 权威边界之上扩展：Tauri/Rust 管理本机 Git Worktree、Diff、Merge 和 PTY；React 增加“工作区”与“并行对比”页面；Agent 执行仍经现有 Hub REST/NDJSON，不新增远程文件系统 API。详见 `docs/superpowers/specs/2026-12-18-desktop-workbench-design.md`。
