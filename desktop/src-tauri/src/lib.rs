@@ -13,6 +13,7 @@ use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State};
 use tauri_plugin_dialog::DialogExt;
 
+mod checkpoint;
 mod terminal;
 mod workspace;
 
@@ -513,6 +514,8 @@ pub fn run() {
             workspace::project_read_file,
             workspace::git_merge_into,
             workspace::git_merge_abort,
+            checkpoint::git_checkpoint_capture,
+            checkpoint::git_checkpoint_restore,
             terminal::terminal_start,
             terminal::terminal_write,
             terminal::terminal_resize,

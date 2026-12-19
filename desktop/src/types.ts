@@ -252,6 +252,13 @@ export interface GitDiffFile {
   conflicted: boolean
 }
 
+export interface TurnChange {
+  turnId: string
+  checkpointId?: string
+  worktreePath?: string
+  files: GitDiffFile[]
+}
+
 export interface GitDiffSnapshot {
   path: string
   branch: string

@@ -130,6 +130,19 @@ export async function abortGitMerge(targetPath: string) {
   await invoke('git_merge_abort', { targetPath })
 }
 
+export async function captureGitCheckpoint(worktreePath: string, checkpointId: string) {
+  requireDesktop()
+  return invoke<{ checkpointId: string; fileCount: number }>('git_checkpoint_capture', {
+    worktreePath,
+    checkpointId,
+  })
+}
+
+export async function restoreGitCheckpoint(checkpointId: string, paths: string[]) {
+  requireDesktop()
+  return invoke<{ restored: string[] }>('git_checkpoint_restore', { checkpointId, paths })
+}
+
 export async function startTerminal(
   cwd: string,
   onOutput: (event: TerminalOutputEvent) => void,

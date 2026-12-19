@@ -4,10 +4,11 @@ import { Markdown } from './Markdown'
 import { ActivityDetails } from './ActivityDetails'
 import { ApprovalDialog } from './ApprovalDialog'
 import { Icon } from './Icon'
+import { TurnChangeCard } from './TurnChangeCard'
 import { useAgentModels, withCurrentModel } from '../lib/agentModels'
 import { formatDuration, toolSummary } from '../lib/chatTiming'
 import { agentMatchesWorkdir } from '../lib/workspace'
-import type { GitDiffFile } from '../types'
+import type { GitDiffFile, TurnChange } from '../types'
 
 interface ChatViewProps {
   onQuickStart: () => void
@@ -17,6 +18,8 @@ interface ChatViewProps {
   onBeforeSend?: () => Promise<void> | void
   onAfterSend?: () => Promise<void> | void
   onOpenChanges?: (filePath?: string) => void
+  turnChanges?: Record<string, TurnChange>
+  onUndoTurnChange?: (change: TurnChange) => Promise<void> | void
 }
 
 export function ChatView({
@@ -27,6 +30,8 @@ export function ChatView({
   onBeforeSend,
   onAfterSend,
   onOpenChanges,
+  turnChanges = {},
+  onUndoTurnChange,
 }: ChatViewProps) {
   const {
     agents,
@@ -478,6 +483,13 @@ export function ChatView({
                     <Markdown
                       content={message.content || (message.status === 'streaming' && !message.statusText && !message.thinking && !message.toolCalls?.length ? '正在思考…' : '')}
                     />
+                    {message.turnId && turnChanges[message.turnId] && (
+                      <TurnChangeCard
+                        change={turnChanges[message.turnId]}
+                        onOpen={onOpenChanges}
+                        onUndo={onUndoTurnChange}
+                      />
+                    )}
                     {pendingApproval && message.turnId && (
                       <ApprovalDialog
                         approval={pendingApproval}

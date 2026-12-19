@@ -1,14 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { PointerEvent as ReactPointerEvent } from 'react'
-import type { GitDiffFile, GitDiffSnapshot, GitMergeResult, GitWorktree, GitWorkspace } from '../types'
+import type { GitDiffFile, GitDiffSnapshot, GitMergeResult, GitWorktree, GitWorkspace, TurnChange } from '../types'
 import {
   abortGitMerge,
+  captureGitCheckpoint,
   createGitWorktree,
   loadGitDiff,
   mergeGitWorktree,
   openGitWorkspace,
   pickDirectory,
   removeGitWorktree,
+  restoreGitCheckpoint,
 } from '../lib/tauri'
 import { changeSummary, displayBranch, shortHead } from '../lib/workspace'
 import { ConfirmDialog } from './ConfirmDialog'
@@ -26,6 +28,7 @@ const RIGHT_PANEL_OPEN_KEY = 'agent-registry.desktop.workspace.right-open'
 const workspaceCache = new Map<string, GitWorkspace>()
 const workspaceDiffCache = new Map<string, GitDiffSnapshot>()
 const LEFT_PANEL_OPEN_KEY = 'agent-registry.desktop.workspace.left-open'
+const TURN_CHANGES_STORAGE_KEY = 'agent-registry.desktop.workspace.turn-changes'
 
 interface WorkspaceViewProps {
   onQuickStart: (workdir: string) => void
@@ -81,6 +84,25 @@ function chooseWorktree(workspace: GitWorkspace, preferredPath?: string): GitWor
     ?? null
 }
 
+function loadTurnChanges(): Record<string, TurnChange> {
+  try {
+    const raw = window.localStorage.getItem(TURN_CHANGES_STORAGE_KEY)
+    const parsed: unknown = raw ? JSON.parse(raw) : {}
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? parsed as Record<string, TurnChange>
+      : {}
+  } catch {
+    return {}
+  }
+}
+
+function newCheckpointId(): string {
+  const random = typeof crypto !== 'undefined' && 'randomUUID' in crypto
+    ? crypto.randomUUID()
+    : `${Date.now()}-${Math.random().toString(36).slice(2)}`
+  return `cp-${random}`
+}
+
 export function WorkspaceView({ onQuickStart, requestPath, requestToken }: WorkspaceViewProps) {
   const [projects, setProjects] = useState<GitWorkspace[]>([])
   const [activeRepoPath, setActiveRepoPath] = useState(() => window.localStorage.getItem(REPO_STORAGE_KEY) ?? '')
@@ -102,6 +124,7 @@ export function WorkspaceView({ onQuickStart, requestPath, requestToken }: Works
   const [terminalMounted, setTerminalMounted] = useState(false)
   const [changeRequest, setChangeRequest] = useState<{ path: string | null; token: number } | null>(null)
   const [conversationChangedPaths, setConversationChangedPaths] = useState<Set<string>>(new Set())
+  const [turnChanges, setTurnChanges] = useState<Record<string, TurnChange>>(loadTurnChanges)
   const selectedAgentId = useAppStore((state) => state.selectedAgentId)
   const activeSessionId = useAppStore((state) => state.activeSessionId)
   const [leftPanelOpen, setLeftPanelOpen] = useState(() => window.localStorage.getItem(LEFT_PANEL_OPEN_KEY) !== '0')
@@ -113,7 +136,12 @@ export function WorkspaceView({ onQuickStart, requestPath, requestToken }: Works
   const initialLoadStarted = useRef(false)
   const diffRequest = useRef(0)
   const turnBaselineRef = useRef<Map<string, string> | null>(null)
+  const turnCheckpointRef = useRef<string | null>(null)
   const conversationFilesRef = useRef(new Map<string, Set<string>>())
+
+  useEffect(() => {
+    window.localStorage.setItem(TURN_CHANGES_STORAGE_KEY, JSON.stringify(turnChanges))
+  }, [turnChanges])
 
   const workspace = projects.find((item) => item.repoPath === activeRepoPath) ?? null
   const repoPath = activeRepoPath
@@ -466,6 +494,16 @@ export function WorkspaceView({ onQuickStart, requestPath, requestToken }: Works
 
   const beforeConversationSend = async () => {
     if (!selectedWorktree) return
+    const checkpointId = newCheckpointId()
+    turnCheckpointRef.current = checkpointId
+    try {
+      await captureGitCheckpoint(selectedWorktree.path, checkpointId)
+    } catch (err) {
+      // A checkpoint failure must not block the user's message; the turn can
+      // still be shown, but its undo action is omitted.
+      turnCheckpointRef.current = null
+      console.warn('capture turn checkpoint failed', err)
+    }
     const snapshot = await loadGitDiff(selectedWorktree.path)
     workspaceDiffCache.set(selectedWorktree.path, snapshot)
     setDiff(snapshot)
@@ -475,7 +513,9 @@ export function WorkspaceView({ onQuickStart, requestPath, requestToken }: Works
   const afterConversationSend = async () => {
     if (!selectedWorktree || !turnBaselineRef.current) return
     const baseline = turnBaselineRef.current
+    const checkpointId = turnCheckpointRef.current
     turnBaselineRef.current = null
+    turnCheckpointRef.current = null
     const snapshot = await loadGitDiff(selectedWorktree.path)
     workspaceDiffCache.set(selectedWorktree.path, snapshot)
     setDiff(snapshot)
@@ -489,6 +529,55 @@ export function WorkspaceView({ onQuickStart, requestPath, requestToken }: Works
     for (const path of changed) existing.add(path)
     conversationFilesRef.current.set(key, existing)
     setConversationChangedPaths(new Set(existing))
+    const assistant = [...state.messages].reverse().find((message) => message.role === 'assistant' && message.turnId)
+    const changedFiles = snapshot.files.filter((file) => changed.has(file.path))
+    if (assistant?.turnId && changedFiles.length > 0) {
+      setTurnChanges((current) => ({
+        ...current,
+        [assistant.turnId!]: {
+          turnId: assistant.turnId!,
+          checkpointId: checkpointId ?? undefined,
+          worktreePath: selectedWorktree.path,
+          files: changedFiles,
+        },
+      }))
+    }
+  }
+
+  const undoTurnChange = async (change: TurnChange) => {
+    if (!selectedWorktree || !change.checkpointId) return
+    const overlapping = Object.values(turnChanges).some((other) =>
+      other.worktreePath === change.worktreePath &&
+      other.turnId !== change.turnId &&
+      other.files.some((file) => change.files.some((current) => current.path === file.path)),
+    )
+    if (overlapping) {
+      const message = '该文件在其它轮次也有修改，请先撤销后续轮次，再撤销本轮。'
+      setError(message)
+      throw new Error(message)
+    }
+    await restoreGitCheckpoint(change.checkpointId, change.files.map((file) => file.path))
+    const snapshot = await loadGitDiff(selectedWorktree.path)
+    workspaceDiffCache.set(selectedWorktree.path, snapshot)
+    setDiff(snapshot)
+    setTurnChanges((current) => {
+      const next = { ...current }
+      delete next[change.turnId]
+      return next
+    })
+    const remaining = new Set(
+      Object.values(turnChanges)
+        .filter((item) => item.worktreePath === change.worktreePath && item.turnId !== change.turnId)
+        .flatMap((item) => item.files.map((file) => file.path)),
+    )
+    setConversationChangedPaths((current) => {
+      const next = new Set(current)
+      for (const file of change.files) {
+        if (!remaining.has(file.path)) next.delete(file.path)
+      }
+      return next
+    })
+    setError(null)
   }
 
   const openWorkspaceChanges = (filePath?: string) => {
@@ -724,6 +813,8 @@ export function WorkspaceView({ onQuickStart, requestPath, requestToken }: Works
                     onBeforeSend={beforeConversationSend}
                     onAfterSend={afterConversationSend}
                     onOpenChanges={openWorkspaceChanges}
+                    turnChanges={turnChanges}
+                    onUndoTurnChange={undoTurnChange}
                     onQuickStart={() => onQuickStart(selectedWorktree.path)}
                   />
                 </div>

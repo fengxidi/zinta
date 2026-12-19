@@ -1881,3 +1881,21 @@ button.primary-button:hover:not(:disabled) { box-shadow: 0 10px 24px var(--accen
   .workspace-inspector-grid, .workspace-right-panel .workspace-inspector-grid { grid-template-columns: 1fr; }
   .workspace-explorer-resize { display: none; }
 }
+
+/* Per-turn file change card */
+.turn-change-card { margin: 9px 0 2px; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; background: var(--table-background); }
+.turn-change-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 38px; padding: 7px 10px; border-bottom: 1px solid var(--border); }
+.turn-change-summary { display: flex; align-items: center; gap: 7px; min-width: 0; color: var(--text-soft); font-size: 10.5px; }
+.turn-change-summary strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.turn-change-dot { width: 6px; height: 6px; flex: 0 0 auto; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.turn-change-total { display: inline-flex; gap: 5px; margin-left: 2px; font-family: var(--mono); font-size: 9px; font-variant-numeric: tabular-nums; }
+.turn-change-total b { color: #7ed9a2; font-weight: 600; }
+.turn-change-total i { color: #ff9f98; font-style: normal; font-weight: 600; }
+.turn-change-actions { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; }
+.turn-change-files { display: flex; flex-direction: column; }
+.turn-change-file { width: 100%; display: grid; grid-template-columns: minmax(0, 1fr) auto 14px; align-items: center; gap: 8px; padding: 7px 10px; border: 0; border-radius: 0; background: transparent; color: var(--text-soft); text-align: left; font-size: 10px; }
+.turn-change-file + .turn-change-file { border-top: 1px solid rgba(219, 230, 222, 0.055); }
+.turn-change-file:hover { background: rgba(255, 255, 255, 0.035); color: var(--text); }
+.turn-change-file-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono); font-size: 9.5px; }
+.turn-change-file small { color: var(--faint); font-family: var(--mono); font-size: 8.5px; white-space: nowrap; }
+.turn-change-file svg { color: var(--faint); }
