@@ -96,6 +96,13 @@ type sseChunk struct {
 }
 
 func (d *driver) ChatStream(ctx context.Context, cfg adapter.Config, req adapter.ChatRequest) (iter.Seq[adapter.Event], error) {
+	if req.Discussion {
+		if err := adapter.ValidateDiscussion("http", cfg); err != nil {
+			return nil, err
+		}
+		req.MCP = nil
+		req.Approve = nil
+	}
 	base, err := url.Parse(cfg.String("baseUrl", ""))
 	if err != nil {
 		return nil, err

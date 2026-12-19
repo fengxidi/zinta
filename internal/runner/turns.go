@@ -81,7 +81,7 @@ func (r *Runner) decideApproval(f protocol.Frame) {
 }
 
 func mcpBinding(f protocol.Frame) *protocol.MCPBinding {
-	if f.MCPURL == "" {
+	if f.Discussion || f.MCPURL == "" {
 		return nil
 	}
 	return &protocol.MCPBinding{URL: f.MCPURL, Token: f.MCPToken, AgentID: f.MCPAgentID}
@@ -176,16 +176,31 @@ func (r *Runner) execTurn(ctx context.Context, c *wsConn, f protocol.Frame, gate
 		endError("agent is not claimed by this runner")
 		return
 	}
+	if f.Discussion {
+		ag := protocol.Agent{Type: la.Type, Conn: protocol.Conn{Mode: protocol.ConnModeWS, Native: la.Native}}
+		if ok, reason := adapter.DiscussionSupport(ag); !ok {
+			endError(reason)
+			return
+		}
+	}
 	cfg := adapter.Config{Raw: la.Native}
 	drv, err := r.driverFor(f.AgentName, la)
 	if err != nil {
 		endError(err.Error())
 		return
 	}
+	if f.Discussion && !drv.Capabilities().Discussion {
+		endError("adapter does not enforce discussion safety")
+		return
+	}
 	seq, err := drv.ChatStream(ctx, cfg, adapter.ChatRequest{
-		Prompt: f.Prompt, NativeSessionID: f.NativeSessionID,
+		Discussion: f.Discussion,
+		Prompt:     f.Prompt, NativeSessionID: f.NativeSessionID,
 		MCP: mcpBinding(f),
 		Approve: func(authCtx context.Context, approval protocol.Approval) (protocol.ApprovalDecision, error) {
+			if f.Discussion {
+				return protocol.ApprovalDecline, nil
+			}
 			return r.requestApproval(authCtx, c, f.RequestID, approvalSessionKey(f), approval)
 		},
 	})

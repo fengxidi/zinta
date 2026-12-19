@@ -25,13 +25,18 @@ func TestLoadConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Mode != ModeLocal || cfg.Listen != "127.0.0.1:0" {
+	if cfg.Mode != ModeLocal || cfg.Listen != "127.0.0.1:0" || cfg.HistoryStorage != HistoryStorageSQLite {
 		t.Fatalf("config = %+v", cfg)
 	}
 
 	bad := Config{Mode: ModeLocal, DataDir: t.TempDir(), Listen: "0.0.0.0:7788"}
 	if err := bad.Validate(); err == nil {
 		t.Fatal("non-loopback local listen should be rejected")
+	}
+	bad.HistoryStorage = "unknown"
+	bad.Listen = "127.0.0.1:0"
+	if err := bad.Validate(); err == nil {
+		t.Fatal("unknown history storage should be rejected")
 	}
 }
 

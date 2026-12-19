@@ -10,6 +10,7 @@ import (
 	_ "agentregistry/internal/adapter/codex"
 	_ "agentregistry/internal/adapter/http"
 	_ "agentregistry/internal/adapter/mock"
+	_ "agentregistry/internal/adapter/omp"
 	_ "agentregistry/internal/adapter/opencode"
 	_ "agentregistry/internal/adapter/pi"
 

@@ -37,6 +37,17 @@ func validatePrompt(p string) error {
 	return nil
 }
 
+// requestMCPBinding returns a copy of the request-scoped MCP binding. The
+// binding carries the current user's bearer token and must never be persisted.
+func requestMCPBinding(r *http.Request) *protocol.MCPBinding {
+	binding, ok := auth.MCPBindingFrom(r.Context())
+	if !ok || binding.URL == "" {
+		return nil
+	}
+	copy := binding
+	return &copy
+}
+
 // requireReachable makes sure a ws-connector agent has a live runner.
 func (s *Server) requireReachable(agent protocol.Agent) error {
 	if agent.Status == protocol.StatusDisabled {
@@ -76,13 +87,9 @@ func (s *Server) handleAgentMessages(w http.ResponseWriter, r *http.Request) {
 	if s.rateLimitTurn(w, r, u.ID) {
 		return
 	}
-	var mcp *protocol.MCPBinding
-	if binding, ok := auth.MCPBindingFrom(r.Context()); ok && binding.URL != "" {
-		mcp = &binding
-	}
 	s.startTurn(w, r, chatrunner.Request{
 		User: u, Agent: agent, Prompt: req.Prompt, SessionID: req.SessionID, IP: clientIP(r),
-		MCP: mcp,
+		MCP: requestMCPBinding(r),
 	})
 }
 
@@ -125,13 +132,9 @@ func (s *Server) handleSessionMessages(w http.ResponseWriter, r *http.Request) {
 	if s.rateLimitTurn(w, r, u.ID) {
 		return
 	}
-	var mcp *protocol.MCPBinding
-	if binding, ok := auth.MCPBindingFrom(r.Context()); ok && binding.URL != "" {
-		mcp = &binding
-	}
 	s.startTurn(w, r, chatrunner.Request{
 		User: u, Agent: agent, Prompt: req.Prompt, SessionID: session.ID, IP: clientIP(r),
-		MCP: mcp,
+		MCP: requestMCPBinding(r),
 	})
 }
 

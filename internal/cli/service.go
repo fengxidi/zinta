@@ -121,6 +121,11 @@ func (a *app) hubCmd() *cobra.Command {
 				OIDCOAuth:        oidcOAuthConfig(oidcIssuer, oidcClientID, oidcSecret, oidcName),
 			})
 
+			defer api.Close()
+			if err := api.RecoverDiscussions(ctx); err != nil {
+				return fmt.Errorf("recover discussions: %w", err)
+			}
+
 			srv := &http.Server{
 				Addr:              addr,
 				Handler:           api.Handler(),
@@ -143,6 +148,7 @@ func (a *app) hubCmd() *cobra.Command {
 
 			select {
 			case <-ctx.Done():
+				api.Close() // settle discussions so attached event streams can drain
 				shutCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 				defer cancel()
 				_ = srv.Shutdown(shutCtx)

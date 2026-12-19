@@ -102,7 +102,286 @@ func (d *driver) Detect(ctx context.Context, cfg adapter.Config) (adapter.Detect
 	return adapter.DetectInfo{Detail: "ACP agent at " + path}, nil
 }
 
+// Models performs the ACP initialize/session-new handshake and returns the
+// runtime's advertised model config options. It is used only by the explicit
+// model discovery action, not by health checks.
+func (d *driver) Models(ctx context.Context, cfg adapter.Config) ([]adapter.ModelOption, error) {
+	if err := d.Validate(cfg); err != nil {
+		return nil, err
+	}
+	bin := strings.TrimSpace(cfg.String("binary", ""))
+	path, err := exec.LookPath(bin)
+	if err != nil {
+		return nil, fmt.Errorf("acp: %s not found on PATH", bin)
+	}
+	workdir, err := adapter.Workdir("acp", cfg.String("workdir", ""))
+	if err != nil {
+		return nil, err
+	}
+	cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+
+	cmd := exec.CommandContext(cctx, path, cfg.StringSlice("args")...)
+	cmd.Dir = workdir
+	if env := cfg.StringMap("env"); len(env) > 0 {
+		cmd.Env = os.Environ()
+		for key, value := range env {
+			cmd.Env = adapter.EnvWithValue(cmd.Env, key, value)
+		}
+	}
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, fmt.Errorf("acp: stdin: %w", err)
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, fmt.Errorf("acp: stdout: %w", err)
+	}
+	stderr := &tailBuffer{max: 4000}
+	cmd.Stderr = stderr
+	if err := cmd.Start(); err != nil {
+		return nil, fmt.Errorf("acp: start: %w", err)
+	}
+	defer func() {
+		_ = stdin.Close()
+		if cmd.Process != nil {
+			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		}
+		_ = cmd.Wait()
+	}()
+
+	conn := newConn(cctx, stdin, stdout, cfg.String("permission", "allow"), cfg.String("approvalPolicy", ""), nil, false)
+	defer conn.close()
+	conn.discard.Store(true)
+	if _, err := conn.call(cctx, "initialize", acpInitializeParams(false)); err != nil {
+		return nil, fmt.Errorf("acp: initialize: %s", withStderr(err, stderr))
+	}
+	cwd := workdir
+	if cwd == "" {
+		cwd, _ = os.Getwd()
+	}
+	res, err := conn.call(cctx, "session/new", map[string]any{"cwd": cwd, "mcpServers": []any{}})
+	if err != nil {
+		return nil, fmt.Errorf("acp: session/new: %s", withStderr(err, stderr))
+	}
+	var init sessionInitResult
+	if err := json.Unmarshal(res, &init); err != nil {
+		return nil, fmt.Errorf("acp: decode session/new: %w", err)
+	}
+	for _, option := range init.ConfigOptions {
+		if option.ID != "model" && option.Category != "model" {
+			continue
+		}
+		models := make([]adapter.ModelOption, 0, len(option.Options))
+		for _, item := range option.Options {
+			value := strings.TrimSpace(item.Value)
+			if value == "" {
+				continue
+			}
+			provider, _, _ := strings.Cut(value, "/")
+			label := strings.TrimSpace(item.Name)
+			if label == "" {
+				label = value
+			}
+			models = append(models, adapter.ModelOption{Value: value, Label: label, Provider: provider})
+		}
+		return models, nil
+	}
+	return []adapter.ModelOption{}, nil
+}
+
+// Sessions lists the native conversations exposed by ACP's optional
+// session/list extension, scoped to the configured working directory.
+func (d *driver) Sessions(ctx context.Context, cfg adapter.Config) ([]adapter.SessionInfo, error) {
+	if err := d.Validate(cfg); err != nil {
+		return nil, err
+	}
+	bin := strings.TrimSpace(cfg.String("binary", ""))
+	path, err := exec.LookPath(bin)
+	if err != nil {
+		return nil, fmt.Errorf("acp: %s not found on PATH", bin)
+	}
+	workdir, err := adapter.Workdir("acp", cfg.String("workdir", ""))
+	if err != nil {
+		return nil, err
+	}
+	cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(cctx, path, cfg.StringSlice("args")...)
+	cmd.Dir = workdir
+	if env := cfg.StringMap("env"); len(env) > 0 {
+		cmd.Env = os.Environ()
+		for key, value := range env {
+			cmd.Env = adapter.EnvWithValue(cmd.Env, key, value)
+		}
+	}
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, fmt.Errorf("acp: stdin: %w", err)
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, fmt.Errorf("acp: stdout: %w", err)
+	}
+	stderr := &tailBuffer{max: 4000}
+	cmd.Stderr = stderr
+	if err := cmd.Start(); err != nil {
+		return nil, fmt.Errorf("acp: start: %w", err)
+	}
+	defer func() {
+		_ = stdin.Close()
+		if cmd.Process != nil {
+			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		}
+		_ = cmd.Wait()
+	}()
+	conn := newConn(cctx, stdin, stdout, "deny", "ask", nil, false)
+	defer conn.close()
+	conn.discard.Store(true)
+	if _, err := conn.call(cctx, "initialize", acpInitializeParams(false)); err != nil {
+		return nil, fmt.Errorf("acp: initialize: %s", withStderr(err, stderr))
+	}
+	cwd := workdir
+	if cwd == "" {
+		cwd, _ = os.Getwd()
+	}
+	raw, err := conn.call(cctx, "session/list", map[string]any{"cwd": cwd})
+	if err != nil {
+		return nil, fmt.Errorf("acp: session/list: %s", withStderr(err, stderr))
+	}
+	var result struct {
+		Sessions []struct {
+			SessionID string `json:"sessionId"`
+			Title     string `json:"title"`
+			Cwd       string `json:"cwd"`
+			UpdatedAt string `json:"updatedAt"`
+		} `json:"sessions"`
+	}
+	if err := json.Unmarshal(raw, &result); err != nil {
+		return nil, fmt.Errorf("acp: session/list result: %w", err)
+	}
+	out := make([]adapter.SessionInfo, 0, len(result.Sessions))
+	for _, item := range result.Sessions {
+		if item.SessionID == "" {
+			continue
+		}
+		updated, _ := time.Parse(time.RFC3339Nano, item.UpdatedAt)
+		out = append(out, adapter.SessionInfo{ID: item.SessionID, Title: item.Title, Cwd: item.Cwd, UpdatedAt: updated})
+	}
+	return out, nil
+}
+
+// SessionHistory asks the runtime to replay one native conversation using
+// ACP's session/load extension and returns its update frames as protocol
+// events. The caller groups chunks by MessageID.
+func (d *driver) SessionHistory(ctx context.Context, cfg adapter.Config, sessionID string) ([]protocol.Event, error) {
+	if strings.TrimSpace(sessionID) == "" {
+		return nil, errors.New("acp: session id is required")
+	}
+	if err := d.Validate(cfg); err != nil {
+		return nil, err
+	}
+	bin := strings.TrimSpace(cfg.String("binary", ""))
+	path, err := exec.LookPath(bin)
+	if err != nil {
+		return nil, fmt.Errorf("acp: %s not found on PATH", bin)
+	}
+	workdir, err := adapter.Workdir("acp", cfg.String("workdir", ""))
+	if err != nil {
+		return nil, err
+	}
+	cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(cctx, path, cfg.StringSlice("args")...)
+	cmd.Dir = workdir
+	if env := cfg.StringMap("env"); len(env) > 0 {
+		cmd.Env = os.Environ()
+		for key, value := range env {
+			cmd.Env = adapter.EnvWithValue(cmd.Env, key, value)
+		}
+	}
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, fmt.Errorf("acp: stdin: %w", err)
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, fmt.Errorf("acp: stdout: %w", err)
+	}
+	stderr := &tailBuffer{max: 4000}
+	cmd.Stderr = stderr
+	if err := cmd.Start(); err != nil {
+		return nil, fmt.Errorf("acp: start: %w", err)
+	}
+	defer func() {
+		_ = stdin.Close()
+		if cmd.Process != nil {
+			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		}
+		_ = cmd.Wait()
+	}()
+	conn := newConn(cctx, stdin, stdout, "deny", "ask", nil, false)
+	defer conn.close()
+	conn.discard.Store(true)
+	if _, err := conn.call(cctx, "initialize", acpInitializeParams(false)); err != nil {
+		return nil, fmt.Errorf("acp: initialize: %s", withStderr(err, stderr))
+	}
+	conn.discard.Store(false)
+	cwd := workdir
+	if cwd == "" {
+		cwd, _ = os.Getwd()
+	}
+	// A long conversation can replay thousands of chunks. Drain the event
+	// channel concurrently so the JSON-RPC read loop cannot block on its
+	// bounded buffer before session/load returns.
+	historyDone := make(chan struct{})
+	historyCh := make(chan []protocol.Event, 1)
+	go func() {
+		out := make([]protocol.Event, 0, 128)
+		for {
+			select {
+			case ev := <-conn.events:
+				out = append(out, ev)
+			case <-historyDone:
+				for {
+					select {
+					case ev := <-conn.events:
+						out = append(out, ev)
+					default:
+						historyCh <- out
+						return
+					}
+				}
+			}
+		}
+	}()
+	_, loadErr := conn.call(cctx, "session/load", map[string]any{
+		"sessionId": sessionID, "cwd": cwd, "mcpServers": []any{},
+	})
+	close(historyDone)
+	out := <-historyCh
+	if loadErr != nil {
+		return nil, fmt.Errorf("acp: session/load: %s", withStderr(loadErr, stderr))
+	}
+	for i := range out {
+		if out[i].SessionID == "" {
+			out[i].SessionID = sessionID
+		}
+	}
+	return out, nil
+}
+
 func (d *driver) ChatStream(ctx context.Context, cfg adapter.Config, req adapter.ChatRequest) (iter.Seq[adapter.Event], error) {
+	if req.Discussion {
+		if err := adapter.ValidateDiscussion("acp", cfg); err != nil {
+			return nil, err
+		}
+		req.MCP = nil
+		req.Approve = nil
+	}
 	bin := strings.TrimSpace(cfg.String("binary", ""))
 	if bin == "" {
 		return nil, errors.New("acp: binary is required")
@@ -118,6 +397,12 @@ func (d *driver) ChatStream(ctx context.Context, cfg adapter.Config, req adapter
 
 	cmd := exec.CommandContext(ctx, path, cfg.StringSlice("args")...)
 	cmd.Dir = workdir
+	if env := cfg.StringMap("env"); len(env) > 0 {
+		cmd.Env = os.Environ()
+		for key, value := range env {
+			cmd.Env = adapter.EnvWithValue(cmd.Env, key, value)
+		}
+	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error {
 		if cmd.Process == nil {
@@ -142,7 +427,8 @@ func (d *driver) ChatStream(ctx context.Context, cfg adapter.Config, req adapter
 		return nil, fmt.Errorf("acp: start: %w", err)
 	}
 
-	conn := newConn(ctx, stdin, stdout, cfg.String("permission", "allow"), cfg.String("approvalPolicy", ""), req.Approve)
+	elicitation, _ := cfg.Raw["elicitation"].(bool)
+	conn := newConn(ctx, stdin, stdout, cfg.String("permission", "allow"), cfg.String("approvalPolicy", ""), req.Approve, elicitation)
 
 	return func(yield func(adapter.Event) bool) {
 		defer func() {
@@ -157,7 +443,7 @@ func (d *driver) ChatStream(ctx context.Context, cfg adapter.Config, req adapter
 		if cwd == "" {
 			cwd, _ = os.Getwd()
 		}
-		sessionID, err := conn.handshake(ctx, cwd, req.NativeSessionID, acpMCPServers(req.MCP))
+		sessionID, err := conn.handshake(ctx, cwd, req.NativeSessionID, acpMCPServers(req.MCP), cfg.String("model", ""))
 		if err != nil {
 			if ctx.Err() != nil {
 				return
@@ -186,6 +472,25 @@ type wireError struct {
 	Message string `json:"message"`
 }
 
+type configOptionValue struct {
+	Value string `json:"value"`
+	Name  string `json:"name"`
+}
+
+type configOption struct {
+	ID           string              `json:"id"`
+	Name         string              `json:"name"`
+	Category     string              `json:"category"`
+	Type         string              `json:"type"`
+	CurrentValue string              `json:"currentValue"`
+	Options      []configOptionValue `json:"options"`
+}
+
+type sessionInitResult struct {
+	SessionID     string         `json:"sessionId"`
+	ConfigOptions []configOption `json:"configOptions"`
+}
+
 type conn struct {
 	ctx context.Context
 
@@ -194,6 +499,7 @@ type conn struct {
 	wmu sync.Mutex
 
 	nextID  atomic.Int64
+	discard atomic.Bool
 	mu      sync.Mutex
 	pending map[int64]chan wireMessage
 
@@ -204,22 +510,24 @@ type conn struct {
 	errMu     sync.Mutex
 	readErr   error
 
-	permission string
-	policy     string
-	approve    func(context.Context, adapter.Approval) (protocol.ApprovalDecision, error)
+	permission  string
+	policy      string
+	approve     func(context.Context, adapter.Approval) (protocol.ApprovalDecision, error)
+	elicitation bool
 }
 
-func newConn(ctx context.Context, out io.WriteCloser, in io.Reader, permission, policy string, approve func(context.Context, adapter.Approval) (protocol.ApprovalDecision, error)) *conn {
+func newConn(ctx context.Context, out io.WriteCloser, in io.Reader, permission, policy string, approve func(context.Context, adapter.Approval) (protocol.ApprovalDecision, error), elicitation bool) *conn {
 	c := &conn{
-		ctx:        ctx,
-		in:         bufio.NewReaderSize(in, 64<<10),
-		out:        out,
-		pending:    make(map[int64]chan wireMessage),
-		events:     make(chan adapter.Event, 256),
-		done:       make(chan struct{}),
-		permission: permission,
-		policy:     policy,
-		approve:    approve,
+		ctx:         ctx,
+		in:          bufio.NewReaderSize(in, 64<<10),
+		out:         out,
+		pending:     make(map[int64]chan wireMessage),
+		events:      make(chan adapter.Event, 256),
+		done:        make(chan struct{}),
+		permission:  permission,
+		policy:      policy,
+		approve:     approve,
+		elicitation: elicitation,
 	}
 	go c.readLoop()
 	return c
@@ -290,10 +598,178 @@ func (c *conn) handleRequest(m wireMessage) {
 		// Do not block the JSON-RPC read loop while the user is deciding: the
 		// agent may still emit updates or the turn may be cancelled.
 		go c.respondPermission(m)
+	case "elicitation/create":
+		// OMP (and a few other ACP agents) use form elicitation for tool
+		// approval. Route approval-shaped forms through the same human
+		// decision path as session/request_permission.
+		go c.respondElicitation(m)
 	default:
 		// We advertise no fs/terminal capabilities, so anything else is a
 		// protocol extension we do not implement; answer politely.
 		c.reply(m.ID, nil, &wireError{Code: -32601, Message: "method not supported by agent-registry: " + m.Method})
+	}
+}
+
+func (c *conn) respondElicitation(m wireMessage) {
+	var p struct {
+		SessionID       string `json:"sessionId"`
+		Message         string `json:"message"`
+		RequestedSchema struct {
+			Properties map[string]struct {
+				Enum  []string `json:"enum"`
+				OneOf []struct {
+					Const string `json:"const"`
+					Title string `json:"title"`
+				} `json:"oneOf"`
+			} `json:"properties"`
+		} `json:"requestedSchema"`
+	}
+	_ = json.Unmarshal(m.Params, &p)
+	choices := make([]string, 0)
+	for _, property := range p.RequestedSchema.Properties {
+		for _, item := range property.OneOf {
+			if item.Const != "" {
+				choices = append(choices, item.Const)
+			} else if item.Title != "" {
+				choices = append(choices, item.Title)
+			}
+		}
+		if len(choices) == 0 {
+			choices = append(choices, property.Enum...)
+		}
+		if len(choices) > 0 {
+			break
+		}
+	}
+	if !isApprovalChoices(choices) {
+		c.reply(m.ID, map[string]any{"action": "cancel"}, nil)
+		return
+	}
+
+	options := make([]protocol.ApprovalOption, 0, len(choices))
+	for _, label := range choices {
+		options = append(options, protocol.ApprovalOption{ID: label, Label: label, Kind: approvalOptionKind(label)})
+	}
+	decision := c.autoPermissionDecision()
+	if decision == "" {
+		title := strings.TrimSpace(strings.Split(p.Message, "\n")[0])
+		if title == "" {
+			title = "Agent 请求修改文件"
+		}
+		approval := protocol.Approval{
+			ID:       protocol.NewID("ap"),
+			Kind:     "tool",
+			Title:    title,
+			ToolName: toolNameFromApprovalPrompt(p.Message),
+			Reason:   p.Message,
+			Options:  options,
+		}
+		if c.approve == nil {
+			decision = protocol.ApprovalDecline
+		} else if got, err := c.approve(c.ctx, approval); err != nil {
+			decision = protocol.ApprovalCancel
+		} else {
+			decision = got
+		}
+	}
+	if decision == protocol.ApprovalCancel {
+		c.reply(m.ID, map[string]any{"action": "cancel"}, nil)
+		return
+	}
+	choice := chooseElicitationChoice(choices, decision)
+	if choice == "" {
+		c.reply(m.ID, map[string]any{"action": "decline"}, nil)
+		return
+	}
+	c.reply(m.ID, map[string]any{"action": "accept", "content": map[string]any{"value": choice}}, nil)
+}
+
+func isApprovalChoices(choices []string) bool {
+	for _, choice := range choices {
+		lower := strings.ToLower(choice)
+		if strings.Contains(lower, "approve") || strings.Contains(lower, "allow") || strings.Contains(lower, "deny") || strings.Contains(lower, "reject") || strings.Contains(choice, "允许") || strings.Contains(choice, "拒绝") {
+			return true
+		}
+	}
+	return false
+}
+
+func approvalOptionKind(label string) string {
+	lower := strings.ToLower(label)
+	switch {
+	case strings.Contains(lower, "deny") || strings.Contains(lower, "reject") || strings.Contains(label, "拒绝"):
+		return "reject_once"
+	case strings.Contains(lower, "session") || strings.Contains(lower, "always") || strings.Contains(label, "始终"):
+		return "allow_always"
+	default:
+		return "allow_once"
+	}
+}
+
+func toolNameFromApprovalPrompt(prompt string) string {
+	lower := strings.ToLower(prompt)
+	for _, name := range []string{"edit", "write", "bash", "read", "search", "apply_patch"} {
+		if strings.Contains(lower, name) {
+			return name
+		}
+	}
+	return ""
+}
+
+func chooseElicitationChoice(choices []string, decision protocol.ApprovalDecision) string {
+	find := func(require, exclude []string) string {
+		for _, choice := range choices {
+			lower := strings.ToLower(choice)
+			ok := true
+			for _, word := range require {
+				if !strings.Contains(lower, word) {
+					ok = false
+					break
+				}
+			}
+			if !ok {
+				continue
+			}
+			for _, word := range exclude {
+				if strings.Contains(lower, word) {
+					ok = false
+					break
+				}
+			}
+			if ok {
+				return choice
+			}
+		}
+		return ""
+	}
+	switch decision {
+	case protocol.ApprovalAcceptForSession:
+		if choice := find([]string{"session"}, nil); choice != "" {
+			return choice
+		}
+		if choice := find([]string{"always"}, nil); choice != "" {
+			return choice
+		}
+		return chooseElicitationChoice(choices, protocol.ApprovalAccept)
+	case protocol.ApprovalAccept:
+		if choice := find([]string{"once"}, nil); choice != "" {
+			return choice
+		}
+		if choice := find([]string{"approve"}, []string{"session", "always"}); choice != "" {
+			return choice
+		}
+		if choice := find([]string{"allow"}, []string{"session", "always"}); choice != "" {
+			return choice
+		}
+		return find(nil, []string{"deny", "reject", "session", "always"})
+	default:
+		if choice := find([]string{"deny"}, nil); choice != "" {
+			return choice
+		}
+		if choice := find([]string{"reject"}, nil); choice != "" {
+			return choice
+		}
+		return find([]string{"拒绝"}, nil)
 	}
 }
 
@@ -407,17 +883,27 @@ func choosePermOption(options []struct {
 	}
 	for _, prefix := range wanted {
 		for _, opt := range options {
-			if opt.Kind == prefix {
+			if normalizedPermissionToken(opt.Kind) == prefix || normalizedPermissionToken(opt.OptionID) == prefix {
 				return opt.OptionID
 			}
 		}
 	}
 	for _, opt := range options {
-		if strings.HasPrefix(opt.Kind, want) {
+		kind := normalizedPermissionToken(opt.Kind)
+		id := normalizedPermissionToken(opt.OptionID)
+		name := strings.ToLower(opt.Name)
+		if strings.HasPrefix(kind, want) || strings.HasPrefix(id, want) || strings.Contains(name, want) {
 			return opt.OptionID
 		}
 	}
 	return ""
+}
+
+func normalizedPermissionToken(value string) string {
+	value = strings.ToLower(strings.TrimSpace(value))
+	value = strings.ReplaceAll(value, "-", "_")
+	value = strings.ReplaceAll(value, " ", "_")
+	return value
 }
 
 func (c *conn) handleNotification(m wireMessage) {
@@ -435,19 +921,24 @@ func (c *conn) handleNotification(m wireMessage) {
 			Kind          string          `json:"kind"`
 			ToolCallID    string          `json:"toolCallId"`
 			Status        string          `json:"status"`
+			MessageID     string          `json:"messageId"`
 		} `json:"update"`
 	}
 	if err := json.Unmarshal(m.Params, &p); err != nil {
 		return
 	}
 	switch p.Update.SessionUpdate {
+	case "user_message_chunk":
+		if text := adapter.JSONText(p.Update.Content); text != "" {
+			c.push(adapter.Event{Type: protocol.EventUserMessage, Text: text, MessageID: p.Update.MessageID})
+		}
 	case "agent_message_chunk":
 		if text := adapter.JSONText(p.Update.Content); text != "" {
-			c.push(adapter.Event{Type: protocol.EventText, Text: text})
+			c.push(adapter.Event{Type: protocol.EventText, Text: text, MessageID: p.Update.MessageID})
 		}
 	case "agent_thought_chunk":
 		if text := adapter.JSONText(p.Update.Content); text != "" {
-			c.push(adapter.Event{Type: protocol.EventThinking, Text: text})
+			c.push(adapter.Event{Type: protocol.EventThinking, Text: text, MessageID: p.Update.MessageID})
 		}
 	case "tool_call":
 		name := p.Update.Title
@@ -461,6 +952,7 @@ func (c *conn) handleNotification(m wireMessage) {
 				ToolName:   adapter.Truncate(name, 200),
 				Text:       adapter.Truncate(adapter.JSONText(p.Update.RawInput), adapter.MaxToolInputBytes),
 				ToolStatus: acpToolStatus(p.Update.Status),
+				MessageID:  p.Update.MessageID,
 			})
 		}
 	case "tool_call_update":
@@ -478,6 +970,7 @@ func (c *conn) handleNotification(m wireMessage) {
 			ToolName:   adapter.Truncate(name, 200),
 			Text:       adapter.Truncate(adapter.JSONText(output), adapter.MaxToolOutputBytes),
 			ToolStatus: acpToolStatus(p.Update.Status),
+			MessageID:  p.Update.MessageID,
 		})
 	}
 }
@@ -494,6 +987,11 @@ func acpToolStatus(status string) string {
 }
 
 func (c *conn) push(ev adapter.Event) {
+	// Session initialization/loading can replay historical update frames.
+	// They are not part of the next prompt and must not leak into its result.
+	if c.discard.Load() {
+		return
+	}
 	select {
 	case c.events <- ev:
 	case <-c.done:
@@ -584,26 +1082,30 @@ func acpMCPServers(binding *protocol.MCPBinding) []any {
 	return []any{server}
 }
 
-func (c *conn) handshake(ctx context.Context, cwd, nativeSessionID string, mcpServers []any) (string, error) {
-	_, err := c.call(ctx, "initialize", map[string]any{
-		"protocolVersion": acpProtocolVersion,
-		"clientCapabilities": map[string]any{
-			"fs":       map[string]any{"readTextFile": false, "writeTextFile": false},
-			"terminal": false,
-		},
-		"clientInfo": map[string]any{"name": "agent-registry", "version": protocol.Version},
-	})
+func (c *conn) handshake(ctx context.Context, cwd, nativeSessionID string, mcpServers []any, requestedModel string) (string, error) {
+	// ACP agents may replay conversation history while session/load is in
+	// flight. Drop all notifications until handshake completes so those old
+	// messages are not emitted as events of the new Turn.
+	c.discard.Store(true)
+	defer c.discard.Store(false)
+
+	_, err := c.call(ctx, "initialize", acpInitializeParams(c.elicitation))
 	if err != nil {
 		return "", err
 	}
 	if nativeSessionID != "" {
 		// loadSession is optional; fall back to a fresh session when the
 		// agent cannot resume (the hub then records the new id).
-		if _, err := c.call(ctx, "session/load", map[string]any{
+		if res, err := c.call(ctx, "session/load", map[string]any{
 			"sessionId":  nativeSessionID,
 			"cwd":        cwd,
 			"mcpServers": mcpServers,
 		}); err == nil {
+			var loaded sessionInitResult
+			_ = json.Unmarshal(res, &loaded)
+			if err := c.selectModel(ctx, nativeSessionID, requestedModel, loaded.ConfigOptions); err != nil {
+				return "", err
+			}
 			return nativeSessionID, nil
 		}
 	}
@@ -611,16 +1113,101 @@ func (c *conn) handshake(ctx context.Context, cwd, nativeSessionID string, mcpSe
 	if err != nil {
 		return "", err
 	}
-	var out struct {
-		SessionID string `json:"sessionId"`
-	}
+	var out sessionInitResult
 	if err := json.Unmarshal(res, &out); err != nil {
 		return "", fmt.Errorf("session/new: %w", err)
 	}
 	if out.SessionID == "" {
 		return "", errors.New("session/new returned an empty sessionId")
 	}
+	if err := c.selectModel(ctx, out.SessionID, requestedModel, out.ConfigOptions); err != nil {
+		return "", err
+	}
 	return out.SessionID, nil
+}
+
+func acpInitializeParams(elicitation bool) map[string]any {
+	params := map[string]any{
+		"protocolVersion": acpProtocolVersion,
+		"clientCapabilities": map[string]any{
+			"fs":       map[string]any{"readTextFile": false, "writeTextFile": false},
+			"terminal": false,
+		},
+		"clientInfo": map[string]any{"name": "agent-registry", "version": protocol.Version},
+	}
+	if elicitation {
+		// OMP uses form elicitation for non-bash tool approvals. Approval-shaped
+		// forms are mapped back to the same human dialog.
+		params["clientCapabilities"].(map[string]any)["elicitation"] = map[string]any{"form": map[string]any{}}
+	}
+	return params
+}
+
+func (c *conn) selectModel(ctx context.Context, sessionID, requested string, options []configOption) error {
+	requested = strings.TrimSpace(requested)
+	if requested == "" {
+		return nil
+	}
+	var model *configOption
+	for i := range options {
+		if options[i].ID == "model" || options[i].Category == "model" {
+			model = &options[i]
+			break
+		}
+	}
+	// Some ACP agents configure their model through CLI flags instead of an ACP
+	// session config option. Preserve that existing behavior.
+	if model == nil {
+		return nil
+	}
+	value, ok := resolveConfigOptionValue(requested, *model)
+	if !ok {
+		available := make([]string, 0, len(model.Options))
+		for _, option := range model.Options {
+			available = append(available, option.Value)
+		}
+		return fmt.Errorf("acp: model %q is not available (available: %s)", requested, strings.Join(available, ", "))
+	}
+	if value == model.CurrentValue {
+		return nil
+	}
+	if _, err := c.call(ctx, "session/set_config_option", map[string]any{
+		"sessionId": sessionID,
+		"configId":  model.ID,
+		"value":     value,
+	}); err != nil {
+		return fmt.Errorf("acp: select model %q: %w", value, err)
+	}
+	return nil
+}
+
+func resolveConfigOptionValue(requested string, option configOption) (string, bool) {
+	for _, item := range option.Options {
+		if item.Value == requested {
+			return item.Value, true
+		}
+	}
+	if strings.Contains(requested, "/") {
+		return "", false
+	}
+	matches := make([]string, 0, 1)
+	for _, item := range option.Options {
+		if _, model, ok := strings.Cut(item.Value, "/"); ok && model == requested {
+			matches = append(matches, item.Value)
+		}
+	}
+	if len(matches) == 1 {
+		return matches[0], true
+	}
+	if len(matches) > 1 {
+		currentProvider, _, _ := strings.Cut(option.CurrentValue, "/")
+		for _, match := range matches {
+			if provider, _, _ := strings.Cut(match, "/"); provider == currentProvider {
+				return match, true
+			}
+		}
+	}
+	return "", false
 }
 
 func (c *conn) streamPrompt(ctx context.Context, sessionID, prompt string, stderr *tailBuffer, yield func(adapter.Event) bool) {

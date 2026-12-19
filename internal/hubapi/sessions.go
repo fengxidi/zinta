@@ -9,7 +9,10 @@ import (
 )
 
 type createSessionRequest struct {
-	AgentID string `json:"agentId"`
+	AgentID         string `json:"agentId"`
+	NativeSessionID string `json:"nativeSessionId,omitempty"`
+	Title           string `json:"title,omitempty"`
+	NativeHistory   bool   `json:"nativeHistory,omitempty"`
 }
 
 // handleCreateSession implements POST /api/v1/sessions.
@@ -35,12 +38,15 @@ func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 	}
 	now := protocol.Now()
 	session := protocol.Session{
-		ID:        protocol.NewID("cs"),
-		AgentID:   agent.ID,
-		UserID:    u.ID,
-		Status:    protocol.SessionActive,
-		CreatedAt: now,
-		UpdatedAt: now,
+		ID:              protocol.NewID("cs"),
+		AgentID:         agent.ID,
+		UserID:          u.ID,
+		NativeSessionID: req.NativeSessionID,
+		NativeHistory:   req.NativeHistory,
+		Title:           req.Title,
+		Status:          protocol.SessionActive,
+		CreatedAt:       now,
+		UpdatedAt:       now,
 	}
 	if err := s.st.CreateSession(r.Context(), session); err != nil {
 		s.writeErr(w, r, err)

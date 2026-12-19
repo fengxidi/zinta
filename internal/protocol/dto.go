@@ -142,6 +142,7 @@ type Session struct {
 	AgentID         string `gorm:"size:32;not null;index:idx_sessions_list" json:"agentId"`
 	UserID          string `gorm:"size:32;not null;index:idx_sessions_list" json:"userId"`
 	NativeSessionID string `gorm:"size:191;not null;default:''" json:"nativeSessionId,omitempty"`
+	NativeHistory   bool   `gorm:"not null;default:false" json:"nativeHistory,omitempty"`
 	Status          string `gorm:"size:16;not null;default:'active'" json:"status"`
 	Title           string `gorm:"size:256;not null;default:''" json:"title"`
 	Turns           int    `gorm:"not null;default:0" json:"turns"`
@@ -203,11 +204,16 @@ func (e TurnEvent) Event() Event {
 		Approval:   e.Approval,
 		Seq:        e.Seq,
 		TurnID:     e.TurnID,
+		At:         e.CreatedAt,
 	}
 }
 
 // NewTurnEvent converts a wire event into its durable row.
 func NewTurnEvent(turnID string, ev Event, at time.Time) TurnEvent {
+	createdAt := at
+	if !ev.At.IsZero() {
+		createdAt = ev.At
+	}
 	return TurnEvent{
 		TurnID:     turnID,
 		Seq:        ev.Seq,
@@ -218,7 +224,7 @@ func NewTurnEvent(turnID string, ev Event, at time.Time) TurnEvent {
 		ToolStatus: ev.ToolStatus,
 		SessionID:  ev.SessionID,
 		Approval:   ev.Approval,
-		CreatedAt:  at,
+		CreatedAt:  createdAt,
 	}
 }
 
@@ -260,6 +266,7 @@ const (
 	AuditMCPToolCall    = "mcp_tool_call"
 	AuditTurnError      = "turn_error"
 	AuditSessionDeleted = "session_deleted"
+	AuditGroupDeleted   = "group_deleted"
 	AuditAuthFail       = "auth_fail"
 	AuditKeyCreated     = "key_created"
 	AuditKeyDeleted     = "key_deleted"
@@ -316,25 +323,27 @@ type RunnerClaims struct {
 // rely on, so integrations negotiate instead of matching versions exactly
 // (design §7.1.8). A false field means "do not use this feature".
 type HubCapabilities struct {
-	TurnEvents   bool `json:"turnEvents"`   // durable turns: replay/attach/cancel
-	Idempotency  bool `json:"idempotency"`  // Idempotency-Key on message endpoints
-	Cancellation bool `json:"cancellation"` // POST /turns/{id}/cancel
-	SessionShare bool `json:"sessionShare"` // read-only transcript links
-	AgentPolicy  bool `json:"agentPolicy"`  // hub-enforced execution budgets
-	Approvals    bool `json:"approvals"`    // interactive tool approval request/decision relay
-	OAuth        bool `json:"oauth"`        // external login providers mounted
+	GroupDiscussions bool `json:"groupDiscussions"` // durable server-coordinated group conversations
+	TurnEvents       bool `json:"turnEvents"`       // durable turns: replay/attach/cancel
+	Idempotency      bool `json:"idempotency"`      // Idempotency-Key on message endpoints
+	Cancellation     bool `json:"cancellation"`     // POST /turns/{id}/cancel
+	SessionShare     bool `json:"sessionShare"`     // read-only transcript links
+	AgentPolicy      bool `json:"agentPolicy"`      // hub-enforced execution budgets
+	Approvals        bool `json:"approvals"`        // interactive tool approval request/decision relay
+	OAuth            bool `json:"oauth"`            // external login providers mounted
 }
 
 // DefaultHubCapabilities is what this binary implements; OAuth is filled in
 // at runtime from the configured providers.
 func DefaultHubCapabilities() HubCapabilities {
 	return HubCapabilities{
-		TurnEvents:   true,
-		Idempotency:  true,
-		Cancellation: true,
-		SessionShare: true,
-		AgentPolicy:  true,
-		Approvals:    true,
+		GroupDiscussions: true,
+		TurnEvents:       true,
+		Idempotency:      true,
+		Cancellation:     true,
+		SessionShare:     true,
+		AgentPolicy:      true,
+		Approvals:        true,
 	}
 }
 

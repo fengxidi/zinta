@@ -12,6 +12,8 @@ import (
 	"iter"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -34,7 +36,7 @@ type driver struct{}
 func (d *driver) Name() string { return "claudecode" }
 
 func (d *driver) Capabilities() adapter.Capabilities {
-	return adapter.Capabilities{Streaming: true, Sessions: true}
+	return adapter.Capabilities{Streaming: true, Sessions: true, Discussion: true}
 }
 
 // Validate checks the config statically (design §9.1).
@@ -100,8 +102,59 @@ func (d *driver) Detect(ctx context.Context, cfg adapter.Config) (adapter.Detect
 	return adapter.DetectInfo{Version: version, Detail: version + " at " + path}, nil
 }
 
+// Models exposes the provider models recorded by Claude-compatible settings
+// writers such as CC-Switch. Claude Code has no model-list CLI, so the current
+// configured aliases/models are the authoritative selectable set.
+func (d *driver) Models(_ context.Context, cfg adapter.Config) ([]adapter.ModelOption, error) {
+	configDir := strings.TrimSpace(os.Getenv("CLAUDE_CONFIG_DIR"))
+	if configDir == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return nil, fmt.Errorf("claudecode: resolve config dir: %w", err)
+		}
+		configDir = filepath.Join(home, ".claude")
+	}
+	raw, err := os.ReadFile(filepath.Join(configDir, "settings.json"))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("claudecode: read settings: %w", err)
+	}
+	var settings struct {
+		Env map[string]string `json:"env"`
+	}
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, &settings); err != nil {
+			return nil, fmt.Errorf("claudecode: decode settings: %w", err)
+		}
+	}
+	values := []string{
+		settings.Env["ANTHROPIC_MODEL"],
+		settings.Env["ANTHROPIC_DEFAULT_OPUS_MODEL"],
+		settings.Env["ANTHROPIC_DEFAULT_SONNET_MODEL"],
+		settings.Env["ANTHROPIC_DEFAULT_HAIKU_MODEL"],
+		cfg.String("model", ""),
+	}
+	seen := map[string]bool{}
+	models := []adapter.ModelOption{}
+	for _, value := range values {
+		value = strings.TrimSpace(value)
+		if value == "" || seen[value] {
+			continue
+		}
+		models = append(models, adapter.ModelOption{Value: value, Label: value})
+		seen[value] = true
+	}
+	return models, nil
+}
+
 // ChatStream runs one headless turn.
 func (d *driver) ChatStream(ctx context.Context, cfg adapter.Config, req adapter.ChatRequest) (iter.Seq[adapter.Event], error) {
+	if req.Discussion {
+		if err := adapter.ValidateDiscussion("claudecode", cfg); err != nil {
+			return nil, err
+		}
+		req.MCP = nil
+		req.Approve = nil
+	}
 	bin := cfg.String("binary", "claude")
 	workdir, err := adapter.Workdir("claudecode", cfg.String("workdir", ""))
 	if err != nil {
@@ -110,6 +163,13 @@ func (d *driver) ChatStream(ctx context.Context, cfg adapter.Config, req adapter
 
 	args := []string{"-p", "--output-format", "stream-json", "--verbose"}
 	policy := cfg.String("approvalPolicy", "")
+	if req.Discussion {
+		if err := checkDiscussionRuntime(ctx, bin); err != nil {
+			return nil, err
+		}
+		args = append(args, discussionArgs()...)
+		policy = ""
+	}
 	if policy == "ask" {
 		return d.streamInteractive(ctx, cfg, req)
 	}
@@ -121,18 +181,31 @@ func (d *driver) ChatStream(ctx context.Context, cfg adapter.Config, req adapter
 	}
 	args = append(args, claudeMCPArgs(req)...)
 	if model := cfg.String("model", ""); model != "" {
-		args = append(args, "--model", model)
+		if req.Discussion {
+			args = append(args, "--model="+model)
+		} else {
+			args = append(args, "--model", model)
+		}
 	}
 	if req.NativeSessionID != "" {
-		args = append(args, "--resume", req.NativeSessionID)
+		// --resume has an optional value; join it so a session identifier
+		// beginning with a dash cannot become a second CLI option.
+		if req.Discussion {
+			args = append(args, "--resume="+req.NativeSessionID)
+		} else {
+			args = append(args, "--resume", req.NativeSessionID)
+		}
 	}
 	args = append(args, cfg.StringSlice("args")...)
-	useStdin := len(req.Prompt) > stdinThreshold
+	useStdin := req.Discussion || len(req.Prompt) > stdinThreshold
 	if !useStdin {
 		args = append(args, req.Prompt)
 	}
 
 	cmd := exec.CommandContext(ctx, bin, args...)
+	if req.Discussion {
+		cmd.Env = discussionEnv(os.Environ())
+	}
 	if req.MCP != nil && req.MCP.Token != "" {
 		cmd.Env = adapter.EnvWithValue(os.Environ(), adapter.MCPTokenEnv, req.MCP.Token)
 	}
@@ -233,12 +306,17 @@ func claudeMCPArgs(req adapter.ChatRequest) []string {
 
 // sdkMessage is the subset of claude stream-json events we consume.
 type sdkMessage struct {
-	Type      string `json:"type"`
-	Subtype   string `json:"subtype"`
-	Result    string `json:"result"`
-	SessionID string `json:"session_id"`
-	IsError   bool   `json:"is_error"`
-	Message   struct {
+	Type         string          `json:"type"`
+	Subtype      string          `json:"subtype"`
+	Result       string          `json:"result"`
+	SessionID    string          `json:"session_id"`
+	IsError      bool            `json:"is_error"`
+	Attempt      int             `json:"attempt"`
+	MaxRetries   int             `json:"max_retries"`
+	RetryDelayMS float64         `json:"retry_delay_ms"`
+	ErrorStatus  *int            `json:"error_status"`
+	Error        json.RawMessage `json:"error"`
+	Message      struct {
 		Content []struct {
 			Type      string          `json:"type"`
 			Text      string          `json:"text"`
@@ -315,7 +393,48 @@ func parseLine(line []byte) []adapter.Event {
 			return []adapter.Event{{Type: protocol.EventError, Text: text, SessionID: m.SessionID}}
 		}
 		return []adapter.Event{{Type: protocol.EventResult, Text: m.Result, SessionID: m.SessionID}}
+	case "system":
+		if m.Subtype != "api_retry" {
+			return nil
+		}
+		return []adapter.Event{{Type: protocol.EventStatus, Text: apiRetryText(m), SessionID: m.SessionID}}
 	default:
 		return nil // system / user / stream_event frames are irrelevant here
 	}
+}
+
+func apiRetryText(m sdkMessage) string {
+	attempt := strconv.Itoa(m.Attempt)
+	if m.MaxRetries > 0 {
+		attempt += "/" + strconv.Itoa(m.MaxRetries)
+	}
+	text := "模型请求失败，正在重试（" + attempt
+	if m.RetryDelayMS > 0 {
+		text += "，约 " + strconv.FormatFloat(m.RetryDelayMS/1000, 'f', 1, 64) + " 秒后"
+	}
+	text += "）"
+
+	reason := ""
+	if len(m.Error) > 0 {
+		var message string
+		if err := json.Unmarshal(m.Error, &message); err == nil {
+			reason = strings.TrimSpace(message)
+		} else {
+			reason = strings.TrimSpace(adapter.JSONText(m.Error))
+		}
+	}
+	if reason == "unknown" {
+		reason = ""
+	}
+	if m.ErrorStatus != nil {
+		status := "HTTP " + strconv.Itoa(*m.ErrorStatus)
+		if reason != "" {
+			status += "：" + reason
+		}
+		reason = status
+	}
+	if reason != "" {
+		text += "：" + reason
+	}
+	return adapter.Truncate(text, 500)
 }

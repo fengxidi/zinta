@@ -160,7 +160,7 @@ export function AgentsView({ onQuickStart }: AgentsViewProps) {
         <ConfirmDialog
           title="删除 Agent"
           message={`确认删除 ${deleting.owner ? `${deleting.owner}/` : ''}${deleting.name}？`}
-          detail="该 Agent 的相关会话、Turn 和事件会一并删除，此操作不可撤销。"
+          detail="该 Agent 的相关会话、执行记录和事件会一并删除，此操作不可撤销。"
           confirmLabel="删除 Agent"
           onConfirm={() => deleteAgent(deleting.id)}
           onClose={() => setDeleting(null)}

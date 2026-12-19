@@ -179,6 +179,15 @@ func TestValidateRejectsShellMeta(t *testing.T) {
 	}
 }
 
+func TestParseModelsOutput(t *testing.T) {
+	t.Parallel()
+	got := parseModelsOutput("openwebui/gemini-4-carbon\nopenwebui/deepseek-v4.1-flash\nopenwebui/gemini-4-carbon\nnot-a-model\n")
+	if len(got) != 2 || got[0].Value != "openwebui/gemini-4-carbon" || got[0].Provider != "openwebui" ||
+		got[0].Label != "openwebui / gemini-4-carbon" || got[1].Value != "openwebui/deepseek-v4.1-flash" {
+		t.Fatalf("models = %+v", got)
+	}
+}
+
 func TestRegistryMCPConfig(t *testing.T) {
 	t.Parallel()
 	env := opencodeMCPEnv(&protocol.MCPBinding{URL: "https://hub.example/mcp", Token: "secret", AgentID: "ag-self"})

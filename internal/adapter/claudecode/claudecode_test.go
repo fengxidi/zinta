@@ -2,12 +2,30 @@ package claudecode
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"agentregistry/internal/adapter"
 	"agentregistry/internal/protocol"
 )
+
+func TestModelsReadsProviderSettings(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", dir)
+	raw := []byte(`{"env":{"ANTHROPIC_MODEL":"qwen4-max","ANTHROPIC_DEFAULT_OPUS_MODEL":"qwen3.7-max","ANTHROPIC_DEFAULT_SONNET_MODEL":"qwen3.7-max"}}`)
+	if err := os.WriteFile(filepath.Join(dir, "settings.json"), raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := (&driver{}).Models(t.Context(), mapConfig(map[string]any{"model": "current-model"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 3 || got[0].Value != "qwen4-max" || got[1].Value != "qwen3.7-max" || got[2].Value != "current-model" {
+		t.Fatalf("models = %+v", got)
+	}
+}
 
 // TestParseLine covers the stream-json shapes observed from the real CLI
 // (design §6.4): assistant text/tool_use blocks, result frames and the
@@ -67,6 +85,26 @@ func TestParseLine(t *testing.T) {
 			name:  "system frame ignored",
 			line:  `{"type":"system","subtype":"init","session_id":"s1"}`,
 			kinds: nil,
+		},
+		{
+			name:  "api retry is surfaced as status",
+			line:  `{"type":"system","subtype":"api_retry","attempt":3,"max_retries":10,"retry_delay_ms":2089.5,"error_status":503,"error":"upstream unavailable","session_id":"s1"}`,
+			kinds: []protocol.EventKind{protocol.EventStatus},
+			check: func(t *testing.T, evs []protocol.Event) {
+				if evs[0].Text != "模型请求失败，正在重试（3/10，约 2.1 秒后）：HTTP 503：upstream unavailable" || evs[0].SessionID != "s1" {
+					t.Fatalf("status = %+v", evs[0])
+				}
+			},
+		},
+		{
+			name:  "api retry without a readable error stays actionable",
+			line:  `{"type":"system","subtype":"api_retry","attempt":1,"max_retries":10,"retry_delay_ms":576,"error_status":null,"error":"unknown"}`,
+			kinds: []protocol.EventKind{protocol.EventStatus},
+			check: func(t *testing.T, evs []protocol.Event) {
+				if evs[0].Text != "模型请求失败，正在重试（1/10，约 0.6 秒后）" {
+					t.Fatalf("status = %q", evs[0].Text)
+				}
+			},
 		},
 		{
 			name:  "user tool result frame",

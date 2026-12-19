@@ -93,10 +93,54 @@ func (d *driver) Detect(ctx context.Context, cfg adapter.Config) (adapter.Detect
 	return adapter.DetectInfo{Version: version, Detail: version + " at " + path}, nil
 }
 
+// Models lists the models currently configured in OpenCode. OpenCode expects
+// provider/model for CLI and ACP selection, so the returned values are kept in
+// that exact form.
+func (d *driver) Models(ctx context.Context, cfg adapter.Config) ([]adapter.ModelOption, error) {
+	bin := cfg.String("binary", "opencode")
+	path, err := exec.LookPath(bin)
+	if err != nil {
+		return nil, fmt.Errorf("opencode: %s not found on PATH", bin)
+	}
+	cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(cctx, path, "models", "--pure").Output()
+	if err != nil {
+		return nil, fmt.Errorf("opencode: list models: %w", err)
+	}
+	return parseModelsOutput(string(out)), nil
+}
+
+func parseModelsOutput(output string) []adapter.ModelOption {
+	seen := map[string]bool{}
+	models := []adapter.ModelOption{}
+	for _, line := range strings.Split(output, "\n") {
+		value := strings.TrimSpace(line)
+		if value == "" || strings.ContainsAny(value, " \t") || !strings.Contains(value, "/") {
+			continue
+		}
+		if seen[value] {
+			continue
+		}
+		provider, model, _ := strings.Cut(value, "/")
+		label := provider + " / " + model
+		models = append(models, adapter.ModelOption{Value: value, Label: label, Provider: provider})
+		seen[value] = true
+	}
+	return models
+}
+
 // ChatStream runs the configured binary in streaming mode.
 // When binary is "opencode" (default), uses `--format json` for structured output.
 // Otherwise falls back to plain text mode (stdout capture).
 func (d *driver) ChatStream(ctx context.Context, cfg adapter.Config, req adapter.ChatRequest) (iter.Seq[adapter.Event], error) {
+	if req.Discussion {
+		if err := adapter.ValidateDiscussion("opencode", cfg); err != nil {
+			return nil, err
+		}
+		req.MCP = nil
+		req.Approve = nil
+	}
 	bin := cfg.String("binary", "opencode")
 	if cfg.String("approvalPolicy", "") == "ask" && bin == "opencode" {
 		// `opencode run` has no bidirectional permission channel. Its ACP

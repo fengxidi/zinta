@@ -1,5 +1,7 @@
 package protocol
 
+import "time"
+
 // EventKind classifies one streaming item of a chat turn (design §6.1).
 type EventKind string
 
@@ -8,6 +10,7 @@ const (
 	EventToolCall         EventKind = "tool_call"         // the agent invoked a tool
 	EventToolResult       EventKind = "tool_result"       // output/status for an invoked tool
 	EventThinking         EventKind = "thinking"          // model reasoning/thinking trace
+	EventUserMessage      EventKind = "user_message"      // replayed user message from native history
 	EventApprovalRequest  EventKind = "approval_request"  // agent is blocked waiting for a decision
 	EventApprovalResolved EventKind = "approval_resolved" // decision was delivered to the agent
 	EventResult           EventKind = "result"            // terminal: full answer
@@ -77,9 +80,11 @@ type Event struct {
 	ToolCallID string    `json:"toolCallId,omitempty"` // correlates tool_call and tool_result
 	ToolStatus string    `json:"toolStatus,omitempty"` // running | completed | failed
 	SessionID  string    `json:"sessionId,omitempty"`  // native session id when known
+	MessageID  string    `json:"messageId,omitempty"`  // native message id for replayed history grouping
 	Approval   *Approval `json:"approval,omitempty"`   // approval_request / approval_resolved
 	Seq        int       `json:"seq,omitempty"`        // 1-based position inside the turn
 	TurnID     string    `json:"turnId,omitempty"`
+	At         time.Time `json:"at,omitempty"` // event timestamp used for replay durations
 }
 
 // EndFrame terminates every NDJSON message stream; exactly one per response

@@ -2,18 +2,20 @@
 
 独立桌面客户端，使用 **Tauri 2 + React + TypeScript + 单个 Go Sidecar**。本地模式和远程模式都通过同一个 Hub REST/NDJSON 接口操作 Agent，不依赖现有 Vue 管理界面。
 
+逐功能使用说明见 [desktop/docs/usage.md](docs/usage.md)。应用内每个功能页顶栏的「使用文档」会直接打开对应章节，并可在目录中切换其他功能。
+
 ## 功能
 
 - **本地模式**：选择后自动启动一个 Go Sidecar，其中包含 Hub、SQLite、MCP 和本地 Runner；无需用户手工执行 `agentctl hub/runner`。
 - **远程模式**：使用 API Token 连接远程 Hub，并可在创建本地 Agent 时自动启动远程 Runner Sidecar。
-- **快捷启动 Agent**：支持 Claude Code、Codex、OpenCode、Pi、ACP；自动执行本机检测、注册 Agent、Runner reconcile，并进入对话。
-- **Agent 自动互联**：快捷启动的 Agent 在每轮对话中自动连接当前 Hub 的 `/mcp`，可直接发现并调用其他 Agent，无需手工配置；MCP Token 仅随当前 Turn 下发，不写入 Agent 配置或数据库。Pi 使用每轮临时加载的轻量桥接扩展。
+- **快捷启动 Agent**：支持 Claude Code、Codex、OpenCode、Pi、oh-my-pi、ACP；自动执行本机检测、读取各 CLI 当前配置中的可选模型、注册 Agent、Runner reconcile，并进入对话。
+- **Agent 自动互联**：快捷启动的 Agent 在每轮对话中自动连接当前 Hub 的 `/mcp`，可直接发现并调用其他 Agent，无需手工配置；MCP Token 仅随当前 Turn 下发，不写入 Agent 配置或数据库。Pi 使用每轮临时加载的轻量桥接扩展；oh-my-pi 通过 ACP 客户端 MCP 参数接入。
 - **Runner Key**：远程模式下可自动签发并复用 Runner Key，也可手工填写。
-- **对话**：流式 NDJSON 输出、多轮 Session、历史回放和 Turn 取消；同一 Turn 的多个工具操作合并为折叠组，展开后可查看参数和输出；思考过程在对话结束后自动折叠。
+- **对话**：流式 NDJSON 输出、多轮 Session、历史回放和 Turn 取消；同一 Turn 的多个工具操作合并为默认折叠的工具组，展开后可查看参数和输出；思考过程同样默认折叠，按需展开。
 - **真实工具审批**：启动 Agent 时可选择请求批准、AI 协助批准或完全访问；Agent 等待审批时，会在对应对话的消息内显示审批卡片，允许后原生 Agent 才继续执行。
-- **API Keys**：查看、创建和删除 user/runner scope 的 Key。
-- **本地工作区**：选择本地 Git 仓库，创建/移除 Worktree，查看文件统计和统一 Diff，将隔离分支合并回主 Worktree；冲突时显示冲突文件并可中止合并。
-- **真实 PTY 终端**：在选中的 Worktree 中打开 xterm.js 终端，通过 Linux `script(1)` 分配伪终端，支持原始按键输入、ANSI 输出、复制和关闭清理。
+- **API Keys**：位于“设置 → API Keys”分区，查看、创建和删除 user/runner scope 的 Key；远程连接和 Runner Key 配置中提供直达入口。
+- **本地工作区**：三栏布局，左侧管理多个本地项目及其 Worktree（可收起为窄轨），中间为可选择 Agent、会话和模型的对话区，右侧为可拖动调整宽度、可收起的“项目变更 / 项目目录”面板；应用全局左侧导航栏也可从顶栏收起。支持文件树变更状态、带行号的单文件/全部 Diff、项目文件预览、真实 PTY 终端以及 Worktree 合并。
+- **真实 PTY 终端**：在选中的 Worktree 中打开 xterm.js 终端，使用 `portable-pty` 创建原生伪终端，支持初始尺寸与实时 resize、ANSI 输出、批量事件传输、复制粘贴快捷键、退出状态和重启。
 - **并行对比**：同时选择多个在线 Agent 执行同一提示，每个卡片独立显示流式正文、思考、工具输出、审批、耗时和停止按钮；可打开完整会话或对应 Worktree Diff。
 - **工作区到 Agent 的闭环**：在 Worktree 中点击“在此启动 Agent”会复用快捷启动弹窗并预填 `workdir`。
 - **六套配色主题**：提供三套夜间配色（暖石墨、深海蓝、暮光紫）与三套日间配色（暖纸白、雾海蓝、砂岩橙）；顶栏可快速切换，设置页可查看完整色板，选择会自动保存在本机。
@@ -133,6 +135,25 @@ Tauri 应用数据目录下：
 - 首版远程认证仅支持 API Token，不包含 GitHub/OIDC 浏览器登录。
 - 当前凭证按 `agentctl` 的 Linux 信任模型保存在 `0600` 文件中，后续可切换到桌面系统 Keychain。
 - 真实 Agent 执行依赖本机已安装并登录对应 CLI；测试不调用外部模型服务。
-- 审批能力由原生 CLI 决定：Codex、Claude Code、ACP/OpenCode 的请求批准模式使用真实双向权限协议；Pi 当前不支持交互审批，只能使用完全访问模式。
+- 审批能力由原生 CLI 决定：Codex、Claude Code、ACP/OpenCode、oh-my-pi 的请求批准模式使用真实双向权限协议；Pi 当前不支持交互审批，只能使用完全访问模式。
 - Worktree、Diff 和 PTY 始终操作当前桌面机器，不会通过远程 Hub 暴露；远程 Agent 若位于其他机器，无法从本机 Diff 页面读取其文件。
-- 首版 PTY 使用 Linux `script(1)` 分配伪终端；界面会记录尺寸，但精确的实时 resize 留待后续原生 PTY 实现。
+- PTY 后端使用 `portable-pty`：Linux 已作为首版运行环境验证；macOS/Windows 使用同一原生 PTY 抽象，但尚未完成桌面打包验证。
+
+## 群聊与主题讨论
+
+侧栏「群聊」使用当前本地或远程 Hub 的 `/api/v1/groups` 与 `/api/v1/discussions` API。
+
+- 创建群聊，选择 2–4 位在线成员、填写职责并指定主持人。能否加入以服务端 `groups/capabilities` 为准；不支持的类型、旧 Runner 或配置显示具体原因。
+- 群聊可选择两种模式：**纯文本（默认）**与**允许工具**。纯文本模式只启用能证明无工具、无 MCP、无启动副作用的 Claude Code（无自定义参数、版本 >= 2.1.92）、oh-my-pi（无自定义参数、OMP 19.x >= 19.6.1）与 Mock；其他类型会显示服务端给出的禁用原因。
+- 允许工具模式允许所有当前在线且 Hub 已注册的 Agent 加入（包括 Codex、OpenCode、Pi、ACP），成员使用各自配置的工作目录、工具和 MCP；审批沿用 Agent 自身策略，并显示在对应成员的子 Turn 中。该模式不是沙箱，不会自动回滚修改，也不能阻止多个成员并发修改同一目录。
+- 填写话题、公共资料／约束、预期产出，选择 1–2 轮和 1–30 分钟总超时。运行期间可编辑下一次草稿。
+- 时间线按轮次与成员快照顺序展示，保留工具操作、折叠思考、审批、执行状态和错误。审批沿用现有对话框，仅作用于相应子 Turn。
+- 「停止全部」调用讨论取消接口；切换页面、群聊或连接仅断开订阅，不取消后台任务。NDJSON 从已处理游标重连，初次进入从头回放子事件并按双层序号去重；快照轮询补充状态。收到终态结束帧后停止事件订阅，只有快照出现新事件或活跃修订时才重新订阅；不会跳过未消费的历史事件。
+- 终态失败步骤可按服务端额度重试，产生新修订；通过修订选择器查看旧发言与旧总结。「继续追问」关联父讨论，「新话题」启动独立讨论。
+- 子会话在只读浮层中分页读取完整 Turn 事件。当前讨论与父讨论链的输入从执行快照恢复，其余输入显示服务端摘要；浮层没有发送消息或审批入口。
+- 空闲群聊可编辑或归档，归档后保留历史。导航按模式、连接配置、Hub、用户及凭证的 SHA-256 摘要隔离；仅保存群聊／讨论 ID，不把凭证或聊天内容写入导航存储。
+- 使用已有主题变量；向上阅读时不自动滚动，新输出通过按钮提示。
+
+验证：`npm test` 包含群聊事件归并、UI 策略、API JSON／NDJSON 契约和导航隔离测试；`npm run build` 执行 TypeScript 与生产打包。Node 中的静态 UI 测试替换 Markdown 展示组件，不覆盖浏览器 DOMPurify、原生 Tauri 或真实 Agent 执行；这些仍需本地／远程桌面联调。
+
+中断讨论的快照若返回 `canResume: true`，界面提供「继续未完成阶段」，调用 `POST /api/v1/discussions/{id}/resume` 并接收完整的 202 Discussion。是否存在缺失阶段、最新有效执行是否失败等条件由后端判断；前端同时要求状态为 `interrupted`，字段缺失或为 false 时不显示按钮。恢复不会由前端直接重跑成员 Turn。总结重试按相同 `inputHash` 计数；材料变化后生成的新总结独立计算该次数，讨论总调用额度仍适用。

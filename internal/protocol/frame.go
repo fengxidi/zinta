@@ -21,8 +21,9 @@ const (
 
 // Caps declares what an agent driver supports (design §6.1/6.3).
 type Caps struct {
-	Streaming bool `json:"streaming"`
-	Sessions  bool `json:"sessions"`
+	Discussion bool `json:"discussion,omitempty"` // task-scoped tools and MCP disabled
+	Streaming  bool `json:"streaming"`
+	Sessions   bool `json:"sessions"`
 }
 
 // AdapterInfo is one local driver announced in hello.
@@ -71,6 +72,7 @@ type Frame struct {
 	Caps          *HubCapabilities `json:"caps,omitempty"`
 
 	// execute / check / cancel
+	Discussion      bool       `json:"discussion,omitempty"`
 	RequestID       string     `json:"requestId,omitempty"`
 	AgentName       string     `json:"agentName,omitempty"`
 	SessionID       string     `json:"sessionId,omitempty"`

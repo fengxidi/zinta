@@ -60,4 +60,26 @@ describe('agent presets', () => {
     const acp = { ...defaultQuickAgent('acp'), binary: 'opencode', workdir: '/tmp', approvalPolicy: 'ai' as const }
     expect(validateQuickAgent(acp)).toContain('ACP')
   })
+
+  it('supports oh-my-pi through its ACP preset with provider and thinking', () => {
+    const input = {
+      ...defaultQuickAgent('omp'),
+      workdir: '/workspace',
+      provider: 'anthropic',
+      model: 'claude-sonnet',
+      thinking: 'high',
+    }
+    expect(input.binary).toBe('omp')
+    expect(input.approvalPolicy).toBe('ask')
+    expect(buildNativeConfig(input)).toEqual({
+      binary: 'omp',
+      workdir: '/workspace',
+      provider: 'anthropic',
+      model: 'claude-sonnet',
+      thinking: 'high',
+      approvalPolicy: 'ask',
+    })
+    input.approvalPolicy = 'ai'
+    expect(validateQuickAgent(input)).toContain('oh-my-pi')
+  })
 })

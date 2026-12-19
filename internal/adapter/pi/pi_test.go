@@ -46,6 +46,14 @@ func TestParseSessionID(t *testing.T) {
 	}
 }
 
+func TestParseModelsOutput(t *testing.T) {
+	t.Parallel()
+	got := parseModelsOutput("provider   model              context\nopenwebui  gemini-4-carbon    1M\noepnwebui  deepseek-v4.1-flash 1M\n")
+	if len(got) != 2 || got[0].Value != "openwebui/gemini-4-carbon" || got[1].Value != "oepnwebui/deepseek-v4.1-flash" {
+		t.Fatalf("models = %+v", got)
+	}
+}
+
 func TestParseLine(t *testing.T) {
 	t.Parallel()
 	tests := []struct {

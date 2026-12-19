@@ -3,10 +3,12 @@ import { useAppStore } from '../store/useAppStore'
 import { pickDirectory } from '../lib/tauri'
 import {
   AGENT_PRESETS,
+  buildNativeConfig,
   defaultQuickAgent,
   presetFor,
   validateQuickAgent,
 } from '../lib/agentPresets'
+import { useAgentModels, withCurrentModel } from '../lib/agentModels'
 import type { AgentType, QuickAgentInput } from '../types'
 import { Modal } from './Modal'
 import { Icon } from './Icon'
@@ -14,10 +16,11 @@ import { Icon } from './Icon'
 interface QuickStartDialogProps {
   onClose: () => void
   initialWorkdir?: string
+  keepPage?: boolean
 }
 
-export function QuickStartDialog({ onClose, initialWorkdir }: QuickStartDialogProps) {
-  const { mode, profiles, activeProfileId, quickStart } = useAppStore()
+export function QuickStartDialog({ onClose, initialWorkdir, keepPage = false }: QuickStartDialogProps) {
+  const { mode, profiles, activeProfileId, quickStart, runnerService, setPage, setSettingsTab } = useAppStore()
   const [input, setInput] = useState<QuickAgentInput>(() => ({
     ...defaultQuickAgent(),
     ...(initialWorkdir ? { workdir: initialWorkdir } : {}),
@@ -40,6 +43,9 @@ export function QuickStartDialog({ onClose, initialWorkdir }: QuickStartDialogPr
       type,
       binary: presetFor(type).defaultBinary,
       name: current.name.startsWith('local-') ? `local-${type}` : current.name,
+      model: '',
+      provider: '',
+      thinking: '',
       approvalPolicy: type === 'pi' ? 'never' : 'ask',
     }))
   }
@@ -62,7 +68,7 @@ export function QuickStartDialog({ onClose, initialWorkdir }: QuickStartDialogPr
     setBusy(true)
     setError(null)
     try {
-      await quickStart(input)
+      await quickStart(input, { keepPage })
       onClose()
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
@@ -73,6 +79,17 @@ export function QuickStartDialog({ onClose, initialWorkdir }: QuickStartDialogPr
 
   const preset = presetFor(input.type)
   const supportsAiApproval = input.type === 'codex' || input.type === 'claudecode'
+  const discoveryConfig = useMemo(
+    () => buildNativeConfig({ ...input, model: '' }),
+    [input.type, input.binary, input.workdir, input.provider, input.thinking, input.permission, input.approvalPolicy, input.argsText],
+  )
+  const runnerAvailable = mode === 'local' || Boolean(runnerService)
+  const { models, loading: modelsLoading, error: modelsError, refresh: refreshModels } = useAgentModels(
+    input.type,
+    discoveryConfig,
+    runnerAvailable,
+  )
+  const modelChoices = withCurrentModel(models, input.model)
 
   return (
     <Modal
@@ -155,17 +172,42 @@ export function QuickStartDialog({ onClose, initialWorkdir }: QuickStartDialogPr
                 placeholder={preset.defaultBinary || '/path/to/acp-agent'}
               />
             </label>
-            <label className="field">
-              <span>Model</span>
-              <input
-                value={input.model}
-                onChange={(event) => update('model', event.target.value)}
-                placeholder={input.type === 'opencode' ? 'provider/model' : '默认模型'}
-              />
-            </label>
+            <div className="field">
+              <div className="field-head">
+                <span>Model</span>
+                <button className="text-button" type="button" onClick={refreshModels} disabled={modelsLoading || !runnerAvailable}>
+                  {modelsLoading ? '读取中…' : '刷新'}
+                </button>
+              </div>
+              {(modelsLoading || modelChoices.length > 0) ? (
+                <select
+                  value={input.model}
+                  disabled={modelsLoading}
+                  onChange={(event) => update('model', event.target.value)}
+                >
+                  <option value="">使用 Agent 默认模型</option>
+                  {modelChoices.map((model) => <option key={model.value} value={model.value}>{model.label || model.value}</option>)}
+                </select>
+              ) : (
+                <input
+                  value={input.model}
+                  onChange={(event) => update('model', event.target.value)}
+                  placeholder={input.type === 'opencode' || input.type === 'omp' ? 'provider/model 或模型名' : '默认模型'}
+                />
+              )}
+              <small>
+                {!runnerAvailable
+                  ? 'Runner 启动后会自动读取当前 Agent 配置中的可选模型。'
+                  : modelsError
+                    ? `模型列表读取失败：${modelsError}。可刷新，或暂时手工填写。`
+                    : models.length
+                      ? `已从 ${input.type} 当前配置读取 ${models.length} 个模型。`
+                      : '当前 Agent 未提供模型列表，提交时会按配置校验。'}
+              </small>
+            </div>
           </div>
 
-          {input.type === 'pi' && (
+          {(input.type === 'pi' || input.type === 'omp') && (
             <div className="form-grid cols-3">
               <label className="field">
                 <span>Provider</span>
@@ -216,7 +258,20 @@ export function QuickStartDialog({ onClose, initialWorkdir }: QuickStartDialogPr
           <div className="runner-key-box">
             <div className="runner-key-head">
               <h3>Runner Key</h3>
-              <span className="tag">{mode === 'local' ? '自动管理' : '远程模式'}</span>
+              <div className="runner-key-actions">
+                <button
+                  className="text-button"
+                  type="button"
+                  onClick={() => {
+                    onClose()
+                    setSettingsTab('keys')
+                    setPage('settings')
+                  }}
+                >
+                  <Icon name="key" size={13} />管理 Key
+                </button>
+                <span className="tag">{mode === 'local' ? '自动管理' : '远程模式'}</span>
+              </div>
             </div>
             {mode === 'local' ? (
               <p>本地 Sidecar 已自动生成并保存 Runner Key，无需填写。</p>

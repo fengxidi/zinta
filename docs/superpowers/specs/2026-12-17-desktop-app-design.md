@@ -14,7 +14,7 @@
 1. 选择并持久化本地/远程模式。
 2. 本地模式自动启动、健康检查、重启和停止单个 Go Sidecar。
 3. 远程模式支持连接配置、Token 校验、切换和删除连接。
-4. 自动检测并快捷启动五类本地 Agent：Claude Code、Codex、OpenCode、Pi、ACP。
+4. 自动检测并快捷启动六类本地 Agent：Claude Code、Codex、OpenCode、Pi、oh-my-pi、ACP。
 5. 远程模式创建本地 Agent 时，Runner Key 支持：
    - 自动签发并复用；
    - 用户手工填写。
@@ -61,7 +61,7 @@ Tauri + Rust                             │
 Go Sidecar: agentctl desktop-service ────┘
   ├─ local 模式：Hub + SQLite + Runner + MCP
   └─ remote-runner 模式：Runner
-        ├─ Claude Code / Codex / OpenCode / Pi / ACP
+        ├─ Claude Code / Codex / OpenCode / Pi / oh-my-pi / ACP
         └─ 现有 internal/runner 与 adapter 实现
 ```
 
@@ -191,6 +191,7 @@ Runner Key 是 profile 级凭证，不是每个 Agent 一份。同一条桌面 R
 | `codex` | `codex` | `model`, `args` |
 | `opencode` | `opencode` | `model`, `args` |
 | `pi` | `pi` | `provider`, `model`, `thinking`, `args` |
+| `omp` | `omp` | `provider`, `model`, `thinking`, `args` |
 | `acp` | 必填 | `args`, `permission` |
 
 所有类型都支持 `name`、`workdir`、`description`、`visibility` 和 `approvalPolicy`。审批策略与 Codex 的权限模式一致：
@@ -199,7 +200,7 @@ Runner Key 是 profile 级凭证，不是每个 Agent 一份。同一条桌面 R
 - `ai`：使用 Agent 原生 AI 审查；Codex 使用 `approvalsReviewer=auto_review`，Claude Code 使用 `--permission-mode auto`。没有原生 AI reviewer 的适配器不提供该选项。
 - `never`：完全访问，不发起人工审批。
 
-各适配器不伪装不存在的权限能力：OpenCode 的 `ask` 模式使用 `opencode acp` 的原生权限请求；ACP 和 OpenCode 不提供 `ai`；Pi 当前只能选择 `never`，选择交互策略会在启动前明确报错。
+各适配器不伪装不存在的权限能力：OpenCode 的 `ask` 模式使用 `opencode acp` 的原生权限请求；oh-my-pi 的 `ask` 模式使用 `omp acp` 的 `session/request_permission`；ACP、OpenCode 和 oh-my-pi 不提供 `ai`；Pi 当前只能选择 `never`，选择交互策略会在启动前明确报错。
 
 `workdir` 必须是当前 Linux 主机上已存在的目录；桌面 UI 提供目录选择器和文本输入两种方式。
 
@@ -224,6 +225,7 @@ Runner Key 是 profile 级凭证，不是每个 Agent 一份。同一条桌面 R
    - OpenCode：每轮合并 `OPENCODE_CONFIG_CONTENT.mcp.agent-registry`；`ask` 模式走 ACP 的 `mcpServers`。
    - ACP：在 `session/new` / `session/load` 的 `mcpServers` 中加入 HTTP Server 与 Authorization header。
    - Pi：Pi 没有内置 MCP；Adapter 为当前 Turn 生成 `0600` 临时扩展并用 `--extension` 加载，桥接 Hub 的七个 MCP 工具；Token 仅通过环境变量提供，Turn 结束后删除临时文件。
+   - oh-my-pi：通过 `omp acp` 在 `session/new` / `session/load` 的 `mcpServers` 中加入 Registry HTTP Server；当前不读取或改写 OMP 本机 `mcp.json`。
 4. `list_agents` 返回顶层 `selfAgentId`，并在当前 Agent 对应的列表中设置 `self:true`；`get_agent` 对自身也返回 `self:true`。因此 Agent 能明确识别自己，不会把自身条目误认为可委派的下游 Agent。通过桌面端快捷启动或 `agentctl register` 创建并由本项目 Runner 执行的 Agent，可在任意一轮直接发现其他 Agent，并通过 `chat`、`start_chat` 等委派工作。调用权限仍严格等于当前 Turn 用户的 Token scope 与 Agent 可见性。
 5. 独立启动且不经过本 Runner 的外部 Agent 仍需手工配置 Hub `/mcp`。
 
@@ -241,7 +243,7 @@ Runner Key 是 profile 级凭证，不是每个 Agent 一份。同一条桌面 R
 响应头 `X-Turn-Id`、`X-Session-Id` 用于在第一个事件到达前确定活动 Turn 和 Session。UI 按事件类型处理：
 
 - `text`：追加增量文本。
-- `thinking`：追加思考过程；流式时展开，Turn 结束后自动折叠，用户可再次展开。
+- `thinking`：追加思考过程；思考过程默认折叠，用户可点击展开或收起。
 - `result`：以完整结果替换当前回复。
 - `tool_call` / `tool_result`：以 `toolCallId` 合并工具名称、输入、输出和状态；同一 Turn 的多个工具操作统一放入一个折叠组。
 - `approval_request`：插入待审批记录，并在所属 Assistant 消息内部显示审批卡片；不占用整个应用，也不阻塞侧栏、顶部导航和其他会话区域。事件在数据库中持久化，重连后可恢复。
@@ -267,13 +269,13 @@ Runner Key 是 profile 级凭证，不是每个 Agent 一份。同一条桌面 R
 左侧固定导航：
 
 - 模式与连接状态：本地服务 / 远程 Hub。
-- 主要页面：对话、Agents、API Keys、设置。
-- Agent 列表：显示类型、在线状态、owner；点击直接聊天。
+- 主功能导航：对话、群聊、并行对比、工作区、Agents。
+- 底部固定工具：设置（包含 API Keys）；侧栏可收起为图标栏。
 
 ### 8.1 对话页
 
 - 左侧/顶部选择 Agent 和 Session。
-- 消息区显示用户输入、Markdown 回复、思考过程、工具调用/输出和 Turn 状态；思考与工具组完成后自动折叠，展开后可查看完整内容。
+- 消息区显示用户输入、Markdown 回复、思考过程、工具调用/输出和 Turn 状态；思考和工具组默认折叠，展开后可查看完整内容。
 - 待审批时，在对应对话内容中显示 Agent 请求类型、命令/操作详情、工作目录、工具名和原因，并提供允许一次、本会话允许、拒绝和停止 Turn。
 - 支持新会话、历史会话、发送、停止、错误重试。
 - 流式回复时自动滚动并保留取消按钮。
@@ -286,17 +288,23 @@ Runner Key 是 profile 级凭证，不是每个 Agent 一份。同一条桌面 R
 - 支持检查、删除自己的 Agent；删除前明确确认，并通过 `force=1` 级联清理相关会话。
 - 创建成功后自动进入 Chat。
 
-### 8.3 API Keys 页
+### 8.3 设置页与 API Keys 分区
+
+设置页使用分区导航：常规与外观、本地服务、远程连接、API Keys、运行日志。
+
+API Keys 分区支持：
 
 - 显示 key 名称、scope、创建时间、最后使用时间。
 - 创建 user key 或 runner key；明文只显示一次。
 - 支持删除。
+- 从远程连接和 Quick Start 的 Runner Key 区域可直接跳转到该分区。
 
-### 8.4 设置页
+### 8.4 本地服务与远程连接
 
 - 本地服务状态、地址、PID、重启/停止。
 - 远程连接 profile 的新增、编辑、切换、删除。
 - 当前活动模式和最近错误。
+- Sidecar 日志在“运行日志”分区查看。
 
 ## 9. Tauri 命令与进程监督
 
@@ -399,7 +407,7 @@ internal/cli/desktop.go
 
 ## 14. 交付边界
 
-本设计交付一个可构建的 Linux 桌面 MVP 和可独立运行的 Go Sidecar。真实 Claude Code/Codex/OpenCode/Pi 的在线执行依赖宿主已安装并登录对应 CLI；自动化测试使用 Go 适配器测试替身与 frontend 单元测试，不调用外部模型服务。
+本设计交付一个可构建的 Linux 桌面 MVP 和可独立运行的 Go Sidecar。真实 Claude Code/Codex/OpenCode/Pi/oh-my-pi 的在线执行依赖宿主已安装并登录对应 CLI；自动化测试使用 Go 适配器测试替身与 frontend 单元测试，不调用外部模型服务。
 
 ## 15. 扩展：本地工作区与并行对比
 

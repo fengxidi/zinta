@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"agentregistry/internal/chatrunner"
+	"agentregistry/internal/discussion"
 	"agentregistry/internal/hubws"
 	"agentregistry/internal/protocol"
 	"agentregistry/internal/store"
@@ -17,12 +18,13 @@ import (
 // Server is the hub's HTTP surface: REST, the runner channel, MCP and admin
 // endpoints (design §7, §8).
 type Server struct {
-	st   store.Store
-	hub  *hubws.Hub
-	chat *chatrunner.Service
-	mcp  http.Handler
-	ui   http.Handler
-	log  *slog.Logger
+	discussions *discussion.Service
+	st          store.Store
+	hub         *hubws.Hub
+	chat        *chatrunner.Service
+	mcp         http.Handler
+	ui          http.Handler
+	log         *slog.Logger
 
 	oauth *oauthHub // nil = no external login providers enabled
 
@@ -104,6 +106,7 @@ func New(st store.Store, hub *hubws.Hub, chat *chatrunner.Service, opts Options)
 			s.oauth.oidcName = "SSO"
 		}
 	}
+	s.discussions = discussion.New(st, chat, discussion.Options{ValidateAgent: s.validateDiscussionAgent, AllowTurn: s.limiter.Allow, Logger: log})
 	return s
 }
 
@@ -143,6 +146,22 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("PUT /api/v1/agents/{id}/share-link", s.authUser(s.handleGenerateShareLink))
 	mux.Handle("DELETE /api/v1/agents/{id}/share-link", s.authUser(s.handleDeleteShareLink))
 	mux.Handle("POST /api/v1/shares/{token}/accept", s.authUser(s.handleAcceptShare))
+
+	// Private group conversations and durable discussion execution.
+	mux.Handle("GET /api/v1/groups/capabilities", s.authUser(s.handleGroupCapabilities))
+	mux.Handle("POST /api/v1/groups", s.authUser(s.handleCreateGroup))
+	mux.Handle("GET /api/v1/groups", s.authUser(s.handleListGroups))
+	mux.Handle("GET /api/v1/groups/{id}", s.authUser(s.handleGetGroup))
+	mux.Handle("PATCH /api/v1/groups/{id}", s.authUser(s.handlePatchGroup))
+	mux.Handle("DELETE /api/v1/groups/{id}", s.authUser(s.handleDeleteGroup))
+	mux.Handle("POST /api/v1/groups/{id}/archive", s.authUser(s.handleArchiveGroup))
+	mux.Handle("POST /api/v1/groups/{id}/discussions", s.authUser(s.handleStartDiscussion))
+	mux.Handle("GET /api/v1/groups/{id}/discussions", s.authUser(s.handleListDiscussions))
+	mux.Handle("GET /api/v1/discussions/{id}", s.authUser(s.handleGetDiscussion))
+	mux.Handle("GET /api/v1/discussions/{id}/events", s.authUser(s.handleDiscussionEvents))
+	mux.Handle("POST /api/v1/discussions/{id}/cancel", s.authUser(s.handleCancelDiscussion))
+	mux.Handle("POST /api/v1/discussions/{id}/resume", s.authUser(s.handleResumeDiscussion))
+	mux.Handle("POST /api/v1/discussions/{id}/executions/{executionId}/retry", s.authUser(s.handleRetryDiscussion))
 
 	// Sessions.
 	mux.Handle("POST /api/v1/sessions", s.authUser(s.handleCreateSession))

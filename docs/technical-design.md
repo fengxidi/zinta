@@ -480,6 +480,7 @@ import (
     _ "agentregistry/internal/adapter/codex"
     _ "agentregistry/internal/adapter/opencode"
     _ "agentregistry/internal/adapter/pi"
+    _ "agentregistry/internal/adapter/omp"
     _ "agentregistry/internal/adapter/http"
 )
 ```
@@ -892,6 +893,7 @@ MCP 规范要求 HTTP 传输支持 OAuth;T3 Code 的 `/mcp` 就是"服务端即�
    - OpenCode：合并 `OPENCODE_CONFIG_CONTENT`；交互审批模式（ACP）通过 `session/new` 的 `mcpServers` 注入。
    - ACP：`session/new` / `session/load` 的 `mcpServers` 使用 `{type:"http", name, url, headers:[...]}`。
    - Pi：无内置 MCP，使用每轮 `0600` 临时扩展桥接 Streamable HTTP；Token 走环境变量，Turn 结束清理文件。
+   - oh-my-pi：使用 `omp acp`，在 `session/new` / `session/load` 的 `mcpServers` 中注入 Registry HTTP Server；当前不读取或改写 OMP 本机 `mcp.json`。
 4. Adapter 在 Registry MCP 请求中附带 `X-Agent-Registry-Agent-ID: <AgentID>`。Hub 的 `list_agents` 用该 ID 返回顶层 `selfAgentId` 并在对应条目上设置 `self:true`，`get_agent` 也对自身返回 `self:true`；该头只用于识别，不参与授权，scope 仍由 Bearer Token 决定。
 5. 嵌套 MCP 调用继续转发当前请求的 binding，并对下游 Agent 重新写入其自身 ID，因此 A 委派 B、B 再发现 C 时 B 能识别自己，调用仍保持同一用户身份和 scope；Hub 不提升权限。REST 对话、MCP 对话、本地 Hub 与远程 Hub 复用同一链路。
 6. 直接连接 Hub、但不是由本项目 Runner 启动的外部 Agent 不受此注入影响，仍需按 §8 手工配置。
@@ -1275,8 +1277,8 @@ type HubMetrics struct {
 ### 18.1 边界
 
 - Hub 仍是 Agent、Session、Turn、审批和权限的唯一权威。
-- `desktop/src-tauri/src/workspace.rs` 负责 Git Worktree、状态、Diff、Merge 和冲突检测；所有 Git 命令使用参数数组，不经过 shell 拼接。
-- `desktop/src-tauri/src/terminal.rs` 在 Linux 使用 `script(1)` 分配伪终端，通过 Tauri 事件发送输出；关闭面板或退出应用会结束子进程。
+- 工作区页面可在本机 `localStorage` 中维护多个项目路径并显示项目列表；每个项目独立缓存 Worktree 与选中工作区。`desktop/src-tauri/src/workspace.rs` 负责 Git Worktree、状态、文件级 Diff、项目目录懒加载、文件预览、Merge 和冲突检测；所有 Git 命令使用参数数组，不经过 shell 拼接，文件访问路径必须 canonicalize 并限制在 Worktree 内。
+- `desktop/src-tauri/src/terminal.rs` 使用 `portable-pty` 创建原生伪终端，通过命令级 Tauri Channel 批量发送输出和退出状态，并同步真实 resize；关闭面板或退出应用会结束子进程。
 - React 新增“工作区”和“并行对比”页面。工作区可通过 Quick Start 预填 `workdir`；并行对比通过现有 Hub REST/NDJSON 同时创建多个独立会话。
 - Worktree 创建目录限制在应用数据目录 `worktrees/<repo>/<branch-slug>` 下；分支名必须通过 `git check-ref-format`；目标有未提交改动时禁止合并；冲突不会自动覆盖或提交。
 - Diff 上限为 2 MiB；本地路径、Diff 和终端内容不发送到 Hub。
@@ -1284,7 +1286,7 @@ type HubMetrics struct {
 ### 18.2 验收重点
 
 - 创建 Worktree 不污染主工作区，可将其路径作为 Agent `conn.native.workdir`。
-- Diff 覆盖 tracked 的暂存/未暂存变更，并列出未跟踪文件；合并冲突可显示并中止。
+- Diff 快照只读取状态和文件统计，完整/单文件 Patch 按需加载并缓存；支持全部 Diff 与单文件 Diff、行号、自动换行和 5000 行渲染上限；项目目录按目录懒加载并显示 Git 状态；合并冲突可显示并中止。
 - 并行对比中每个 Agent 使用独立 Session，审批只在对应卡片出现并回传对应 Turn。
 - 远程模式下本地工作区能力仍只作用于桌面机器，不绕过 Hub 权限。
 

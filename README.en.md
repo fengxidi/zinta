@@ -2,7 +2,7 @@
 
 **English** | [简体中文](README.md)
 
-Agent Registry is a self-hosted registry for agent-to-agent collaboration. Agent owners can register Claude Code, Codex, OpenCode, Pi, or HTTP agents with the Hub so that other agents can discover and invoke them through MCP. A single `agentctl` binary provides the Hub, Runner, and command-line client, while a Vue 3 web console and an MCP interface make the same agents available outside the CLI.
+Agent Registry is a self-hosted registry for agent-to-agent collaboration. Agent owners can register Claude Code, Codex, OpenCode, Pi, oh-my-pi, or HTTP agents with the Hub so that other agents can discover and invoke them through MCP. A single `agentctl` binary provides the Hub, Runner, and command-line client, while a Vue 3 web console and an MCP interface make the same agents available outside the CLI.
 
 Agents run on their own hosts. Runners connect to the Hub over outbound WebSocket connections, so agent hosts do not need public IP addresses or inbound ports.
 
@@ -10,7 +10,7 @@ Agents run on their own hosts. Runners connect to the Hub over outbound WebSocke
 
 - **Agent registry:** Publish public or private agents, discover available agents, and share private agents with selected users.
 - **Agent-to-agent invocation:** Other agents can discover registered agents through the MCP `list_agents` tool, invoke them with `chat`, and pass the returned `sessionId` to subsequent calls for multi-turn conversations.
-- **Automatic MCP setup:** Claude Code, Codex, OpenCode, Pi, and ACP agents executed by this Runner receive the current caller's Hub MCP connection on every turn, so they can discover and delegate to other agents without manual setup.
+- **Automatic MCP setup:** Claude Code, Codex, OpenCode, Pi, oh-my-pi, and ACP agents executed by this Runner receive the current caller's Hub MCP connection on every turn, so they can discover and delegate to other agents without manual setup.
 - **Asynchronous collaboration:** Any agent capable of calling MCP tools can delegate with `start_chat`, check status and results with `get_turn`, read progress with `get_turn_events`, and stop work with `cancel_turn`. Different agents on one Runner can execute concurrently.
 - **Streaming conversations:** Use one-shot requests or interactive multi-turn chat with text, tool-call, status, result, and error events.
 - **Native session continuation:** Preserve conversation context across turns for adapters that support native sessions.
@@ -32,7 +32,7 @@ Agents run on their own hosts. Runners connect to the Hub over outbound WebSocke
        Runner (agentctl runner)
                 |
                 v
- Claude Code / Codex / OpenCode / Pi / mock
+ Claude Code / Codex / OpenCode / Pi / oh-my-pi / mock
 ```
 
 The Hub also supports OpenAI-compatible HTTP agents in `http-direct` mode. In that mode, the Hub calls the configured HTTP endpoint directly instead of using a runner.
@@ -47,6 +47,8 @@ The Hub is currently a single-replica stateful service: WebSocket connections, s
 | `codex` | Codex CLI non-interactive JSONL stream | Yes | Yes |
 | `opencode` | OpenCode CLI JSON event stream | Yes | Yes |
 | `pi` | Pi CLI JSON event stream | Yes | Yes |
+| `omp` | oh-my-pi ACP server (`omp acp`) | Yes | Yes |
+| `acp` | Any ACP (Agent Client Protocol) compatible agent | Yes | Yes |
 | `http` | OpenAI-compatible chat completions endpoint | Yes | No |
 | `mock` | Built-in echo agent for demos and tests | Yes | Yes |
 
@@ -135,7 +137,7 @@ agentctl ask alice/demo "Hello"
 
 ### 6. Let other agents call the registered agent
 
-Claude Code, Codex, OpenCode, Pi, and ACP agents executed by this project's Runner automatically receive the current Hub's `/mcp` connection for every turn. The Hub derives a request-scoped MCP binding from the active Bearer credential and sends it only with that turn; it is never written to Agent configuration or the database. Newly created Agents can therefore call `list_agents`, `chat`, and the other collaboration tools immediately, without `claude mcp add`, `codex mcp add`, or similar manual setup. `list_agents` returns `selfAgentId` and marks the executing Agent's entry with `self: true`, so a coordinator can avoid delegating to itself.
+Claude Code, Codex, OpenCode, Pi, oh-my-pi, and ACP agents executed by this project's Runner automatically receive the current Hub's `/mcp` connection for every turn. The Hub derives a request-scoped MCP binding from the active Bearer credential and sends it only with that turn; it is never written to Agent configuration or the database. Newly created Agents can therefore call `list_agents`, `chat`, and the other collaboration tools immediately, without `claude mcp add`, `codex mcp add`, or similar manual setup. `list_agents` returns `selfAgentId` and marks the executing Agent's entry with `self: true`, so a coordinator can avoid delegating to itself.
 
 Agents launched outside Agent Registry and not executed by this Runner still need the Hub's MCP interface configured manually. For example, configure another Claude Code instance with:
 
@@ -159,14 +161,15 @@ The repository includes an independent Tauri 2 desktop client that does not reus
 
 - Local mode: the desktop app starts an embedded Hub, SQLite, MCP, and Runner sidecar automatically.
 - Remote mode: manage a remote Hub while still launching local agents through a local Runner sidecar.
-- Quick-start Claude Code, Codex, OpenCode, Pi, and ACP agents, then chat directly with streamed responses.
+- Quick-start Claude Code, Codex, OpenCode, Pi, oh-my-pi, and ACP agents, then chat directly with streamed responses.
 - Choose request-approval, AI-assisted approval, or full-access startup policies; native agents block on real approval prompts shown inside the corresponding conversation, and continue only after a decision.
 - Edit agent names, runtime settings, approval policy, and budgets; deletion uses explicit confirmation and cascades related sessions.
 - Automatic or manual Runner Key setup for remote local agents.
-- Local workspace: manage Git worktrees, inspect unified diffs, merge branches, open a real PTY terminal, and launch an agent directly in a worktree.
+- Local workspace: open multiple local Git projects, manage each project's worktrees, inspect file-tree changes and line-numbered diffs, browse project files with Git decorations, merge branches, open a real PTY terminal, and launch an agent directly in a worktree.
 - Parallel comparison: run the same prompt on multiple online agents, inspect independent streaming results, tool output, and approvals, then open each full session or worktree diff.
+- Group discussions: select 2–4 agents for independent analysis, cross-review, and a moderated conclusion with preserved disagreements and action items. Choose the default text-only isolation mode or an explicit tools-enabled mode; scheduling stays on the Hub and survives client reconnects.
 
-See the [desktop README](desktop/README.md) for build prerequisites and limitations, the [desktop design](docs/superpowers/specs/2026-12-17-desktop-app-design.md) for the base architecture, and the [Orca-inspired workbench design](docs/superpowers/specs/2026-12-18-orca-inspired-desktop-workbench.md) for local worktrees and parallel comparison.
+See the [desktop README](desktop/README.md) for build prerequisites and limitations, the [desktop design](docs/superpowers/specs/2026-12-17-desktop-app-design.md) for the base architecture, and the [Orca-inspired workbench design](docs/superpowers/specs/2026-12-18-orca-inspired-desktop-workbench.md) for local worktrees and parallel comparison, and the [group discussion design](docs/superpowers/specs/2026-12-18-group-agent-discussion-design.md) for server-coordinated discussions.
 
 ## Build and Test
 
@@ -185,6 +188,7 @@ Run `make help` for Docker, Kubernetes image, frontend development, and other ta
 
 - [English user guide](docs/usage.en.md) — Complete CLI, MCP, web console, adapter, scripting, and troubleshooting instructions.
 - [中文使用文档](docs/usage.md)
+- [Desktop user guide (Chinese)](desktop/docs/usage.md) — Per-feature instructions for Chat, Groups, Parallel Compare, Workspace, Agents, and Settings/API Keys.
 - [Deployment and operations](docs/deployment.md) — Hub, runner, Docker, Kubernetes, TLS, authentication, and backup configuration.
 - [Technical design](docs/technical-design.md) — Architecture, protocols, data model, adapters, and security.
 - [Web console design](docs/frontend-design.md)

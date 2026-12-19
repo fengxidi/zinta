@@ -6,6 +6,7 @@ import (
 	"iter"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"agentregistry/internal/adapter"
 	"agentregistry/internal/protocol"
@@ -18,19 +19,25 @@ func TestDigest(t *testing.T) {
 		name string
 		in   string
 		n    []int
-		want int // expected max length
+		want string
 	}{
-		{"short", "hello", nil, 5},
-		{"default limit", string(make([]byte, 1000)), nil, digestLimit},
-		{"custom limit", "abcdefghij", []int{5}, 5},
-		{"utf8 boundary", "a\u00e9bc", []int{3}, 2}, // s[:3] trims trailing continuation byte 0xA9, leaves "a"+0xC3 (2 bytes)
+		{"short", "hello", nil, "hello"},
+		{"default limit", string(make([]byte, 1000)), nil, string(make([]byte, digestLimit))},
+		{"custom limit", "abcdefghij", []int{5}, "abcde"},
+		{"utf8 boundary includes complete rune", "a\u00e9bc", []int{3}, "a\u00e9"},
+		{"utf8 boundary drops partial rune", "a\u00e9bc", []int{2}, "a"},
+		{"multi-byte rune fits at limit", "ab\u4e2d\u6587", []int{5}, "ab\u4e2d"},
+		{"multi-byte rune split at limit", "ab\u4e2d\u6587", []int{4}, "ab"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			got := digest(tc.in, tc.n...)
-			if len(got) > tc.want {
-				t.Fatalf("digest len %d > %d: %q", len(got), tc.want, got)
+			if got != tc.want {
+				t.Fatalf("digest = %q, want %q", got, tc.want)
+			}
+			if !utf8.ValidString(got) {
+				t.Fatalf("digest returned invalid UTF-8: %x", got)
 			}
 		})
 	}

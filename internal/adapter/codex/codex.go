@@ -91,10 +91,61 @@ func (d *driver) Detect(ctx context.Context, cfg adapter.Config) (adapter.Detect
 	return adapter.DetectInfo{Version: version, Detail: version + " at " + path}, nil
 }
 
+// Models reads Codex's effective model catalog, including profiles and the
+// model_catalog_json configured by provider-switching tools.
+func (d *driver) Models(ctx context.Context, cfg adapter.Config) ([]adapter.ModelOption, error) {
+	bin := cfg.String("binary", "codex")
+	path, err := exec.LookPath(bin)
+	if err != nil {
+		return nil, fmt.Errorf("codex: %s not found on PATH", bin)
+	}
+	cctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(cctx, path, "debug", "models").Output()
+	if err != nil {
+		return nil, fmt.Errorf("codex: list models: %w", err)
+	}
+	return parseModelsCatalog(out)
+}
+
+func parseModelsCatalog(out []byte) ([]adapter.ModelOption, error) {
+	var payload struct {
+		Models []struct {
+			Slug        string `json:"slug"`
+			DisplayName string `json:"display_name"`
+		} `json:"models"`
+	}
+	if err := json.Unmarshal(out, &payload); err != nil {
+		return nil, fmt.Errorf("decode model catalog: %w", err)
+	}
+	seen := map[string]bool{}
+	models := make([]adapter.ModelOption, 0, len(payload.Models))
+	for _, item := range payload.Models {
+		value := strings.TrimSpace(item.Slug)
+		if value == "" || seen[value] {
+			continue
+		}
+		label := strings.TrimSpace(item.DisplayName)
+		if label == "" {
+			label = value
+		}
+		models = append(models, adapter.ModelOption{Value: value, Label: label})
+		seen[value] = true
+	}
+	return models, nil
+}
+
 // ChatStream runs one non-interactive turn. The prompt is passed through stdin
 // so leading dashes and large prompts are safe. Cancelling ctx kills the whole
 // process group so child tools die too.
 func (d *driver) ChatStream(ctx context.Context, cfg adapter.Config, req adapter.ChatRequest) (iter.Seq[adapter.Event], error) {
+	if req.Discussion {
+		if err := adapter.ValidateDiscussion("codex", cfg); err != nil {
+			return nil, err
+		}
+		req.MCP = nil
+		req.Approve = nil
+	}
 	// app-server is required for real bidirectional approval. Keep the
 	// non-interactive exec path for agents created before approval policies.
 	if cfg.String("approvalPolicy", "") != "" {

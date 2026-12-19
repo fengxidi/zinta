@@ -78,4 +78,40 @@ describe('applyChatEvent', () => {
     expect(message.thinking).toBe('先检查再修改')
     expect(message.content).toBe('完成')
   })
+
+  it('surfaces retry status and clears it once the answer starts', () => {
+    let message = assistant()
+    message = applyChatEvent(message, { type: 'status', text: '模型请求失败，正在重试（2/10，约 1.1 秒后）' })
+    expect(message.statusText).toBe('模型请求失败，正在重试（2/10，约 1.1 秒后）')
+    message = applyChatEvent(message, { type: 'text', text: '恢复后的回答' })
+    expect(message.statusText).toBeUndefined()
+    expect(message.content).toBe('恢复后的回答')
+  })
+
+  it('renders the queued status without polluting the final answer', () => {
+    let message = assistant()
+    message = applyChatEvent(message, { type: 'status', text: 'queued' })
+    expect(message.statusText).toBe('排队中…')
+    message = applyChatEvent(message, { type: 'result', text: '最终答案' })
+    expect(message.statusText).toBeUndefined()
+    expect(message.content).toBe('最终答案')
+  })
+
+  it('tracks tool and turn durations from event timestamps', () => {
+    let message: ChatMessage = {
+      ...assistant(),
+      startedAt: '2026-12-19T10:00:00Z',
+    }
+    message = applyChatEvent(message, {
+      type: 'tool_call', text: '{"command":"npm test"}', toolCallId: 'c1', toolName: 'bash',
+      toolStatus: 'running', at: '2026-12-19T10:00:01Z',
+    })
+    message = applyChatEvent(message, {
+      type: 'tool_result', text: 'ok', toolCallId: 'c1', toolName: 'bash',
+      toolStatus: 'completed', at: '2026-12-19T10:00:03.500Z',
+    })
+    message = applyChatEvent(message, { type: 'result', text: 'done', at: '2026-12-19T10:00:05Z' })
+    expect(message.durationMs).toBe(5000)
+    expect(message.toolCalls?.[0]).toMatchObject({ startedAt: '2026-12-19T10:00:01Z', finishedAt: '2026-12-19T10:00:03.500Z', durationMs: 2500 })
+  })
 })

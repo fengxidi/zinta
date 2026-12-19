@@ -34,6 +34,12 @@ export const AGENT_PRESETS: AgentPreset[] = [
     defaultBinary: 'pi',
   },
   {
+    type: 'omp',
+    label: 'oh-my-pi',
+    description: '通过 OMP 原生 ACP 入口连接，支持真实审批、会话续接和 Registry MCP。',
+    defaultBinary: 'omp',
+  },
+  {
     type: 'acp',
     label: 'ACP Agent',
     description: '启动任意 ACP（Agent Client Protocol）兼容 Agent。',
@@ -86,13 +92,29 @@ export function parseArgs(text: string): string[] {
 }
 
 export function buildNativeConfig(input: QuickAgentInput): Record<string, unknown> {
+  return buildNativeConfigParts(input)
+}
+
+export interface NativeConfigParts {
+  type: AgentType
+  binary: string
+  workdir: string
+  model: string
+  provider: string
+  thinking: string
+  permission: string
+  approvalPolicy: QuickAgentInput['approvalPolicy']
+  argsText: string
+}
+
+export function buildNativeConfigParts(input: NativeConfigParts): Record<string, unknown> {
   const preset = presetFor(input.type)
   const config: Record<string, unknown> = {}
   const binary = input.binary.trim() || preset.defaultBinary
   if (binary) config.binary = binary
   if (input.workdir.trim()) config.workdir = input.workdir.trim()
   if (input.model.trim()) config.model = input.model.trim()
-  if (input.type === 'pi') {
+  if (input.type === 'pi' || input.type === 'omp') {
     if (input.provider.trim()) config.provider = input.provider.trim()
     if (input.thinking.trim()) config.thinking = input.thinking.trim()
   }
@@ -117,6 +139,9 @@ export function validateQuickAgent(input: QuickAgentInput): string | null {
   }
   if (input.type === 'opencode' && input.approvalPolicy === 'ai') {
     return 'OpenCode 当前没有可用的原生 AI 审批能力，请选择“请求批准”或“完全访问”。'
+  }
+  if (input.type === 'omp' && input.approvalPolicy === 'ai') {
+    return 'oh-my-pi 当前没有统一的 AI 审批能力，请选择“请求批准”或“完全访问”。'
   }
   if (input.runnerKeyMode === 'manual' && !input.runnerKey.trim()) {
     return '选择手工填写时，Runner Key 不能为空。'

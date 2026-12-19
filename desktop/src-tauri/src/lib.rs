@@ -25,6 +25,8 @@ struct ReadyInfo {
     token: Option<String>,
     control_socket: Option<String>,
     pid: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    history_storage: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -40,6 +42,8 @@ struct DesktopConfig {
     runner_key: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     claim_filter: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    history_storage: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -132,6 +136,7 @@ impl ServiceManager {
 fn start_local_service(
     app: AppHandle,
     manager: State<'_, ServiceManager>,
+    history_storage: Option<String>,
 ) -> Result<ReadyInfo, String> {
     let data_dir = app_data_dir(&app)?.join("local");
     let cfg = DesktopConfig {
@@ -141,6 +146,7 @@ fn start_local_service(
         hub_url: None,
         runner_key: None,
         claim_filter: None,
+        history_storage,
     };
     spawn_sidecar(&app, &manager, cfg)
 }
@@ -159,6 +165,7 @@ fn start_remote_runner(
         hub_url: Some(request.hub_url),
         runner_key: Some(request.runner_key),
         claim_filter: request.claim_filter,
+        history_storage: None,
     };
     spawn_sidecar(&app, &manager, cfg)
 }
@@ -184,7 +191,7 @@ fn runner_control(manager: State<'_, ServiceManager>, request: Value) -> Result<
     let mut stream = UnixStream::connect(Path::new(&sock))
         .map_err(|e| format!("连接 Runner 控制通道失败: {e}"))?;
     stream
-        .set_read_timeout(Some(Duration::from_secs(10)))
+        .set_read_timeout(Some(Duration::from_secs(30)))
         .map_err(|e| e.to_string())?;
     stream
         .set_write_timeout(Some(Duration::from_secs(10)))
@@ -462,6 +469,7 @@ mod tests {
             hub_url: Some("https://hub.example".into()),
             runner_key: Some("agt_secret".into()),
             claim_filter: None,
+            history_storage: None,
         };
         let value = serde_json::to_value(cfg).unwrap();
         assert_eq!(value["dataDir"], "/tmp/runner");
@@ -499,6 +507,10 @@ pub fn run() {
             workspace::git_worktree_create,
             workspace::git_worktree_remove,
             workspace::git_diff_snapshot,
+            workspace::git_combined_diff,
+            workspace::git_file_diff,
+            workspace::project_list_directory,
+            workspace::project_read_file,
             workspace::git_merge_into,
             workspace::git_merge_abort,
             terminal::terminal_start,

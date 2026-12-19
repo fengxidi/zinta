@@ -172,10 +172,11 @@ type conn struct {
 
 	writeMu sync.Mutex
 
-	mu       sync.Mutex
-	runnerID string
-	hostname string
-	claims   map[string]string // agentID -> agent name
+	mu          sync.Mutex
+	runnerID    string
+	hostname    string
+	claims      map[string]string        // agentID -> agent name
+	adapterCaps map[string]protocol.Caps // announced by this connection, not persisted
 
 	done chan struct{} // closed when the read loop exits
 }
@@ -290,6 +291,10 @@ func (h *Hub) handleHello(ctx context.Context, c *conn, f *protocol.Frame) {
 	c.mu.Lock()
 	c.runnerID = f.RunnerID
 	c.hostname = f.Hostname
+	c.adapterCaps = make(map[string]protocol.Caps, len(f.Adapters))
+	for _, info := range f.Adapters {
+		c.adapterCaps[info.Name] = info.Caps
+	}
 	c.mu.Unlock()
 
 	h.mu.Lock()

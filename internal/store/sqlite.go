@@ -81,10 +81,18 @@ func OpenSQLite(ctx context.Context, path string) (*SQLite, error) {
 		&protocol.OAuthClient{},
 		&protocol.OAuthCode{},
 		&protocol.OAuthToken{},
+		&protocol.GroupConversation{},
+		&protocol.Discussion{},
+		&protocol.DiscussionEvent{},
 	); err != nil {
 		_ = sqlDB.Close()
 		return nil, fmt.Errorf("store: sqlite auto-migrate: %w", err)
 	}
+	if err := migrateDiscussionSessionReferences(db.WithContext(ctx)); err != nil {
+		_ = sqlDB.Close()
+		return nil, fmt.Errorf("store: migrate discussion session references: %w", err)
+	}
+
 	if !memory {
 		// SQLite creates files according to the process umask. Tighten the
 		// database file explicitly even when --sqlite-path is outside data-dir.

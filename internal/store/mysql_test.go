@@ -40,7 +40,7 @@ func newTestMySQL(t *testing.T) (*store.MySQL, *sql.DB, context.Context) {
 	t.Cleanup(func() { _ = raw.Close() })
 
 	// Child tables first so the deletes never trip the foreign keys.
-	for _, table := range []string{"turn_events", "turns", "sessions", "agent_shares", "agents", "api_keys", "audit_log", "oauth_codes", "oauth_tokens", "oauth_clients", "users"} {
+	for _, table := range []string{"discussion_session_references", "discussion_events", "discussions", "group_conversations", "turn_events", "turns", "sessions", "agent_shares", "agents", "api_keys", "audit_log", "oauth_codes", "oauth_tokens", "oauth_clients", "users"} {
 		if _, err := raw.ExecContext(ctx, "DELETE FROM "+table); err != nil {
 			t.Fatalf("wipe %s: %v", table, err)
 		}

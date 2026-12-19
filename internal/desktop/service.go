@@ -27,12 +27,13 @@ import (
 // Ready is the machine-readable first line written to stdout after the sidecar
 // has initialized. The desktop supervisor parses it and forwards it to the UI.
 type Ready struct {
-	Event         string `json:"event"`
-	Mode          string `json:"mode"`
-	URL           string `json:"url,omitempty"`
-	Token         string `json:"token,omitempty"`
-	ControlSocket string `json:"controlSocket,omitempty"`
-	PID           int    `json:"pid"`
+	Event          string `json:"event"`
+	Mode           string `json:"mode"`
+	URL            string `json:"url,omitempty"`
+	Token          string `json:"token,omitempty"`
+	ControlSocket  string `json:"controlSocket,omitempty"`
+	PID            int    `json:"pid"`
+	HistoryStorage string `json:"historyStorage,omitempty"`
 }
 
 // Run executes the sidecar until ctx is cancelled or its HTTP server fails.
@@ -63,9 +64,13 @@ func runLocal(parent context.Context, cfg Config, out io.Writer, log *slog.Logge
 	if err := ensurePrivateDir(cfg.DataDir); err != nil {
 		return err
 	}
-	st, err := store.OpenSQLite(ctx, filepath.Join(cfg.DataDir, "agentregistry.db"))
+	base, err := store.OpenSQLite(ctx, filepath.Join(cfg.DataDir, "agentregistry.db"))
 	if err != nil {
 		return fmt.Errorf("desktop: open local store: %w", err)
+	}
+	var st store.Store = base
+	if cfg.HistoryStorage == HistoryStorageMemory {
+		st = store.WithEphemeralConversations(base)
 	}
 	defer st.Close()
 
@@ -101,6 +106,12 @@ func runLocal(parent context.Context, cfg Config, out io.Writer, log *slog.Logge
 		Logger:           log,
 		MCPHandler:       mcpHandler,
 	})
+	defer api.Close()
+	if err := api.RecoverDiscussions(ctx); err != nil {
+		_ = ln.Close()
+		return fmt.Errorf("recover discussions: %w", err)
+	}
+
 	srv := &http.Server{Handler: api.Handler(), ReadHeaderTimeout: 10 * time.Second}
 
 	runnerDir := filepath.Join(cfg.DataDir, "runner")
@@ -136,12 +147,13 @@ func runLocal(parent context.Context, cfg Config, out io.Writer, log *slog.Logge
 	}()
 
 	ready := Ready{
-		Event:         "ready",
-		Mode:          ModeLocal,
-		URL:           baseURL,
-		Token:         creds.UserToken,
-		ControlSocket: controlSocket,
-		PID:           os.Getpid(),
+		Event:          "ready",
+		Mode:           ModeLocal,
+		URL:            baseURL,
+		Token:          creds.UserToken,
+		ControlSocket:  controlSocket,
+		PID:            os.Getpid(),
+		HistoryStorage: cfg.HistoryStorage,
 	}
 	if err := json.NewEncoder(out).Encode(ready); err != nil {
 		_ = srv.Close()
@@ -152,6 +164,7 @@ func runLocal(parent context.Context, cfg Config, out io.Writer, log *slog.Logge
 
 	select {
 	case <-ctx.Done():
+		api.Close() // settle discussions so attached event streams can drain
 		shutCtx, shutCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		_ = srv.Shutdown(shutCtx)
 		shutCancel()

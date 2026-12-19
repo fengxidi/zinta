@@ -5,6 +5,7 @@ import type {
   ApprovalDecision,
   ApprovalEntry,
   ChatMessage,
+  LocalSessionInfo,
   Profile,
   QuickAgentInput,
   ReadyInfo,
@@ -13,6 +14,8 @@ import type {
 import { HubClient, type UpdateAgentInput } from '../lib/api'
 import { buildNativeConfig, validateQuickAgent } from '../lib/agentPresets'
 import { applyChatEvent } from '../lib/chatEvents'
+import { finishTiming } from '../lib/chatTiming'
+import { discoverNativeSessions, loadNativeHistory, newestLocalSessions } from '../lib/nativeHistory'
 import { initialTheme, themeMode, THEME_STORAGE_KEY, type Theme } from '../lib/themes'
 import {
   isDesktopRuntime,
@@ -26,7 +29,9 @@ import {
 } from '../lib/tauri'
 
 type Mode = 'local' | 'remote'
-type PageName = 'chat' | 'compare' | 'workspace' | 'agents' | 'keys' | 'settings'
+export type HistoryStorage = 'sqlite' | 'memory'
+type PageName = 'groups' | 'chat' | 'compare' | 'workspace' | 'agents' | 'settings'
+export type SettingsTab = 'general' | 'service' | 'remote' | 'keys' | 'logs'
 type ServiceState = 'idle' | 'starting' | 'ready' | 'error'
 
 interface AgentConversationState {
@@ -49,6 +54,7 @@ interface AppState {
   notice: Notice | null
   theme: Theme
   page: PageName
+  settingsTab: SettingsTab
   profiles: Profile[]
   activeProfileId: string | null
   currentUser: { id: string; name: string } | null
@@ -59,6 +65,8 @@ interface AppState {
   selectedAgentId: string | null
   sessions: Session[]
   sessionsByAgent: Record<string, Session[]>
+  nativeSessions: LocalSessionInfo[]
+  nativeSessionsByAgent: Record<string, LocalSessionInfo[]>
   conversations: Record<string, AgentConversationState>
   activeSessionId: string | null
   messages: ChatMessage[]
@@ -66,6 +74,7 @@ interface AppState {
   activeTurnId: string | null
   keys: ApiKey[]
   logs: string[]
+  historyStorage: HistoryStorage
 
   boot: () => Promise<void>
   activateLocal: () => Promise<void>
@@ -73,17 +82,21 @@ interface AppState {
   activateRemote: (profile: Profile) => Promise<void>
   removeProfile: (id: string) => Promise<void>
   setPage: (page: PageName) => void
+  setSettingsTab: (tab: SettingsTab) => void
   setTheme: (theme: Theme) => void
+  setHistoryStorage: (storage: HistoryStorage) => Promise<void>
   refreshAgents: () => Promise<void>
-  selectAgent: (id: string) => Promise<void>
+  selectAgent: (id: string, options?: { keepPage?: boolean }) => Promise<void>
   newSession: () => void
   openSession: (id: string) => Promise<void>
   openAgentSession: (agentId: string, sessionId: string) => Promise<void>
+  openNativeSession: (session: LocalSessionInfo) => Promise<void>
   sendMessage: (prompt: string) => Promise<void>
   cancelTurn: () => Promise<void>
   decideApproval: (turnId: string, approvalId: string, decision: ApprovalDecision, scope?: 'once' | 'session') => Promise<void>
-  quickStart: (input: QuickAgentInput) => Promise<Agent>
+  quickStart: (input: QuickAgentInput, options?: { keepPage?: boolean }) => Promise<Agent>
   updateAgent: (id: string, input: UpdateAgentInput) => Promise<Agent>
+  updateAgentModel: (id: string, model: string) => Promise<Agent>
   checkAgent: (id: string) => Promise<void>
   deleteAgent: (id: string) => Promise<void>
   refreshKeys: () => Promise<void>
@@ -96,7 +109,13 @@ interface AppState {
 
 const MODE_KEY = 'agent-registry.desktop.mode'
 const PROFILE_KEY = 'agent-registry.desktop.profile'
+const HISTORY_STORAGE_KEY = 'agent-registry.desktop.historyStorage'
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+
+function initialHistoryStorage(): HistoryStorage {
+  if (typeof localStorage === 'undefined') return 'sqlite'
+  return localStorage.getItem(HISTORY_STORAGE_KEY) === 'memory' ? 'memory' : 'sqlite'
+}
 
 function errText(error: unknown): string {
   if (error instanceof Error) return error.message
@@ -145,6 +164,25 @@ export const useAppStore = create<AppState>((set, get) => {
     }))
   }
 
+  const refreshNativeSessions = async (agentId: string): Promise<void> => {
+    if (get().mode !== 'local') return
+    const agent = get().agents.find((item) => item.id === agentId)
+    if (!agent) return
+    try {
+      const sessions = newestLocalSessions(await discoverNativeSessions(agent))
+      set((state) => ({
+        nativeSessionsByAgent: { ...state.nativeSessionsByAgent, [agentId]: sessions },
+        ...(state.selectedAgentId === agentId ? { nativeSessions: sessions } : {}),
+      }))
+    } catch {
+      // Native history discovery is optional and must not block opening a chat.
+      set((state) => ({
+        nativeSessionsByAgent: { ...state.nativeSessionsByAgent, [agentId]: [] },
+        ...(state.selectedAgentId === agentId ? { nativeSessions: [] } : {}),
+      }))
+    }
+  }
+
   return {
     booted: false,
     mode: 'local',
@@ -153,6 +191,7 @@ export const useAppStore = create<AppState>((set, get) => {
     notice: null,
     theme: initialTheme(),
     page: 'chat',
+    settingsTab: 'general',
     profiles: [],
     activeProfileId: null,
     currentUser: null,
@@ -163,6 +202,8 @@ export const useAppStore = create<AppState>((set, get) => {
     selectedAgentId: null,
     sessions: [],
     sessionsByAgent: {},
+    nativeSessions: [],
+    nativeSessionsByAgent: {},
     conversations: {},
     activeSessionId: null,
     messages: [],
@@ -170,6 +211,7 @@ export const useAppStore = create<AppState>((set, get) => {
     activeTurnId: null,
     keys: [],
     logs: [],
+    historyStorage: initialHistoryStorage(),
 
     boot: async () => {
       set({ booted: false, error: null })
@@ -203,8 +245,14 @@ export const useAppStore = create<AppState>((set, get) => {
       set({ mode: 'local', serviceState: 'starting', error: null, activeProfileId: null, currentUser: null })
       localStorage.setItem(MODE_KEY, 'local')
       try {
+        const storage = get().historyStorage
         let ready = await serviceStatus()
-        if (!ready || ready.mode !== 'local') ready = await startLocalService()
+        const activeStorage = ready?.historyStorage === 'memory' ? 'memory' : 'sqlite'
+        if (ready && ready.mode === 'local' && activeStorage !== storage) {
+          await stopService().catch(() => undefined)
+          ready = null
+        }
+        if (!ready || ready.mode !== 'local') ready = await startLocalService(storage)
         if (!ready.url || !ready.token) throw new Error('本地服务没有返回连接凭证')
         const client = new HubClient(ready.url, ready.token)
         const me = await client.me()
@@ -219,6 +267,8 @@ export const useAppStore = create<AppState>((set, get) => {
           selectedAgentId: null,
           sessions: [],
           sessionsByAgent: {},
+          nativeSessions: [],
+          nativeSessionsByAgent: {},
           conversations: {},
           activeSessionId: null,
           messages: [],
@@ -272,6 +322,8 @@ export const useAppStore = create<AppState>((set, get) => {
           selectedAgentId: null,
           sessions: [],
           sessionsByAgent: {},
+          nativeSessions: [],
+          nativeSessionsByAgent: {},
           conversations: {},
           activeSessionId: null,
           messages: [],
@@ -297,11 +349,28 @@ export const useAppStore = create<AppState>((set, get) => {
     },
 
     setPage: (page) => set({ page }),
+    setSettingsTab: (settingsTab) => set({ settingsTab }),
     setTheme: (theme) => {
       document.documentElement.dataset.theme = theme
       document.documentElement.dataset.mode = themeMode(theme)
       window.localStorage.setItem(THEME_STORAGE_KEY, theme)
       set({ theme })
+    },
+
+    setHistoryStorage: async (historyStorage) => {
+      localStorage.setItem(HISTORY_STORAGE_KEY, historyStorage)
+      set({ historyStorage })
+      if (get().mode !== 'local') {
+        notify('info', '已保存；切回本地模式后生效。')
+        return
+      }
+      set({ serviceState: 'starting' })
+      await stopService().catch(() => undefined)
+      set({ localService: null, runnerService: null, serviceState: 'idle' })
+      await get().activateLocal()
+      notify('success', historyStorage === 'sqlite'
+        ? '本地对话已切换为 SQLite 持久化。'
+        : '本地对话已切换为仅内存保存；重启后请从 Agent 原生历史恢复。')
     },
 
     refreshAgents: async () => {
@@ -315,6 +384,7 @@ export const useAppStore = create<AppState>((set, get) => {
         selectedAgentId: nextSelected,
         ...(nextSelected ? {} : {
           sessions: [],
+          nativeSessions: [],
           activeSessionId: null,
           messages: [],
           streaming: false,
@@ -323,7 +393,7 @@ export const useAppStore = create<AppState>((set, get) => {
       }))
     },
 
-    selectAgent: async (id) => {
+    selectAgent: async (id, options) => {
       const state = get()
       const conversations = { ...state.conversations }
       if (state.selectedAgentId) {
@@ -334,17 +404,19 @@ export const useAppStore = create<AppState>((set, get) => {
         selectedAgentId: id,
         conversations,
         sessions: state.sessionsByAgent[id] ?? [],
+        nativeSessions: state.nativeSessionsByAgent[id] ?? [],
         activeSessionId: next.activeSessionId,
         messages: next.messages,
         streaming: next.streaming,
         activeTurnId: next.activeTurnId,
-        page: 'chat',
+        ...(options?.keepPage ? {} : { page: 'chat' }),
       })
       try {
         await refreshSessions(id)
       } catch (error) {
         notify('error', errText(error))
       }
+      void refreshNativeSessions(id)
     },
 
     newSession: () => {
@@ -374,6 +446,23 @@ export const useAppStore = create<AppState>((set, get) => {
         activeTurnId: null,
       }))
       try {
+        const session = state.sessionsByAgent[agentId]?.find((item) => item.id === id)
+          ?? state.sessions.find((item) => item.id === id)
+        const agent = state.agents.find((item) => item.id === agentId)
+        if (session?.nativeHistory && session.nativeSessionId && agent) {
+          try {
+            const messages = await loadNativeHistory(agent, session.nativeSessionId)
+            set((current) => withConversation(current, agentId, {
+              activeSessionId: id,
+              messages,
+              streaming: false,
+              activeTurnId: null,
+            }))
+            return
+          } catch (error) {
+            notify('info', `未能回放 Agent 原生历史，已改用本地记录：${errText(error)}`)
+          }
+        }
         const page = await client.listTurns(id, 100)
         const turns = [...page.items].reverse().sort((a, b) => a.seq - b.seq)
         const messages: ChatMessage[] = []
@@ -393,6 +482,8 @@ export const useAppStore = create<AppState>((set, get) => {
             content: '',
             status: terminal ? statusFromTurn(turn.status) : 'streaming',
             turnId: turn.id,
+            startedAt: turn.startedAt || turn.createdAt,
+            ...(terminal && turn.finishedAt ? { finishedAt: turn.finishedAt } : {}),
           })
           targets.push({ turnId: turn.id, messageId, terminal })
         }
@@ -410,10 +501,11 @@ export const useAppStore = create<AppState>((set, get) => {
                 updateMessage(set, target.messageId, (message) => applyChatEvent(message, event), agentId)
               },
             })
-            updateMessage(set, target.messageId, (message) => ({
+            updateMessage(set, target.messageId, (message) => finishTiming({
               ...message,
               status: end ? statusFromEnd(end.status) : 'done',
-            }), agentId)
+              statusText: undefined,
+            }, message.finishedAt || new Date().toISOString()), agentId)
           } catch (error) {
             updateMessage(set, target.messageId, (message) => ({
               ...message,
@@ -449,6 +541,7 @@ export const useAppStore = create<AppState>((set, get) => {
         selectedAgentId: agentId,
         conversations,
         sessions: state.sessionsByAgent[agentId] ?? [],
+        nativeSessions: state.nativeSessionsByAgent[agentId] ?? [],
         activeSessionId: null,
         messages: [],
         streaming: false,
@@ -457,6 +550,28 @@ export const useAppStore = create<AppState>((set, get) => {
       })
       await refreshSessions(agentId)
       await get().openSession(sessionId)
+    },
+
+    openNativeSession: async (nativeSession) => {
+      const state = get()
+      const agentId = state.selectedAgentId
+      if (!agentId) return
+      if (state.streaming) {
+        notify('info', '当前任务仍在运行，请等待完成或先停止。')
+        return
+      }
+      const client = requireClient()
+      let session = (state.sessionsByAgent[agentId] ?? []).find((item) => item.nativeSessionId === nativeSession.id)
+      if (!session) {
+        session = await client.createSession({
+          agentId,
+          nativeSessionId: nativeSession.id,
+          title: nativeSession.title || nativeSession.id,
+          nativeHistory: true,
+        })
+        await refreshSessions(agentId)
+      }
+      await get().openSession(session.id)
     },
 
     sendMessage: async (prompt) => {
@@ -479,6 +594,7 @@ export const useAppStore = create<AppState>((set, get) => {
         role: 'assistant',
         content: '',
         status: 'streaming',
+        startedAt: new Date().toISOString(),
       }
       set((current) => {
         const conversation = conversationFor(current, agentId)
@@ -510,11 +626,12 @@ export const useAppStore = create<AppState>((set, get) => {
         const result = activeSessionId
           ? await client.streamSessionMessage(activeSessionId, text, handlers)
           : await client.streamAgentMessage(agentId, text, null, handlers)
-        updateMessage(set, assistantId, (message) => ({
+        updateMessage(set, assistantId, (message) => finishTiming({
           ...message,
           status: statusFromEnd(result.end.status),
+          statusText: undefined,
           turnId: result.meta.turnId,
-        }), agentId)
+        }, new Date().toISOString()), agentId)
         set((current) => {
           const conversation = conversationFor(current, agentId)
           return withConversation(current, agentId, {
@@ -525,12 +642,13 @@ export const useAppStore = create<AppState>((set, get) => {
           })
         })
         await refreshSessions(agentId).catch(() => undefined)
+        void refreshNativeSessions(agentId)
       } catch (error) {
-        updateMessage(set, assistantId, (message) => ({
+        updateMessage(set, assistantId, (message) => finishTiming({
           ...message,
           status: 'error',
           content: message.content || `发送失败：${errText(error)}`,
-        }), agentId)
+        }, new Date().toISOString()), agentId)
         notify('error', errText(error))
       } finally {
         set((current) => {
@@ -562,7 +680,7 @@ export const useAppStore = create<AppState>((set, get) => {
           }))
           return withConversation(current, agentId, { ...conversation, messages })
         })
-        notify('info', '已请求取消当前 Turn。')
+        notify('info', '已请求停止当前回复。')
       } catch (error) {
         notify('error', errText(error))
       }
@@ -601,7 +719,8 @@ export const useAppStore = create<AppState>((set, get) => {
       }
     },
 
-    quickStart: async (input) => {
+    quickStart: async (input, options) => {
+      const keepPage = options?.keepPage ? get().page : null
       const invalid = validateQuickAgent(input)
       if (invalid) throw new Error(invalid)
       let state = get()
@@ -685,10 +804,11 @@ export const useAppStore = create<AppState>((set, get) => {
           selectedAgentId: agent.id,
           activeSessionId: null,
           sessions: current.sessionsByAgent[agent.id] ?? [],
+          nativeSessions: current.nativeSessionsByAgent[agent.id] ?? [],
           messages: [],
           streaming: false,
           activeTurnId: null,
-          page: 'chat',
+          ...(options?.keepPage ? { page: keepPage ?? current.page } : { page: 'chat' }),
         }
       })
       if (agent.status !== 'online') {
@@ -721,6 +841,39 @@ export const useAppStore = create<AppState>((set, get) => {
       return updated
     },
 
+    updateAgentModel: async (id, model) => {
+      const agent = get().agents.find((item) => item.id === id)
+      if (!agent) throw new Error('找不到要更新模型的 Agent。')
+      const native = { ...agent.conn.native }
+      if (model.trim()) native.model = model.trim()
+      else delete native.model
+      const updated = await requireClient().updateAgent(id, {
+        conn: {
+          mode: agent.conn.mode,
+          endpoint: agent.conn.endpoint,
+          native,
+        },
+      })
+      set((state) => ({
+        agents: state.agents.map((item) => item.id === id ? updated : item),
+      }))
+      notify('success', '模型已更新。')
+      if (get().runnerService) {
+        void runnerControl({ op: 'reconcile' }).then((reconciled) => {
+          if (reconciled.ok === false) {
+            notify('info', '模型已保存；Runner 暂未刷新，重新连接后生效。')
+            return
+          }
+          void get().refreshAgents().catch(() => undefined)
+        }).catch(() => {
+          notify('info', '模型已保存；Runner 暂未刷新，重新连接后生效。')
+        })
+      } else {
+        notify('info', '模型已保存；对应 Runner 重新连接后生效。')
+      }
+      return updated
+    },
+
     checkAgent: async (id) => {
       try {
         const check = await requireClient().checkAgent(id)
@@ -743,16 +896,20 @@ export const useAppStore = create<AppState>((set, get) => {
         set((state) => {
           const conversations = { ...state.conversations }
           const sessionsByAgent = { ...state.sessionsByAgent }
+          const nativeSessionsByAgent = { ...state.nativeSessionsByAgent }
           delete conversations[id]
           delete sessionsByAgent[id]
-          if (state.selectedAgentId !== id) return { conversations, sessionsByAgent }
+          delete nativeSessionsByAgent[id]
+          if (state.selectedAgentId !== id) return { conversations, sessionsByAgent, nativeSessionsByAgent }
           return {
             conversations,
             sessionsByAgent,
+            nativeSessionsByAgent,
             selectedAgentId: null,
             activeSessionId: null,
             messages: [],
             sessions: [],
+            nativeSessions: [],
             streaming: false,
             activeTurnId: null,
           }

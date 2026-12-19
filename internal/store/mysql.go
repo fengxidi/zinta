@@ -86,9 +86,17 @@ func Open(ctx context.Context, dsn string) (*MySQL, error) {
 		&protocol.OAuthClient{},
 		&protocol.OAuthCode{},
 		&protocol.OAuthToken{},
+		&protocol.GroupConversation{},
+		&protocol.Discussion{},
+		&protocol.DiscussionEvent{},
 	); err != nil {
 		sqlDB.Close()
 		return nil, fmt.Errorf("store: auto-migrate: %w", err)
+	}
+
+	if err := migrateDiscussionSessionReferences(db.WithContext(ctx)); err != nil {
+		_ = sqlDB.Close()
+		return nil, fmt.Errorf("store: migrate discussion session references: %w", err)
 	}
 
 	// Migrate legacy per-column conn fields (pre-GORM hand-written schema)
@@ -310,6 +318,15 @@ func (m *MySQL) SetUserDisabled(ctx context.Context, id string, disabled bool) e
 
 func (m *MySQL) DeleteUser(ctx context.Context, id string) error {
 	return m.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := lockUserDiscussionResources(tx, id); err != nil {
+			return err
+		}
+		if err := guardDiscussionUserDeletion(tx, id); err != nil {
+			return err
+		}
+		if err := deleteUserChildren(tx, id); err != nil {
+			return err
+		}
 		info := tx.Where("id = ?", id).Delete(&protocol.User{})
 		if info.Error != nil {
 			return info.Error
@@ -649,6 +666,17 @@ func (m *MySQL) DeleteAgent(ctx context.Context, id string) error {
 	// bootstrapped by AutoMigrate alone has no foreign keys, and turn_events is
 	// always created that way (design §3.6).
 	return m.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := lockDiscussionAgent(tx, id); err != nil {
+			return err
+		}
+		if err := lockAgentSessions(tx, id); err != nil {
+			return err
+		}
+		if used, err := discussionAgentDB(tx, id); err != nil {
+			return err
+		} else if used {
+			return discussionConflict("agent is referenced by group discussion history")
+		}
 		sessions := tx.Model(&protocol.Session{}).Select("id").Where("agent_id = ?", id)
 		if err := tx.Exec(`DELETE FROM turn_events WHERE turn_id IN (
 			SELECT id FROM turns WHERE session_id IN (?)
@@ -761,27 +789,26 @@ func (m *MySQL) SessionByID(ctx context.Context, id string) (protocol.Session, e
 }
 
 func (m *MySQL) ListSessions(ctx context.Context, userID, agentID string, limit int, cursor string) (protocol.Page[protocol.Session], error) {
-	q := m.q().WithContext(ctx).Session.Where(query.Session.UserID.Eq(userID))
+	db := m.db.WithContext(ctx).Model(&protocol.Session{}).Where("user_id = ?", userID)
+	db = db.Where("id NOT IN (?)", m.db.WithContext(ctx).Model(&discussionSessionReference{}).Select("session_id"))
 	if agentID != "" {
-		q = q.Where(query.Session.AgentID.Eq(agentID))
+		db = db.Where("agent_id = ?", agentID)
 	}
 	if cursor != "" {
 		cur, err := decodeCursor(cursor)
 		if err != nil {
 			return protocol.Page[protocol.Session]{}, fmt.Errorf("%w: %v", protocol.ErrBadRequest, err)
 		}
-		q = q.Where(m.q().WithContext(ctx).Session.
-			Where(query.Session.CreatedAt.Lt(cur.At)).
-			Or(query.Session.CreatedAt.Eq(cur.At), query.Session.ID.Lt(cur.ID)))
+		db = db.Where("(created_at < ? OR (created_at = ? AND id < ?))", cur.At, cur.At, cur.ID)
 	}
 	limit = ClampLimit(limit)
-	sessions, err := q.Order(query.Session.CreatedAt.Desc(), query.Session.ID.Desc()).Limit(limit + 1).Find()
-	if err != nil {
+	var sessions []protocol.Session
+	if err := db.Order("created_at DESC").Order("id DESC").Limit(limit + 1).Find(&sessions).Error; err != nil {
 		return protocol.Page[protocol.Session]{}, err
 	}
 	items := make([]protocol.Session, len(sessions))
-	for i, s := range sessions {
-		items[i] = *s
+	for i := range sessions {
+		items[i] = sessions[i]
 	}
 	page := protocol.Page[protocol.Session]{Items: items}
 	if len(page.Items) > limit {
@@ -817,6 +844,14 @@ func (m *MySQL) CloseSession(ctx context.Context, id string) error {
 // AutoMigrate alone has no foreign keys (design §3.6).
 func (m *MySQL) DeleteSession(ctx context.Context, id string) error {
 	return m.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if _, err := lockDiscussionSession(tx, id); err != nil {
+			return err
+		}
+		if used, err := discussionSessionCurrentDB(tx, id); err != nil {
+			return err
+		} else if used {
+			return discussionConflict("session is referenced by group discussion history")
+		}
 		if err := tx.Exec(`DELETE FROM turn_events WHERE turn_id IN (
 			SELECT id FROM turns WHERE session_id = ?
 		)`, id).Error; err != nil {

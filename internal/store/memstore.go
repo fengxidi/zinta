@@ -14,7 +14,11 @@ import (
 // MemStore is an in-memory Store used by unit tests, the e2e suite and the
 // in-process hub. It mirrors mysql.go semantics, not performance.
 type MemStore struct {
-	mu sync.RWMutex
+	mu                 sync.RWMutex
+	groups             map[string]protocol.GroupConversation
+	discussions        map[string]protocol.Discussion
+	discussionEvents   map[string][]protocol.DiscussionEvent
+	discussionSessions map[string]map[string]struct{}
 
 	users    map[string]protocol.User
 	userName map[string]string // name -> id
@@ -44,17 +48,21 @@ type MemStore struct {
 // NewMem returns an empty in-memory store.
 func NewMem() *MemStore {
 	return &MemStore{
-		users:      map[string]protocol.User{},
-		userName:   map[string]string{},
-		keys:       map[string]protocol.APIKey{},
-		keyHash:    map[string]string{},
-		agents:     map[string]protocol.Agent{},
-		agentName:  map[string]string{},
-		shares:     map[string]map[string]protocol.AgentShare{},
-		sessions:   map[string]protocol.Session{},
-		turns:      map[string]protocol.Turn{},
-		turnEvents: map[string][]protocol.TurnEvent{},
-		idem:       map[string]protocol.IdempotencyRecord{},
+		groups:             map[string]protocol.GroupConversation{},
+		discussions:        map[string]protocol.Discussion{},
+		discussionEvents:   map[string][]protocol.DiscussionEvent{},
+		discussionSessions: map[string]map[string]struct{}{},
+		users:              map[string]protocol.User{},
+		userName:           map[string]string{},
+		keys:               map[string]protocol.APIKey{},
+		keyHash:            map[string]string{},
+		agents:             map[string]protocol.Agent{},
+		agentName:          map[string]string{},
+		shares:             map[string]map[string]protocol.AgentShare{},
+		sessions:           map[string]protocol.Session{},
+		turns:              map[string]protocol.Turn{},
+		turnEvents:         map[string][]protocol.TurnEvent{},
+		idem:               map[string]protocol.IdempotencyRecord{},
 
 		oauthClients: map[string]protocol.OAuthClient{},
 		oauthCodes:   map[string]protocol.OAuthCode{},
@@ -188,6 +196,26 @@ func (m *MemStore) SetUserDisabled(_ context.Context, id string, disabled bool) 
 func (m *MemStore) DeleteUser(_ context.Context, id string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	for _, g := range m.groups {
+		if g.OwnerUserID == id {
+			return discussionConflict("user owns group discussion history")
+		}
+	}
+	for _, d := range m.discussions {
+		if d.OwnerUserID == id {
+			return discussionConflict("user owns discussion history")
+		}
+	}
+	for _, a := range m.agents {
+		if a.OwnerID == id && m.discussionAgentLocked(a.ID) {
+			return discussionConflict("user agent is referenced by group discussion history")
+		}
+	}
+	for _, s := range m.sessions {
+		if s.UserID == id && m.discussionSessionLocked(s.ID) {
+			return discussionConflict("user session is referenced by group discussion history")
+		}
+	}
 	u, ok := m.users[id]
 	if !ok {
 		return fmt.Errorf("%w: user %q", protocol.ErrNotFound, id)
@@ -237,6 +265,13 @@ func (m *MemStore) DeleteUser(_ context.Context, id string) error {
 			delete(m.turnEvents, tid)
 		}
 	}
+	for key, rec := range m.idem {
+		_, sessionExists := m.sessions[rec.SessionID]
+		if rec.UserID == id || !sessionExists {
+			delete(m.idem, key)
+		}
+	}
+
 	return nil
 }
 
@@ -581,6 +616,9 @@ func (m *MemStore) ListOnlineAgentIDs(_ context.Context) ([]string, error) {
 func (m *MemStore) DeleteAgent(_ context.Context, id string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.discussionAgentLocked(id) {
+		return discussionConflict("agent is referenced by group discussion history")
+	}
 	a, ok := m.agents[id]
 	if !ok {
 		return fmt.Errorf("%w: agent %q", protocol.ErrNotFound, id)
@@ -716,6 +754,11 @@ func (m *MemStore) ListSessions(_ context.Context, userID, agentID string, limit
 		if agentID != "" && s.AgentID != agentID {
 			continue
 		}
+		// Group discussion child sessions are opened through the discussion's
+		// read-only transcript flow, never as private-chat sessions.
+		if len(m.discussionSessions[s.ID]) > 0 {
+			continue
+		}
 		if cursor != "" && !after(s.CreatedAt, s.ID, cur) {
 			continue
 		}
@@ -770,6 +813,9 @@ func (m *MemStore) CloseSession(_ context.Context, id string) error {
 func (m *MemStore) DeleteSession(_ context.Context, id string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.discussionSessionLocked(id) {
+		return discussionConflict("session is referenced by group discussion history")
+	}
 	if _, ok := m.sessions[id]; !ok {
 		return fmt.Errorf("%w: session %q", protocol.ErrNotFound, id)
 	}

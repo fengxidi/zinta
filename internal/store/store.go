@@ -141,6 +141,24 @@ type Store interface {
 	OAuthTokenByHash(ctx context.Context, hash string, now time.Time) (protocol.OAuthToken, error)
 	RevokeOAuthToken(ctx context.Context, hash string, now time.Time) error
 
+	// Group discussion aggregates. Updates use optimistic versions; event appends
+	// and active-discussion claims commit atomically with the snapshot.
+	CreateGroup(ctx context.Context, g protocol.GroupConversation) error
+	GroupByID(ctx context.Context, id string) (protocol.GroupConversation, error)
+	ListGroups(ctx context.Context, userID string, limit int, cursor string) (protocol.Page[protocol.GroupConversation], error)
+	UpdateGroup(ctx context.Context, g protocol.GroupConversation, expectedVersion int) error
+	// DeleteGroup permanently removes a group and its discussions, events and
+	// discussion-only child sessions. Active discussions must be stopped first.
+	DeleteGroup(ctx context.Context, id string) error
+	CreateDiscussion(ctx context.Context, d protocol.Discussion) (protocol.Discussion, bool, error)
+	DiscussionByID(ctx context.Context, id string) (protocol.Discussion, error)
+	DiscussionByIdempotency(ctx context.Context, ownerID, groupID, key string) (protocol.Discussion, error)
+	ListDiscussions(ctx context.Context, groupID string, limit int, cursor string) (protocol.Page[protocol.Discussion], error)
+	SaveDiscussion(ctx context.Context, d protocol.Discussion, expectedVersion int, events []protocol.DiscussionEvent) error
+	ListDiscussionEvents(ctx context.Context, id string, after, limit int) ([]protocol.DiscussionEvent, error)
+	ActiveDiscussions(ctx context.Context) ([]protocol.Discussion, error)
+	DiscussionSession(ctx context.Context, sessionID string) (bool, error)
+
 	// Close releases the underlying resources.
 	Close() error
 }

@@ -23,6 +23,19 @@ import sys
 mode = sys.argv[1] if len(sys.argv) > 1 else "basic"
 next_id = 900
 mcp_seen = False
+selected_model = ""
+
+model_options = [{
+    "id": "model",
+    "name": "Model",
+    "category": "model",
+    "type": "select",
+    "currentValue": "provider/default",
+    "options": [
+        {"value": "provider/default", "name": "Default"},
+        {"value": "openwebui/gemini-4-carbon", "name": "Gemini 4 Carbon"},
+    ],
+}]
 
 def send(obj):
     sys.stdout.write(json.dumps(obj) + "\n")
@@ -53,14 +66,35 @@ def permission(sid):
                 return "perm:" + outcome.get("optionId", "?")
             return "perm:cancelled"
 
+def elicitation(sid):
+    global next_id
+    next_id += 1
+    send({"jsonrpc": "2.0", "id": next_id, "method": "elicitation/create",
+          "params": {"sessionId": sid, "message": "Approve edit for src/app.js",
+                     "requestedSchema": {"type": "object", "properties": {
+                         "value": {"type": "string", "enum": ["Approve Once", "Approve for this session", "Deny"]}},
+                         "required": ["value"]}}})
+    while True:
+        line = sys.stdin.readline()
+        if not line:
+            sys.exit(0)
+        msg = json.loads(line)
+        if msg.get("id") == next_id:
+            result = msg.get("result") or {}
+            return "elicitation:" + str((result.get("content") or {}).get("value", result.get("action", "?")))
+
 def prompt(sid, mid):
-    global mcp_seen
+    global mcp_seen, selected_model
     if mode == "permission":
         chunk = permission(sid)
+    elif mode == "elicitation":
+        chunk = elicitation(sid)
     elif mode == "mcp":
         chunk = "mcp-ok" if mcp_seen else "mcp-missing"
     else:
         chunk = "hello "
+    if selected_model:
+        chunk = "model:" + selected_model + " "
     send({"jsonrpc": "2.0", "method": "session/update",
           "params": {"sessionId": sid, "update": {"sessionUpdate": "agent_message_chunk",
                                                   "content": {"type": "text", "text": chunk}}}})
@@ -98,12 +132,41 @@ while True:
         if mode == "mcp" and not mcp_seen:
             err(mid, -32602, "missing MCP binding")
             continue
-        reply(mid, {"sessionId": "sess-new"})
+        reply(mid, {"sessionId": "sess-new", "configOptions": model_options})
     elif method == "session/load":
         if mode == "no-load":
             err(mid, -32601, "session/load not supported")
         else:
-            reply(mid, {})
+            if mode == "replay-load":
+                send({"jsonrpc": "2.0", "method": "session/update",
+                      "params": {"sessionId": msg["params"]["sessionId"], "update": {
+                          "sessionUpdate": "agent_message_chunk",
+                          "content": {"type": "text", "text": "stale history"}}}})
+            if mode == "history":
+                send({"jsonrpc": "2.0", "method": "session/update",
+                      "params": {"sessionId": msg["params"]["sessionId"], "update": {
+                          "sessionUpdate": "user_message_chunk", "messageId": "u-1",
+                          "content": {"type": "text", "text": "please fix it"}}}})
+                send({"jsonrpc": "2.0", "method": "session/update",
+                      "params": {"sessionId": msg["params"]["sessionId"], "update": {
+                          "sessionUpdate": "agent_message_chunk", "messageId": "a-1",
+                          "content": {"type": "text", "text": "fixed"}}}})
+            if mode == "history-many":
+                for i in range(600):
+                    send({"jsonrpc": "2.0", "method": "session/update",
+                          "params": {"sessionId": msg["params"]["sessionId"], "update": {
+                              "sessionUpdate": "agent_message_chunk", "messageId": "a-many",
+                              "content": {"type": "text", "text": "x"}}}})
+            reply(mid, {"configOptions": model_options})
+    elif method == "session/list":
+        reply(mid, {"sessions": [{"sessionId": "sess-old", "title": "Old work",
+                                  "cwd": msg["params"]["cwd"],
+                                  "updatedAt": "2026-12-19T10:00:00Z"}]})
+    elif method == "session/set_config_option":
+        params = msg.get("params") or {}
+        if params.get("configId") == "model":
+            selected_model = params.get("value", "")
+        reply(mid, {"configOptions": model_options})
     elif method == "session/prompt":
         prompt(msg["params"]["sessionId"], mid)
     elif method == "session/cancel":
@@ -222,6 +285,58 @@ func TestChatStream(t *testing.T) {
 	}
 }
 
+func TestChatStreamSelectsConfiguredModel(t *testing.T) {
+	cfg, _ := fakeConfig(t, "")
+	cfg.Raw["model"] = "gemini-4-carbon"
+	events := stream(t, cfg, adapter.ChatRequest{Prompt: "hi"})
+	last := assertTerminal(t, events)
+	if last.Type != protocol.EventResult || last.Text != "model:openwebui/gemini-4-carbon from acp" {
+		t.Fatalf("terminal = %+v", last)
+	}
+
+	cfg.Raw["model"] = "openwebui/gemini-4-carbon"
+	events = stream(t, cfg, adapter.ChatRequest{Prompt: "hi", NativeSessionID: "sess-old"})
+	last = assertTerminal(t, events)
+	if last.Type != protocol.EventResult || last.SessionID != "sess-old" || last.Text != "model:openwebui/gemini-4-carbon from acp" {
+		t.Fatalf("resumed terminal = %+v", last)
+	}
+}
+
+func TestChatStreamRejectsUnknownConfiguredModel(t *testing.T) {
+	cfg, _ := fakeConfig(t, "")
+	cfg.Raw["model"] = "missing-model"
+	events := stream(t, cfg, adapter.ChatRequest{Prompt: "hi"})
+	last := assertTerminal(t, events)
+	if last.Type != protocol.EventError || !strings.Contains(last.Text, `model "missing-model" is not available`) {
+		t.Fatalf("terminal = %+v", last)
+	}
+}
+
+func TestModelsReadsSessionConfigOptions(t *testing.T) {
+	cfg, _ := fakeConfig(t, "")
+	got, err := (&driver{}).Models(t.Context(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0].Value != "provider/default" || got[1].Value != "openwebui/gemini-4-carbon" || got[1].Provider != "openwebui" {
+		t.Fatalf("models = %+v", got)
+	}
+}
+
+func TestSessionLoadReplayIsDiscarded(t *testing.T) {
+	cfg, _ := fakeConfig(t, "replay-load")
+	events := stream(t, cfg, adapter.ChatRequest{Prompt: "again", NativeSessionID: "sess-old"})
+	last := assertTerminal(t, events)
+	if last.Type != protocol.EventResult || last.Text != "hello from acp" || last.SessionID != "sess-old" {
+		t.Fatalf("terminal after session/load = %+v", last)
+	}
+	for _, ev := range events {
+		if strings.Contains(ev.Text, "stale history") {
+			t.Fatalf("session/load replay leaked into prompt events: %+v", ev)
+		}
+	}
+}
+
 func TestPermissionAllowAndDeny(t *testing.T) {
 	cfg, _ := fakeConfig(t, "permission")
 	events := stream(t, cfg, adapter.ChatRequest{Prompt: "run tests"})
@@ -297,6 +412,77 @@ func TestPermissionAskBlocksUntilDecision(t *testing.T) {
 	last := assertTerminal(t, events)
 	if last.Type != protocol.EventResult || last.Text != "perm:allow-1from acp" {
 		t.Fatalf("terminal after allow = %+v", last)
+	}
+}
+
+func TestElicitationApprovalUsesSessionChoice(t *testing.T) {
+	cfg, _ := fakeConfig(t, "elicitation")
+	cfg.Raw["approvalPolicy"] = "ask"
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	requested := make(chan adapter.Approval, 1)
+	seq, err := (&driver{}).ChatStream(ctx, cfg, adapter.ChatRequest{
+		Prompt: "edit a file",
+		Approve: func(_ context.Context, approval adapter.Approval) (protocol.ApprovalDecision, error) {
+			requested <- approval
+			return protocol.ApprovalAcceptForSession, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var events []adapter.Event
+	for ev := range seq {
+		events = append(events, ev)
+	}
+	approval := <-requested
+	if approval.ToolName != "edit" || len(approval.Options) != 3 {
+		t.Fatalf("approval = %+v", approval)
+	}
+	last := assertTerminal(t, events)
+	if last.Type != protocol.EventResult || !strings.Contains(last.Text, "elicitation:Approve for this session") {
+		t.Fatalf("terminal = %+v", last)
+	}
+}
+
+func TestInitializeAdvertisesElicitationOnlyWhenEnabled(t *testing.T) {
+	without := acpInitializeParams(false)["clientCapabilities"].(map[string]any)
+	if _, ok := without["elicitation"]; ok {
+		t.Fatalf("generic ACP must not advertise elicitation: %#v", without)
+	}
+	with := acpInitializeParams(true)["clientCapabilities"].(map[string]any)
+	if _, ok := with["elicitation"]; !ok {
+		t.Fatalf("enabled ACP client must advertise elicitation: %#v", with)
+	}
+}
+
+func TestSessionDiscoveryAndHistory(t *testing.T) {
+	cfg, _ := fakeConfig(t, "history")
+	ctx := context.Background()
+	sessions, err := (&driver{}).Sessions(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sessions) != 1 || sessions[0].ID != "sess-old" || sessions[0].Title != "Old work" {
+		t.Fatalf("sessions = %+v", sessions)
+	}
+	history, err := (&driver{}).SessionHistory(ctx, cfg, "sess-old")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(history) != 2 || history[0].Type != protocol.EventUserMessage || history[0].MessageID != "u-1" || history[1].Type != protocol.EventText || history[1].Text != "fixed" {
+		t.Fatalf("history = %+v", history)
+	}
+}
+
+func TestSessionHistoryDrainsLargeReplay(t *testing.T) {
+	cfg, _ := fakeConfig(t, "history-many")
+	history, err := (&driver{}).SessionHistory(context.Background(), cfg, "sess-old")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(history) != 600 {
+		t.Fatalf("history events = %d, want 600", len(history))
 	}
 }
 

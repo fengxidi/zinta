@@ -2,30 +2,31 @@ import { useAppStore } from '../store/useAppStore'
 import { Icon, type IconName } from './Icon'
 
 interface SidebarProps {
-  onQuickStart: () => void
+  collapsed: boolean
+  onToggleCollapsed: () => void
   onConnectRemote: () => void
 }
 
 const navItems = [
   { id: 'chat', label: '对话', icon: 'chat' },
+  { id: 'groups', label: '群聊', icon: 'agents' },
   { id: 'compare', label: '并行对比', icon: 'compare' },
   { id: 'workspace', label: '工作区', icon: 'workspace' },
   { id: 'agents', label: 'Agents', icon: 'agents' },
-  { id: 'keys', label: 'API Keys', icon: 'key' },
-  { id: 'settings', label: '设置', icon: 'settings' },
 ] as const satisfies ReadonlyArray<{ id: string; label: string; icon: IconName }>
 
-export function Sidebar({ onQuickStart, onConnectRemote }: SidebarProps) {
+export function Sidebar({ collapsed, onToggleCollapsed, onConnectRemote }: SidebarProps) {
   const {
     mode,
     serviceState,
     page,
     agents,
-    selectedAgentId,
+    profiles,
+    activeProfileId,
     error,
     setPage,
-    selectAgent,
     activateLocal,
+    activateRemote,
   } = useAppStore()
 
   const statusText = serviceState === 'ready'
@@ -61,7 +62,21 @@ export function Sidebar({ onQuickStart, onConnectRemote }: SidebarProps) {
           </button>
           <button
             className={mode === 'remote' ? 'active' : ''}
-            onClick={onConnectRemote}
+            onClick={() => {
+              if (mode === 'remote') {
+                onConnectRemote()
+                return
+              }
+              if (profiles.length === 0) {
+                onConnectRemote()
+                return
+              }
+              const savedProfileId = window.localStorage.getItem('agent-registry.desktop.profile')
+              const profile = profiles.find((item) => item.id === savedProfileId)
+                ?? profiles.find((item) => item.id === activeProfileId)
+                ?? profiles[0]
+              void activateRemote(profile).catch(() => undefined)
+            }}
           >
             远程模式
           </button>
@@ -74,6 +89,7 @@ export function Sidebar({ onQuickStart, onConnectRemote }: SidebarProps) {
             key={item.id}
             className={page === item.id ? 'active' : ''}
             onClick={() => setPage(item.id)}
+            title={item.label}
           >
             <span className="nav-icon"><Icon name={item.icon} size={17} /></span>
             {item.label}
@@ -82,28 +98,16 @@ export function Sidebar({ onQuickStart, onConnectRemote }: SidebarProps) {
         ))}
       </nav>
 
-      <div className="sidebar-section-head">
-        <span>Agent Fleet</span>
-        <button className="mini-button" onClick={onQuickStart}><Icon name="plus" size={13} /> 启动</button>
-      </div>
-      <div className="sidebar-agents">
-        {agents.length === 0 && (
-          <div className="sidebar-empty">暂无 Agent</div>
-        )}
-        {agents.map((agent) => (
-          <button
-            key={agent.id}
-            className={`sidebar-agent${selectedAgentId === agent.id ? ' active' : ''}`}
-            onClick={() => selectAgent(agent.id)}
-            title={agent.description || agent.name}
-          >
-            <span className={`status-dot ${agent.status === 'online' ? 'online' : agent.status === 'disabled' ? 'disabled' : ''}`} />
-            <span className="agent-name">
-              <strong>{agent.name}</strong>
-              <small>{agent.type}</small>
-            </span>
-          </button>
-        ))}
+      <div className="sidebar-utility">
+        <button
+          className={page === 'settings' ? 'active' : ''}
+          type="button"
+          onClick={() => setPage('settings')}
+          title="设置"
+        >
+          <span className="nav-icon"><Icon name="settings" size={17} /></span>
+          <span>设置</span>
+        </button>
       </div>
 
       {(error || serviceState === 'error') && (
@@ -116,6 +120,16 @@ export function Sidebar({ onQuickStart, onConnectRemote }: SidebarProps) {
         <span>{mode === 'local' ? 'Loopback · 127.0.0.1' : 'Remote · Bearer auth'}</span>
         <code>v0.1</code>
       </div>
+      <button
+        className="sidebar-collapse-toggle"
+        type="button"
+        onClick={onToggleCollapsed}
+        title={collapsed ? '展开左侧功能栏' : '收起左侧功能栏'}
+        aria-label={collapsed ? '展开左侧功能栏' : '收起左侧功能栏'}
+      >
+        <Icon name="chevron-right" size={15} className={collapsed ? '' : 'rotate-180'} />
+        <span>{collapsed ? '展开功能栏' : '收起功能栏'}</span>
+      </button>
     </aside>
   )
 }

@@ -51,6 +51,30 @@ func (c Config) StringSlice(key string) []string {
 	return out
 }
 
+// StringMap returns a map[string]string value for key. Non-string entries are
+// ignored. It is used by wrappers that need to pass a small, explicit child
+// environment overlay through a generic adapter.
+func (c Config) StringMap(key string) map[string]string {
+	out := map[string]string{}
+	raw, ok := c.Raw[key]
+	if !ok {
+		return out
+	}
+	switch values := raw.(type) {
+	case map[string]string:
+		for k, v := range values {
+			out[k] = v
+		}
+	case map[string]any:
+		for k, value := range values {
+			if s, ok := value.(string); ok {
+				out[k] = s
+			}
+		}
+	}
+	return out
+}
+
 // Duration returns a duration value of key (accepts Go duration strings like
 // "10m"), or def when missing or unparsable.
 func (c Config) Duration(key string, def time.Duration) time.Duration {
@@ -83,8 +107,47 @@ type DetectInfo struct {
 	Detail  string `json:"detail,omitempty"`
 }
 
+// ModelOption is one model selectable for an Agent runtime. Value is what the
+// adapter expects in Config.Raw["model"]; Label is safe to show in the UI.
+type ModelOption struct {
+	Value    string `json:"value"`
+	Label    string `json:"label,omitempty"`
+	Provider string `json:"provider,omitempty"`
+}
+
+// ModelDiscoverer is optionally implemented by drivers whose runtime can list
+// its currently configured models. The Runner exposes it through the local
+// control socket so clients can render a select instead of accepting arbitrary
+// model names.
+type ModelDiscoverer interface {
+	Models(ctx context.Context, cfg Config) ([]ModelOption, error)
+}
+
+// SessionInfo describes a native conversation persisted by an agent runtime.
+// It is intentionally small: the Hub still owns transcript/duration metadata,
+// while this lets the desktop show sessions that predate Agent Registry.
+type SessionInfo struct {
+	ID        string    `json:"id"`
+	Title     string    `json:"title,omitempty"`
+	Cwd       string    `json:"cwd,omitempty"`
+	UpdatedAt time.Time `json:"updatedAt,omitempty"`
+}
+
+// SessionDiscoverer is optionally implemented by drivers whose runtime keeps
+// native conversations on disk and can enumerate them for a work directory.
+type SessionDiscoverer interface {
+	Sessions(ctx context.Context, cfg Config) ([]SessionInfo, error)
+}
+
+// SessionHistoryLoader is optionally implemented by drivers that can replay a
+// native conversation as protocol events. MessageID groups replayed chunks.
+type SessionHistoryLoader interface {
+	SessionHistory(ctx context.Context, cfg Config, sessionID string) ([]protocol.Event, error)
+}
+
 // ChatRequest is one turn handed to a driver.
 type ChatRequest struct {
+	Discussion      bool // enforce pure text: no tools, hooks or MCP
 	Prompt          string
 	NativeSessionID string // empty = new session; else continue
 	// MCP is a request-scoped Agent Registry MCP connection. It is additional

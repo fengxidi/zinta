@@ -16,6 +16,9 @@ import (
 const (
 	ModeLocal        = "local"
 	ModeRemoteRunner = "remote-runner"
+
+	HistoryStorageSQLite = "sqlite"
+	HistoryStorageMemory = "memory"
 )
 
 // Config is the sidecar configuration written by the desktop supervisor. The
@@ -27,6 +30,11 @@ type Config struct {
 	HubURL      string `json:"hubUrl,omitempty"`
 	RunnerKey   string `json:"runnerKey,omitempty"`
 	ClaimFilter string `json:"claimFilter,omitempty"`
+	// HistoryStorage controls whether private conversations are written to the
+	// local SQLite database. Registry records and agent configuration remain
+	// durable; "memory" keeps chats ephemeral and relies on native agent
+	// history for recovery.
+	HistoryStorage string `json:"historyStorage,omitempty"`
 }
 
 // LoadConfig reads and validates a sidecar JSON configuration file.
@@ -80,6 +88,14 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("desktop: dataDir: %w", err)
 		}
 		c.DataDir = abs
+		if c.HistoryStorage == "" {
+			c.HistoryStorage = HistoryStorageSQLite
+		}
+		switch c.HistoryStorage {
+		case HistoryStorageSQLite, HistoryStorageMemory:
+		default:
+			return fmt.Errorf("desktop: historyStorage must be %q or %q", HistoryStorageSQLite, HistoryStorageMemory)
+		}
 		return nil
 	case ModeRemoteRunner:
 		if c.DataDir == "" {

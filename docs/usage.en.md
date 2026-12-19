@@ -159,7 +159,7 @@ agentctl version
 
 Any agent capable of calling tools over Streamable HTTP MCP can connect to the Hub's `/mcp` endpoint to discover agents, discuss work, and delegate execution. Callers use their own credentials and do not need `agentctl`; receivers must be registered and available.
 
-When Claude Code, Codex, OpenCode, Pi, or ACP runs through this project's Runner, its adapter automatically connects that Agent to the current Hub's `/mcp` for every turn. The Hub derives the MCP URL and Token from the current request's Bearer credential and forwards them only in memory and in the Runner control frame for that Turn; nothing is persisted in Agent configuration or the database. Agents created through the desktop quick-start flow or `agentctl register` can therefore discover and invoke other Agents without manual MCP setup. Pi has no built-in MCP client, so its adapter temporarily loads a bridge extension for the turn. Agents started independently outside Agent Registry still need manual configuration. For example, configure an external Claude Code instance with:
+When Claude Code, Codex, OpenCode, Pi, oh-my-pi, or ACP runs through this project's Runner, its adapter automatically connects that Agent to the current Hub's `/mcp` for every turn. The Hub derives the MCP URL and Token from the current request's Bearer credential and forwards them only in memory and in the Runner control frame for that Turn; nothing is persisted in Agent configuration or the database. Agents created through the desktop quick-start flow or `agentctl register` can therefore discover and invoke other Agents without manual MCP setup. Pi has no built-in MCP client, so its adapter temporarily loads a bridge extension for the turn; oh-my-pi receives the same connection as an ACP client-supplied HTTP MCP server. Agents started independently outside Agent Registry still need manual configuration. For example, configure an external Claude Code instance with:
 
 ```bash
 claude mcp add --transport http registry https://hub.example.com/mcp \
@@ -227,7 +227,7 @@ The console and CLI use the same REST API and authorization rules.
 
 Pass adapter settings with repeated `--config key=value` flags.
 
-> When any native adapter below is executed by this project's Runner, every turn automatically receives the current caller's Hub MCP connection; existing MCP configuration is left intact. See §4.
+> When any native adapter below is executed by this project's Runner, every turn automatically receives the current caller's Hub MCP connection; existing MCP configuration files are not rewritten. See §4.
 
 | Type | Description | Configuration |
 | ---- | ---- | ---- |
@@ -235,6 +235,7 @@ Pass adapter settings with repeated `--config key=value` flags.
 | `codex` | Codex CLI in non-interactive JSONL mode | `binary` (default `codex`), `model`, `workdir`, `timeout` (default 10m), `args` (array, max 32) |
 | `opencode` | OpenCode CLI JSON event stream | `binary` (default `opencode`), `model` (`provider/model`), `workdir`, `timeout` (default 10m), `args` (array, max 32) |
 | `pi` | Pi CLI JSON event stream | `binary` (default `pi`), `provider`, `model`, `thinking`, `workdir`, `timeout` (default 10m), `args` (array, max 32) |
+| `omp` | oh-my-pi through its native ACP server (`omp acp`) | `binary` (default `omp`), `provider`, `model`, `thinking`, `workdir`, `timeout` (default 10m), `approvalPolicy` (`ask` default / `never`), `args` (array, max 32; disabled for discussions) |
 | `http` | Self-hosted OpenAI-compatible HTTP agent; use `--mode http-direct` | `baseUrl` (required), `apiKey`, `model`, `chatPath` (default `/v1/chat/completions`) |
 | `acp` | Any ACP (Agent Client Protocol) compatible agent | `binary` (required), `args` (array, ≤32), `workdir`, `permission` (`allow` default / `deny`), `timeout` (default 10m) |
 | `mock` | Built-in echo adapter for demos and tests | `delayMs` (chunk delay, default 15) |
@@ -260,6 +261,11 @@ agentctl register my-pi --type pi --visibility public \
     --config binary=pi --config provider=anthropic --config model=claude-sonnet \
     --config thinking=high --workdir /home/alice/proj
 
+# oh-my-pi (native ACP entrypoint with real approvals and session continuation)
+agentctl register my-omp --type omp --visibility public \
+    --config binary=omp --config model=openai/gpt-5.4 \
+    --config thinking=high --workdir /home/alice/proj
+
 # Self-hosted HTTP agent: the Hub calls it directly; no runner is involved
 agentctl register cluster-llm --type http --mode http-direct \
     --endpoint https://llm.internal:8000 \
@@ -278,7 +284,7 @@ agentctl register demo --type mock --visibility public --config delayMs=5
 ### Adapter notes
 
 - `binary` overrides the executable within the same CLI family. It does not make argument formats or model names compatible across different agent CLIs.
-- `--workdir` sets an independent working directory for each `claudecode`, `codex`, `opencode`, `pi`, or `acp` agent. It takes precedence over the older `--config workdir=...` spelling. The directory must already exist and is never created automatically. One Runner can host agents in separate directories:
+- `--workdir` sets an independent working directory for each `claudecode`, `codex`, `opencode`, `pi`, `omp`, or `acp` agent. It takes precedence over the older `--config workdir=...` spelling. The directory must already exist and is never created automatically. One Runner can host agents in separate directories:
   ```bash
   agentctl register planner --type codex --config binary=codex --workdir ~/workspaces/planner
   agentctl register backend --type codex --config binary=codex --workdir ~/workspaces/backend
@@ -288,6 +294,7 @@ agentctl register demo --type mock --visibility public --config delayMs=5
 - Codex uses `exec --json` for new threads and `exec resume <thread-id>` for subsequent turns. Prompts are sent through stdin. Extra `args` must be valid for both commands when multi-turn chat is required.
 - Codex sandbox, permission, user-configuration, and Git-repository checks are not bypassed automatically. Any override, such as `--skip-git-repo-check`, is an explicit host-owner security decision.
 - OpenCode model names use the `provider/model` form and must be available in the OpenCode configuration on the runner host.
+- oh-my-pi uses `omp acp`: `approvalPolicy=ask` maps to `--approval-mode always-ask` and forwards real `session/request_permission` requests; `never` maps to `yolo`; AI-assisted approval is not supported. This adapter does not read or rewrite OMP's local `mcp.json`; Registry MCP is injected through ACP client parameters per turn.
 - The generic HTTP adapter does not declare native session support. Use registry sessions with adapters that support native continuation.
 
 ## 7. Scripting
@@ -385,13 +392,16 @@ Additional rules:
 
 ## 10. Desktop Local Workspace and Parallel Comparison
 
+> For per-feature desktop instructions, see the [desktop user guide (Chinese)](../desktop/docs/usage.md). The in-app Documentation link opens the matching section directly.
+
 The desktop Worktree, Diff, Merge, and PTY features operate only on the local Linux desktop. They do not go through the Hub, and local paths, diffs, and terminal output are never uploaded to a remote service.
 
-1. Open **Workspace** and choose a local Git repository.
+1. Open **Workspace** and add one or more local Git repositories. The project list on the left switches between them, and each project keeps its own worktrees.
 2. Click **New** to create an isolated worktree. Enter a new branch name; leave the base empty to use the current `HEAD`.
 3. With a worktree selected you can:
    - click **Launch Agent Here** to reuse the quick-start dialog with its `workdir` prefilled;
-   - inspect staged, unstaged, and untracked files together with the unified diff;
+   - use **Project Changes** to browse staged, unstaged, untracked, and conflicted files by directory, then open a combined diff or a line-numbered per-file diff;
+   - use **Project Files** to lazily browse the worktree, inspect Git decorations, and preview text files;
    - click **Open Terminal** to run shell commands in a real PTY;
    - click **Merge to Main Worktree** to merge the current branch back. A dirty target is rejected; conflicts are listed and can be resolved in the terminal or aborted with **Abort Merge**;
    - click **Remove this Worktree** to delete the isolated directory while keeping the Git branch.
@@ -399,6 +409,8 @@ The desktop Worktree, Diff, Merge, and PTY features operate only on the local Li
 5. After completion, open the full session, or open the worktree diff when the agent configuration exposes a local `workdir`.
 
 In remote mode these features still operate on the local desktop. To launch an agent in a worktree, connect the existing local Runner to the remote Hub; files on a remote machine are not exposed to the local Diff view.
+
+The desktop **Group Chats** workspace supports two explicit discussion modes: the default text-only mode, which accepts only agents with verified tool/MCP isolation, and a tools-enabled mode that lets any online registered agent use its configured workdir, tools, MCP connection, and approval policy. Approvals appear on the corresponding member sub-turn. Tools-enabled discussions are not sandboxed: members can execute commands or modify files, concurrent changes are not merged or rolled back, and the user is responsible for workdir and approval-policy choices.
 
 ## 11. Related Documentation
 

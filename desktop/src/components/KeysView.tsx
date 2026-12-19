@@ -4,7 +4,7 @@ import type { ApiKey } from '../types'
 import { ConfirmDialog } from './ConfirmDialog'
 import { Icon } from './Icon'
 
-export function KeysView() {
+export function KeysView({ embedded = false }: { embedded?: boolean }) {
   const { keys, createKey, deleteKey, refreshKeys } = useAppStore()
   const [name, setName] = useState('desktop')
   const [scope, setScope] = useState<'user' | 'runner'>('user')
@@ -29,7 +29,7 @@ export function KeysView() {
   }
 
   return (
-    <div className="page-stack">
+    <div className={embedded ? 'settings-keys' : 'page-stack'}>
       <section className="panel">
         <div className="panel-heading">
           <div>

@@ -18,6 +18,7 @@ import (
 	"log/slog"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"agentregistry/internal/adapter"
 	"agentregistry/internal/hubws"
@@ -64,11 +65,13 @@ func New(st store.Store, hub *hubws.Hub, log *slog.Logger) *Service {
 
 // Request describes one turn to start.
 type Request struct {
-	User      protocol.User
-	Agent     protocol.Agent
-	Prompt    string
-	SessionID string // empty = create a new session
-	IP        string // for audit
+	Discussion bool // group-owned discussion turn; keeps its session private to the discussion
+	AllowTools bool // discussion member may use the normal tool/MCP execution path
+	User       protocol.User
+	Agent      protocol.Agent
+	Prompt     string
+	SessionID  string // empty = create a new session
+	IP         string // for audit
 	// IdempotencyKey replays the turn an earlier request with the same key
 	// started, instead of starting a second one (design §7.1.6).
 	IdempotencyKey string
@@ -229,6 +232,21 @@ func (s *Stream) restoreApproval(approvalID string) {
 // A retried request carrying the same Idempotency-Key replays its original
 // turn (replayed=true) instead of starting a second one (design §7.1.6).
 func (s *Service) Start(ctx context.Context, req Request) (*Stream, bool, error) {
+	if req.SessionID != "" && !req.Discussion {
+		linked, err := s.st.DiscussionSession(ctx, req.SessionID)
+		if err != nil {
+			return nil, false, fmt.Errorf("store: discussion session lookup: %w", err)
+		}
+		if linked {
+			return nil, false, fmt.Errorf("%w: discussion sessions cannot accept private turns", protocol.ErrConflict)
+		}
+	}
+	if req.Discussion && !req.AllowTools {
+		if ok, reason := adapter.DiscussionSupport(req.Agent); !ok {
+			return nil, false, fmt.Errorf("%w: %s", protocol.ErrAdapter, reason)
+		}
+		req.MCP = nil
+	}
 	keyHash := ""
 	if req.IdempotencyKey != "" {
 		keyHash = idemKeyHash(req.IdempotencyKey)
@@ -282,7 +300,7 @@ func (s *Service) Start(ctx context.Context, req Request) (*Stream, bool, error)
 			Key:         req.IdempotencyKey,
 			TurnID:      turn.ID,
 			SessionID:   session.ID,
-			RequestHash: idemRequestHash(session.ID, req.Prompt),
+			RequestHash: idemRequestHash(session.ID, req.Prompt, req.Discussion, req.AllowTools),
 			CreatedAt:   protocol.Now(),
 		}
 		stored, replay, err := s.st.CreateTurnIdempotent(ctx, turn, rec)
@@ -389,7 +407,7 @@ func TurnEndState(turn protocol.Turn) EndState {
 
 // replay serves the turn an idempotency key already started (design §7.1.6).
 func (s *Service) replay(ctx context.Context, req Request, rec protocol.IdempotencyRecord) (*Stream, bool, error) {
-	if (req.SessionID != "" && req.SessionID != rec.SessionID) || rec.RequestHash != idemRequestHash(rec.SessionID, req.Prompt) {
+	if (req.SessionID != "" && req.SessionID != rec.SessionID) || rec.RequestHash != idemRequestHash(rec.SessionID, req.Prompt, req.Discussion, req.AllowTools) {
 		return nil, false, fmt.Errorf("%w: idempotency key %q was already used for a different request", protocol.ErrConflict, rec.Key)
 	}
 	if st, ok := s.Attach(rec.TurnID); ok {
@@ -414,7 +432,16 @@ func idemKeyHash(key string) string {
 
 // idemRequestHash fingerprints the logical request behind a key, so reusing a
 // key for a different prompt is rejected instead of silently replayed.
-func idemRequestHash(sessionID, prompt string) string {
+func idemRequestHash(sessionID, prompt string, discussion ...bool) string {
+	// Preserve existing private/pure-discussion hashes; tool-enabled discussions
+	// must not replay either of them.
+	if len(discussion) > 0 && discussion[0] {
+		if len(discussion) > 1 && discussion[1] {
+			sessionID = "discussion-tools\x00" + sessionID
+		} else {
+			sessionID = "discussion\x00" + sessionID
+		}
+	}
 	sum := sha256.Sum256([]byte(sessionID + "\x00" + prompt))
 	return hex.EncodeToString(sum[:])
 }
@@ -475,13 +502,41 @@ func (s *Service) DecideApproval(ctx context.Context, userID, turnID, approvalID
 // dispatch picks the execution path for the agent type.
 func (s *Service) dispatch(ctx context.Context, req Request, session protocol.Session, turn protocol.Turn) (<-chan protocol.Event, func(string, protocol.ApprovalDecision, string) error, error) {
 	req.MCP = mcpBindingForAgent(req.MCP, req.Agent)
+	pure := req.Discussion && !req.AllowTools
 	if req.Agent.Conn.Mode == protocol.ConnModeHTTP {
 		events, err := s.dispatchHTTP(ctx, req, session)
 		return events, nil, err
 	}
-	stream, err := s.hub.Execute(ctx, req.Agent, session.ID, req.Prompt, session.NativeSessionID, agentTimeout(req.Agent), req.MCP)
+	stream, err := s.hub.Execute(ctx, req.Agent, session.ID, req.Prompt, session.NativeSessionID, agentTimeout(req.Agent), req.MCP, pure)
 	if err != nil {
 		return nil, nil, err
+	}
+	if pure {
+		// Runner-side runtime/configuration rejection arrives as an end frame.
+		// Surface it to consume, which otherwise only observes event frames.
+		events := make(chan protocol.Event, 64)
+		go func() {
+			defer close(events)
+			for ev := range stream.Events {
+				select {
+				case events <- ev:
+				case <-ctx.Done():
+					return
+				}
+			}
+			end := stream.Wait()
+			if end.Kind == protocol.EndKindError {
+				message := end.Message
+				if message == "" {
+					message = "runner rejected discussion execution"
+				}
+				select {
+				case events <- protocol.Event{Type: protocol.EventError, Text: message}:
+				case <-ctx.Done():
+				}
+			}
+		}()
+		return events, nil, nil
 	}
 	return stream.Events, stream.Approve, nil
 }
@@ -506,6 +561,7 @@ func (s *Service) dispatchHTTP(ctx context.Context, req Request, session protoco
 		return nil, fmt.Errorf("%w: %v", protocol.ErrAdapter, err)
 	}
 	seq, err := drv.ChatStream(ctx, cfg, adapter.ChatRequest{
+		Discussion:      req.Discussion && !req.AllowTools,
 		Prompt:          req.Prompt,
 		NativeSessionID: session.NativeSessionID,
 		MCP:             req.MCP,
@@ -555,6 +611,7 @@ func (s *Service) consume(ctx context.Context, cancel context.CancelFunc, req Re
 		count++
 		ev.Seq = count
 		ev.TurnID = turn.ID
+		ev.At = protocol.Now()
 		// Native session IDs can arrive before the terminal result. Keep the
 		// latest value so a failed or canceled turn can still continue its
 		// conversation on the next turn.
@@ -680,7 +737,7 @@ func agentTimeout(ag protocol.Agent) time.Duration {
 	return d
 }
 
-// digest returns at most n bytes of s, cut on a rune boundary.
+// digest returns at most n bytes of s, cut on a valid UTF-8 rune boundary.
 func digest(s string, n ...int) string {
 	limit := digestLimit
 	if len(n) > 0 {
@@ -689,11 +746,9 @@ func digest(s string, n ...int) string {
 	if len(s) <= limit {
 		return s
 	}
-	cut := s[:limit]
-	for len(cut) > 0 && !isUTF8Start(cut[len(cut)-1]) {
-		cut = cut[:len(cut)-1]
+	cut := limit
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
 	}
-	return cut
+	return s[:cut]
 }
-
-func isUTF8Start(b byte) bool { return b&0xC0 != 0x80 }

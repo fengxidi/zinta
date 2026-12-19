@@ -1,5 +1,7 @@
+use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -7,6 +9,8 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
 
 const MAX_DIFF_BYTES: usize = 2 * 1024 * 1024;
+const MAX_FILE_BYTES: usize = 1024 * 1024;
+const MAX_DIRECTORY_ENTRIES: usize = 500;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -42,10 +46,13 @@ pub struct GitDiffFile {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub old_path: Option<String>,
     pub status: String,
+    pub index_status: String,
+    pub worktree_status: String,
     pub additions: usize,
     pub deletions: usize,
     pub binary: bool,
     pub untracked: bool,
+    pub conflicted: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -56,8 +63,6 @@ pub struct GitDiffSnapshot {
     pub head: String,
     pub clean: bool,
     pub files: Vec<GitDiffFile>,
-    pub patch: String,
-    pub truncated: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -68,6 +73,46 @@ pub struct GitMergeResult {
     pub message: String,
     pub output: String,
     pub conflict_files: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GitFileDiff {
+    pub path: String,
+    pub patch: String,
+    pub additions: usize,
+    pub deletions: usize,
+    pub binary: bool,
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectEntry {
+    pub name: String,
+    pub path: String,
+    pub kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size: Option<u64>,
+    pub symlink: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectDirectory {
+    pub path: String,
+    pub entries: Vec<ProjectEntry>,
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectFile {
+    pub path: String,
+    pub content: String,
+    pub binary: bool,
+    pub truncated: bool,
+    pub size: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -224,18 +269,32 @@ fn parse_worktree_porcelain(text: &str) -> Vec<PorcelainWorktree> {
     result
 }
 
-fn parse_status_files(text: &str) -> Vec<(String, String, Option<String>, bool)> {
+struct ParsedStatusFile {
+    path: String,
+    status: String,
+    index_status: String,
+    worktree_status: String,
+    old_path: Option<String>,
+    untracked: bool,
+    conflicted: bool,
+}
+
+fn parse_status_files(text: &str) -> Vec<ParsedStatusFile> {
     let mut files = Vec::new();
     for line in text.lines() {
         if line.len() < 4 || line.starts_with("## ") {
             continue;
         }
-        let status = line[..2].trim().to_string();
+        let raw_status = &line[..2];
+        let status = raw_status.trim().to_string();
+        let index_status = raw_status.chars().next().unwrap_or(' ').to_string();
+        let worktree_status = raw_status.chars().nth(1).unwrap_or(' ').to_string();
         let raw_path = line[3..].trim();
         if raw_path.is_empty() {
             continue;
         }
-        let untracked = status == "??";
+        let untracked = raw_status == "??";
+        let conflicted = matches!(raw_status, "DD" | "AU" | "UD" | "UA" | "DU" | "AA" | "UU");
         let (old_path, path) = if let Some((old, new)) = raw_path.split_once(" -> ") {
             (
                 Some(old.trim_matches('"').to_string()),
@@ -244,7 +303,15 @@ fn parse_status_files(text: &str) -> Vec<(String, String, Option<String>, bool)>
         } else {
             (None, raw_path.trim_matches('"').to_string())
         };
-        files.push((path, status, old_path, untracked));
+        files.push(ParsedStatusFile {
+            path,
+            status,
+            index_status,
+            worktree_status,
+            old_path,
+            untracked,
+            conflicted,
+        });
     }
     files
 }
@@ -278,6 +345,181 @@ fn parse_conflict_files(text: &str) -> Vec<String> {
         .filter(|line| !line.is_empty())
         .map(ToOwned::to_owned)
         .collect()
+}
+
+fn normalize_relative_path(value: &str) -> Result<PathBuf, String> {
+    let normalized = value.trim().replace('\\', "/");
+    if normalized.is_empty() {
+        return Ok(PathBuf::new());
+    }
+    let path = PathBuf::from(normalized);
+    if path.is_absolute()
+        || path
+            .components()
+            .any(|component| !matches!(component, std::path::Component::Normal(_)))
+    {
+        return Err("路径必须位于当前工作区内".into());
+    }
+    Ok(path)
+}
+
+fn normalized_relative_text(value: &str) -> Result<String, String> {
+    let path = normalize_relative_path(value)?;
+    Ok(path
+        .components()
+        .map(|component| component.as_os_str().to_string_lossy())
+        .collect::<Vec<_>>()
+        .join("/"))
+}
+
+fn resolve_existing_inside(
+    root: &Path,
+    relative: &str,
+    allow_root: bool,
+) -> Result<PathBuf, String> {
+    let relative = normalize_relative_path(relative)?;
+    if !allow_root && relative.as_os_str().is_empty() {
+        return Err("文件路径不能为空".into());
+    }
+    let candidate = if relative.as_os_str().is_empty() {
+        root.to_path_buf()
+    } else {
+        root.join(&relative)
+    };
+    let canonical = fs::canonicalize(&candidate)
+        .map_err(|error| format!("无法访问工作区路径 {}: {error}", candidate.display()))?;
+    if !canonical.starts_with(root) {
+        return Err("路径不能超出当前工作区".into());
+    }
+    Ok(canonical)
+}
+
+fn read_limited_file(path: &Path, limit: usize) -> Result<(Vec<u8>, bool), String> {
+    let file = fs::File::open(path).map_err(|error| format!("读取文件失败: {error}"))?;
+    let mut bytes = Vec::new();
+    file.take((limit + 1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|error| format!("读取文件失败: {error}"))?;
+    let truncated = bytes.len() > limit;
+    if truncated {
+        bytes.truncate(limit);
+    }
+    Ok((bytes, truncated))
+}
+
+fn is_binary_bytes(bytes: &[u8]) -> bool {
+    bytes.iter().take(8192).any(|byte| *byte == 0)
+}
+
+fn build_untracked_patch(
+    root: &Path,
+    relative: &str,
+) -> Result<(String, usize, bool, bool), String> {
+    let relative = normalized_relative_text(relative)?;
+    if relative.is_empty() {
+        return Err("文件路径不能为空".into());
+    }
+    let path = resolve_existing_inside(root, &relative, false)?;
+    let metadata = fs::metadata(&path).map_err(|error| format!("读取文件信息失败: {error}"))?;
+    if !metadata.is_file() {
+        return Err("只能查看文件差异".into());
+    }
+    let (bytes, truncated) = read_limited_file(&path, MAX_DIFF_BYTES)?;
+    let header = format!("diff --git a/{relative} b/{relative}\nnew file mode 100644\n");
+    if is_binary_bytes(&bytes) {
+        return Ok((
+            format!("{header}Binary files /dev/null and b/{relative} differ\n"),
+            0,
+            true,
+            truncated,
+        ));
+    }
+
+    let content = String::from_utf8_lossy(&bytes);
+    let mut lines: Vec<&str> = if content.is_empty() {
+        Vec::new()
+    } else {
+        content.split('\n').collect()
+    };
+    let no_newline = !content.is_empty() && !content.ends_with('\n');
+    if content.ends_with('\n') {
+        lines.pop();
+    }
+    let additions = lines.len();
+    let mut patch = format!("{header}--- /dev/null\n+++ b/{relative}\n");
+    if additions > 0 {
+        patch.push_str(&format!("@@ -0,0 +1,{additions} @@\n"));
+        for (index, line) in lines.iter().enumerate() {
+            patch.push('+');
+            patch.push_str(line);
+            patch.push('\n');
+            if no_newline && index + 1 == additions {
+                patch.push_str("\\ No newline at end of file\n");
+            }
+        }
+    }
+    Ok((patch, additions, false, truncated))
+}
+
+fn diff_stats(patch: &str) -> (usize, usize) {
+    let mut additions = 0;
+    let mut deletions = 0;
+    for line in patch.lines() {
+        if line.starts_with('+') && !line.starts_with("+++") {
+            additions += 1;
+        } else if line.starts_with('-') && !line.starts_with("---") {
+            deletions += 1;
+        }
+    }
+    (additions, deletions)
+}
+
+fn is_binary_patch(patch: &str) -> bool {
+    patch.contains("Binary files ") || patch.contains("GIT binary patch")
+}
+
+fn natural_cmp(left: &str, right: &str) -> Ordering {
+    let left_chars: Vec<char> = left.chars().collect();
+    let right_chars: Vec<char> = right.chars().collect();
+    let mut left_index = 0;
+    let mut right_index = 0;
+
+    while left_index < left_chars.len() && right_index < right_chars.len() {
+        if left_chars[left_index].is_ascii_digit() && right_chars[right_index].is_ascii_digit() {
+            let left_start = left_index;
+            let right_start = right_index;
+            while left_index < left_chars.len() && left_chars[left_index].is_ascii_digit() {
+                left_index += 1;
+            }
+            while right_index < right_chars.len() && right_chars[right_index].is_ascii_digit() {
+                right_index += 1;
+            }
+            let left_number: u128 = left_chars[left_start..left_index]
+                .iter()
+                .collect::<String>()
+                .parse()
+                .unwrap_or(0);
+            let right_number: u128 = right_chars[right_start..right_index]
+                .iter()
+                .collect::<String>()
+                .parse()
+                .unwrap_or(0);
+            if left_number != right_number {
+                return left_number.cmp(&right_number);
+            }
+            continue;
+        }
+
+        let left_char = left_chars[left_index].to_ascii_lowercase();
+        let right_char = right_chars[right_index].to_ascii_lowercase();
+        if left_char != right_char {
+            return left_char.cmp(&right_char);
+        }
+        left_index += 1;
+        right_index += 1;
+    }
+
+    left_chars.len().cmp(&right_chars.len())
 }
 
 fn validate_branch(branch: &str, repo: &Path) -> Result<String, String> {
@@ -356,19 +598,31 @@ pub fn git_workspace_open(repo_path: String) -> Result<GitWorkspace, String> {
         "读取 Worktree 列表",
     )?;
     let entries = parse_worktree_porcelain(&String::from_utf8_lossy(&list.stdout));
-    let mut worktrees = Vec::with_capacity(entries.len());
-    for (index, entry) in entries.into_iter().enumerate() {
-        let path = fs::canonicalize(&entry.path).unwrap_or_else(|_| PathBuf::from(&entry.path));
-        let is_current = path == root;
-        worktrees.push(worktree_info(
-            &path,
-            index == 0,
-            is_current,
-            entry.detached,
-            entry.branch,
-            entry.head,
-        ));
-    }
+    let worktrees = std::thread::scope(|scope| {
+        let root_ref = &root;
+        let handles: Vec<_> = entries
+            .into_iter()
+            .enumerate()
+            .map(|(index, entry)| {
+                scope.spawn(move || {
+                    let path = fs::canonicalize(&entry.path)
+                        .unwrap_or_else(|_| PathBuf::from(&entry.path));
+                    worktree_info(
+                        &path,
+                        index == 0,
+                        path.as_path() == root_ref.as_path(),
+                        entry.detached,
+                        entry.branch,
+                        entry.head,
+                    )
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|handle| handle.join().expect("worktree status worker panicked"))
+            .collect::<Vec<_>>()
+    });
     let repo_name = root
         .file_name()
         .and_then(|name| name.to_str())
@@ -470,20 +724,45 @@ pub fn git_diff_snapshot(path: String) -> Result<GitDiffSnapshot, String> {
         .map(|out| parse_numstat(&String::from_utf8_lossy(&out.stdout)))
         .unwrap_or_default();
 
-    let mut files = Vec::with_capacity(status_files.len());
-    for (file_path, status_code, old_path, untracked) in status_files {
-        let (additions, deletions, binary) =
-            numstat.get(&file_path).copied().unwrap_or((0, 0, false));
-        files.push(GitDiffFile {
-            path: file_path,
-            old_path,
-            status: status_code,
-            additions,
-            deletions,
-            binary,
-            untracked,
-        });
-    }
+    let files = status_files
+        .into_iter()
+        .map(|status_file| {
+            let (additions, deletions, binary) = numstat
+                .get(&status_file.path)
+                .copied()
+                .unwrap_or((0, 0, false));
+            GitDiffFile {
+                path: status_file.path,
+                old_path: status_file.old_path,
+                status: status_file.status,
+                index_status: status_file.index_status,
+                worktree_status: status_file.worktree_status,
+                additions,
+                deletions,
+                binary,
+                untracked: status_file.untracked,
+                conflicted: status_file.conflicted,
+            }
+        })
+        .collect();
+
+    Ok(GitDiffSnapshot {
+        path: root.to_string_lossy().into_owned(),
+        branch,
+        head,
+        clean: !status_summary.dirty,
+        files,
+    })
+}
+
+#[tauri::command]
+pub fn git_combined_diff(path: String) -> Result<GitFileDiff, String> {
+    let root = canonical_repo(&path)?;
+    let status = ensure_success(
+        command_output(&root, &["status", "--porcelain=v1"])?,
+        "读取 Git 状态",
+    )?;
+    let status_files = parse_status_files(&String::from_utf8_lossy(&status.stdout));
 
     let patch_output = command_output(
         &root,
@@ -498,6 +777,98 @@ pub fn git_diff_snapshot(path: String) -> Result<GitDiffSnapshot, String> {
         )?
     };
     let bytes = patch_output.stdout;
+    let mut truncated = bytes.len() > MAX_DIFF_BYTES;
+    let slice = if truncated {
+        &bytes[..MAX_DIFF_BYTES]
+    } else {
+        &bytes[..]
+    };
+    let mut patch = String::from_utf8_lossy(slice).into_owned();
+
+    if !truncated {
+        for file in status_files.iter().filter(|file| file.untracked) {
+            let Ok((untracked_patch, _, _, file_truncated)) =
+                build_untracked_patch(&root, &file.path)
+            else {
+                continue;
+            };
+            if patch.len() + untracked_patch.len() > MAX_DIFF_BYTES {
+                truncated = true;
+                break;
+            }
+            patch.push_str(&untracked_patch);
+            if file_truncated {
+                truncated = true;
+            }
+        }
+    }
+    if truncated {
+        patch.push_str("\n\n… Diff 超过 2 MiB，已截断。\n");
+    }
+    let (additions, deletions) = diff_stats(&patch);
+    let binary = is_binary_patch(&patch);
+
+    Ok(GitFileDiff {
+        path: root.to_string_lossy().into_owned(),
+        patch,
+        additions,
+        deletions,
+        binary,
+        truncated,
+    })
+}
+
+#[tauri::command]
+pub fn git_file_diff(
+    path: String,
+    file_path: String,
+    untracked: bool,
+) -> Result<GitFileDiff, String> {
+    let root = canonical_repo(&path)?;
+    let relative = normalized_relative_text(&file_path)?;
+    if relative.is_empty() {
+        return Err("文件路径不能为空".into());
+    }
+
+    if untracked {
+        let (patch, additions, binary, truncated) = build_untracked_patch(&root, &relative)?;
+        return Ok(GitFileDiff {
+            path: relative,
+            patch,
+            additions,
+            deletions: 0,
+            binary,
+            truncated,
+        });
+    }
+
+    let mut output = command_output(
+        &root,
+        &[
+            "diff",
+            "--no-ext-diff",
+            "--no-color",
+            "--unified=3",
+            "HEAD",
+            "--",
+            &relative,
+        ],
+    )?;
+    if !output.status.success() {
+        output = command_output(
+            &root,
+            &[
+                "diff",
+                "--no-ext-diff",
+                "--no-color",
+                "--unified=3",
+                "--",
+                &relative,
+            ],
+        )?;
+    }
+    let output = ensure_success(output, "读取文件差异")?;
+    let bytes = output.stdout;
     let truncated = bytes.len() > MAX_DIFF_BYTES;
     let slice = if truncated {
         &bytes[..MAX_DIFF_BYTES]
@@ -506,17 +877,119 @@ pub fn git_diff_snapshot(path: String) -> Result<GitDiffSnapshot, String> {
     };
     let mut patch = String::from_utf8_lossy(slice).into_owned();
     if truncated {
-        patch.push_str("\n\n… Diff 超过 2 MiB，已截断。\n");
+        patch.push_str("\n\n… 文件 Diff 超过 2 MiB，已截断。\n");
+    }
+    let (additions, deletions) = diff_stats(&patch);
+    let binary = is_binary_patch(&patch);
+
+    Ok(GitFileDiff {
+        path: relative,
+        patch,
+        additions,
+        deletions,
+        binary,
+        truncated,
+    })
+}
+
+#[tauri::command]
+pub fn project_list_directory(
+    worktree_path: String,
+    relative_path: String,
+) -> Result<ProjectDirectory, String> {
+    let root = canonical_repo(&worktree_path)?;
+    let relative = normalized_relative_text(&relative_path)?;
+    let directory = resolve_existing_inside(&root, &relative, true)?;
+    let metadata =
+        fs::metadata(&directory).map_err(|error| format!("读取目录信息失败: {error}"))?;
+    if !metadata.is_dir() {
+        return Err("项目路径不是目录".into());
     }
 
-    Ok(GitDiffSnapshot {
-        path: root.to_string_lossy().into_owned(),
-        branch,
-        head,
-        clean: !status_summary.dirty,
-        files,
-        patch,
+    let mut entries = Vec::new();
+    let mut truncated = false;
+    let read_dir = fs::read_dir(&directory).map_err(|error| format!("读取目录失败: {error}"))?;
+    for entry in read_dir {
+        let entry = entry.map_err(|error| format!("读取目录项失败: {error}"))?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name == ".git" {
+            continue;
+        }
+        let file_type = entry
+            .file_type()
+            .map_err(|error| format!("读取目录项类型失败: {error}"))?;
+        let symlink = file_type.is_symlink();
+        let kind = if file_type.is_dir() {
+            "directory"
+        } else {
+            "file"
+        };
+        let size = if kind == "file" {
+            entry.metadata().ok().map(|meta| meta.len())
+        } else {
+            None
+        };
+        let path = if relative.is_empty() {
+            name.clone()
+        } else {
+            format!("{relative}/{name}")
+        };
+        entries.push(ProjectEntry {
+            name,
+            path,
+            kind: kind.to_string(),
+            size,
+            symlink,
+        });
+        if entries.len() >= MAX_DIRECTORY_ENTRIES {
+            truncated = true;
+            break;
+        }
+    }
+
+    entries.sort_by(|left, right| {
+        let left_directory = left.kind == "directory";
+        let right_directory = right.kind == "directory";
+        right_directory
+            .cmp(&left_directory)
+            .then_with(|| natural_cmp(&left.name, &right.name))
+    });
+
+    Ok(ProjectDirectory {
+        path: relative,
+        entries,
         truncated,
+    })
+}
+
+#[tauri::command]
+pub fn project_read_file(
+    worktree_path: String,
+    relative_path: String,
+) -> Result<ProjectFile, String> {
+    let root = canonical_repo(&worktree_path)?;
+    let relative = normalized_relative_text(&relative_path)?;
+    if relative.is_empty() {
+        return Err("文件路径不能为空".into());
+    }
+    let path = resolve_existing_inside(&root, &relative, false)?;
+    let metadata = fs::metadata(&path).map_err(|error| format!("读取文件信息失败: {error}"))?;
+    if !metadata.is_file() {
+        return Err("只能读取文件".into());
+    }
+    let (bytes, truncated) = read_limited_file(&path, MAX_FILE_BYTES)?;
+    let binary = is_binary_bytes(&bytes);
+    let content = if binary {
+        String::new()
+    } else {
+        String::from_utf8_lossy(&bytes).into_owned()
+    };
+    Ok(ProjectFile {
+        path: relative,
+        content,
+        binary,
+        truncated,
+        size: metadata.len(),
     })
 }
 
@@ -612,10 +1085,26 @@ mod tests {
         assert_eq!(summary.ahead, Some(2));
         assert_eq!(summary.behind, Some(1));
         let files = parse_status_files(text);
-        assert_eq!(files[0].0, "src/main.rs");
-        assert!(files[1].3);
-        assert_eq!(files[2].2.as_deref(), Some("old.txt"));
-        assert_eq!(files[2].0, "new.txt");
+        assert_eq!(files[0].path, "src/main.rs");
+        assert_eq!(files[0].index_status, " ");
+        assert_eq!(files[0].worktree_status, "M");
+        assert!(!files[0].untracked);
+        assert!(files[1].untracked);
+        assert_eq!(files[2].old_path.as_deref(), Some("old.txt"));
+        assert_eq!(files[2].path, "new.txt");
+        assert_eq!(files[2].index_status, "R");
+    }
+
+    #[test]
+    fn sorts_paths_naturally_and_rejects_escape_paths() {
+        assert_eq!(natural_cmp("file9", "file10"), Ordering::Less);
+        assert_eq!(natural_cmp("File2", "file10"), Ordering::Less);
+        assert!(normalize_relative_path("../secret").is_err());
+        assert!(normalize_relative_path("/tmp/secret").is_err());
+        assert_eq!(
+            normalized_relative_text("src/./main.rs").unwrap(),
+            "src/main.rs"
+        );
     }
 
     #[test]
@@ -682,9 +1171,26 @@ mod tests {
             .any(|item| item.is_current && item.branch == "feature/test"));
 
         std::fs::write(linked.join("README.md"), "feature\n").unwrap();
+        std::fs::create_dir_all(linked.join("src")).unwrap();
+        std::fs::write(linked.join("notes.md"), "untracked\n").unwrap();
+        std::fs::write(linked.join("src/2.txt"), "two\n").unwrap();
+        std::fs::write(linked.join("src/10.txt"), "ten\n").unwrap();
         let diff = git_diff_snapshot(linked_text.clone()).unwrap();
         assert!(!diff.clean);
-        assert!(diff.patch.contains("+feature"));
+        let combined = git_combined_diff(linked_text.clone()).unwrap();
+        assert!(combined.patch.contains("+feature"));
+        assert!(combined.patch.contains("+untracked"));
+        let untracked_diff = git_file_diff(linked_text.clone(), "notes.md".into(), true).unwrap();
+        assert_eq!(untracked_diff.additions, 1);
+        assert!(untracked_diff.patch.contains("+untracked"));
+        let root_listing = project_list_directory(linked_text.clone(), String::new()).unwrap();
+        assert_eq!(root_listing.entries[0].kind, "directory");
+        let src_listing = project_list_directory(linked_text.clone(), "src".into()).unwrap();
+        assert_eq!(src_listing.entries[0].name, "2.txt");
+        assert_eq!(src_listing.entries[1].name, "10.txt");
+        let notes = project_read_file(linked_text.clone(), "notes.md".into()).unwrap();
+        assert_eq!(notes.content, "untracked\n");
+        assert!(project_read_file(linked_text.clone(), "../README.md".into()).is_err());
         git(&linked, &["add", "README.md"]);
         git(&linked, &["commit", "-m", "feature change"]);
 

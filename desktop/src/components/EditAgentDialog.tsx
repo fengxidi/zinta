@@ -1,8 +1,9 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useAppStore } from '../store/useAppStore'
-import { parseArgs } from '../lib/agentPresets'
+import { buildNativeConfigParts, parseArgs } from '../lib/agentPresets'
+import { useAgentModels, withCurrentModel } from '../lib/agentModels'
 import { pickDirectory } from '../lib/tauri'
-import type { Agent, ApprovalPolicy } from '../types'
+import type { Agent, AgentType, ApprovalPolicy } from '../types'
 import { Modal } from './Modal'
 
 interface EditAgentDialogProps {
@@ -27,6 +28,8 @@ function initialPolicy(agent: Agent): ApprovalPolicy {
 
 export function EditAgentDialog({ agent, onClose }: EditAgentDialogProps) {
   const updateAgent = useAppStore((state) => state.updateAgent)
+  const mode = useAppStore((state) => state.mode)
+  const runnerService = useAppStore((state) => state.runnerService)
   const native = agent.conn.native ?? {}
   const ws = agent.conn.mode === 'ws-connector'
   const [name, setName] = useState(agent.name)
@@ -46,6 +49,24 @@ export function EditAgentDialog({ agent, onClose }: EditAgentDialogProps) {
 
   const supportsAi = agent.type === 'codex' || agent.type === 'claudecode'
   const supportsAsk = agent.type !== 'pi'
+  const discoveryConfig = useMemo(() => buildNativeConfigParts({
+    type: agent.type as AgentType,
+    binary,
+    workdir,
+    model: '',
+    provider,
+    thinking,
+    permission: 'allow',
+    approvalPolicy,
+    argsText,
+  }), [agent.type, binary, workdir, provider, thinking, approvalPolicy, argsText])
+  const runnerAvailable = mode === 'local' || Boolean(runnerService)
+  const { models, loading: modelsLoading, error: modelsError, refresh: refreshModels } = useAgentModels(
+    agent.type,
+    discoveryConfig,
+    ws && runnerAvailable,
+  )
+  const modelChoices = withCurrentModel(models, model)
 
   const browse = async () => {
     try {
@@ -70,7 +91,7 @@ export function EditAgentDialog({ agent, onClose }: EditAgentDialogProps) {
       setError('Pi 当前没有可用的交互审批协议，请选择“不需要审批”。')
       return
     }
-    if (ws && (agent.type === 'acp' || agent.type === 'opencode') && approvalPolicy === 'ai') {
+    if (ws && (agent.type === 'acp' || agent.type === 'opencode' || agent.type === 'omp') && approvalPolicy === 'ai') {
       setError('该 Agent 类型当前没有原生 AI 审批能力，请选择请求批准或完全访问。')
       return
     }
@@ -91,7 +112,7 @@ export function EditAgentDialog({ agent, onClose }: EditAgentDialogProps) {
       setString('workdir', workdir)
       setString('binary', binary)
       setString('model', model)
-      if (agent.type === 'pi') {
+      if (agent.type === 'pi' || agent.type === 'omp') {
         setString('provider', provider)
         setString('thinking', thinking)
       }
@@ -161,13 +182,34 @@ export function EditAgentDialog({ agent, onClose }: EditAgentDialogProps) {
                 <span>Binary</span>
                 <input value={binary} onChange={(event) => setBinary(event.target.value)} placeholder="使用适配器默认值" />
               </label>
-              <label className="field">
-                <span>Model</span>
-                <input value={model} onChange={(event) => setModel(event.target.value)} placeholder="默认模型" />
-              </label>
+              <div className="field">
+                <div className="field-head">
+                  <span>Model</span>
+                  <button className="text-button" type="button" onClick={refreshModels} disabled={modelsLoading || !runnerAvailable}>
+                    {modelsLoading ? '读取中…' : '刷新'}
+                  </button>
+                </div>
+                {(modelsLoading || modelChoices.length > 0) ? (
+                  <select value={model} disabled={modelsLoading} onChange={(event) => setModel(event.target.value)}>
+                    <option value="">使用 Agent 默认模型</option>
+                    {modelChoices.map((item) => <option key={item.value} value={item.value}>{item.label || item.value}</option>)}
+                  </select>
+                ) : (
+                  <input value={model} onChange={(event) => setModel(event.target.value)} placeholder="默认模型" />
+                )}
+                <small>
+                  {!runnerAvailable
+                    ? 'Runner 启动后会自动读取当前 Agent 配置中的可选模型。'
+                    : modelsError
+                      ? `模型列表读取失败：${modelsError}。可刷新，或暂时手工填写。`
+                      : models.length
+                        ? `已从 ${agent.type} 当前配置读取 ${models.length} 个模型。`
+                        : '当前 Agent 未提供模型列表，提交时会按配置校验。'}
+                </small>
+              </div>
             </div>
 
-            {agent.type === 'pi' && (
+            {(agent.type === 'pi' || agent.type === 'omp') && (
               <div className="form-grid cols-2">
                 <label className="field">
                   <span>Provider</span>
@@ -203,12 +245,12 @@ export function EditAgentDialog({ agent, onClose }: EditAgentDialogProps) {
 
         <div className="form-grid cols-2">
           <label className="field">
-            <span>每会话最大 Turn</span>
+            <span>每会话最大轮数</span>
             <input type="number" min={0} value={maxTurns} onChange={(event) => setMaxTurns(event.target.value)} />
             <small>0 表示不限制。</small>
           </label>
           <label className="field">
-            <span>单 Turn 最大执行秒数</span>
+            <span>单轮最大执行秒数</span>
             <input type="number" min={0} value={maxDuration} onChange={(event) => setMaxDuration(event.target.value)} />
             <small>0 表示使用适配器默认超时。</small>
           </label>

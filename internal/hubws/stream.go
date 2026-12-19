@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"agentregistry/internal/adapter"
 	"agentregistry/internal/protocol"
 )
 
@@ -115,10 +116,23 @@ func (s *Stream) Approve(approvalID string, decision protocol.ApprovalDecision, 
 // Execute sends one turn down the reverse channel (design §7.2) and returns
 // its event stream. Cancelling ctx sends a cancel frame; a hard deadline
 // force-finishes so the waiter can never leak.
-func (h *Hub) Execute(ctx context.Context, ag protocol.Agent, sessionID, prompt, nativeSession string, timeout time.Duration, mcp *protocol.MCPBinding) (*Stream, error) {
+func (h *Hub) Execute(ctx context.Context, ag protocol.Agent, sessionID, prompt, nativeSession string, timeout time.Duration, mcp *protocol.MCPBinding, discussion ...bool) (*Stream, error) {
+	pure := len(discussion) > 0 && discussion[0]
 	c := h.connFor(ag.ID)
 	if c == nil {
 		return nil, fmt.Errorf("%w: agent %q has no runner connection", protocol.ErrOffline, ag.Name)
+	}
+	if pure {
+		if ok, reason := adapter.DiscussionSupport(ag); !ok {
+			return nil, fmt.Errorf("%w: %s", protocol.ErrAdapter, reason)
+		}
+		c.mu.Lock()
+		supported := c.adapterCaps[ag.Type].Discussion
+		c.mu.Unlock()
+		if !supported {
+			return nil, fmt.Errorf("%w: runner does not advertise discussion safety for %s; upgrade runner", protocol.ErrAdapter, ag.Type)
+		}
+		mcp = nil
 	}
 	sem := h.queue(ag.ID)
 	select {
@@ -143,6 +157,7 @@ func (h *Hub) Execute(ctx context.Context, ag protocol.Agent, sessionID, prompt,
 
 	deadline := protocol.Now().Add(timeout)
 	f := protocol.Frame{
+		Discussion:      pure,
 		Type:            protocol.FrameExecute,
 		RequestID:       reqID,
 		AgentName:       ag.Name,
@@ -284,4 +299,22 @@ func (h *Hub) dropWaiter(reqID string) {
 	h.mu.Lock()
 	delete(h.waiters, reqID)
 	h.mu.Unlock()
+}
+
+// SupportsDiscussion reports whether the currently attached runner advertises
+// a task-scoped pure-text execution boundary for the agent's adapter type.
+// An omitted capability means false, so older runners cannot silently execute
+// a discussion turn through the regular private-chat path.
+func (h *Hub) SupportsDiscussion(agent protocol.Agent) (bool, string) {
+	c := h.connFor(agent.ID)
+	if c == nil {
+		return false, fmt.Sprintf("agent %q has no runner connection", agent.Name)
+	}
+	c.mu.Lock()
+	supported := c.adapterCaps[agent.Type].Discussion
+	c.mu.Unlock()
+	if !supported {
+		return false, fmt.Sprintf("runner for agent %q does not advertise discussion safety for %s; upgrade runner", agent.Name, agent.Type)
+	}
+	return true, ""
 }

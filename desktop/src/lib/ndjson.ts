@@ -25,13 +25,18 @@ export interface NDJSONHandlers {
 export async function consumeNDJSON(
   body: ReadableStream<Uint8Array>,
   handlers: NDJSONHandlers = {},
+  signal?: AbortSignal,
 ): Promise<EndFrame | null> {
   const reader = body.getReader()
   const decoder = new TextDecoder()
   const lines = new NDJSONBuffer()
   let end: EndFrame | null = null
+  const abort = () => { void reader.cancel().catch(() => undefined) }
+  signal?.addEventListener('abort', abort)
+  if (signal?.aborted) abort()
 
   const consume = (line: string) => {
+    signal?.throwIfAborted()
     let value: unknown
     try {
       value = JSON.parse(line)
@@ -47,12 +52,22 @@ export async function consumeNDJSON(
     handlers.onEvent?.(value as ChatEvent)
   }
 
-  while (true) {
-    const { done, value } = await reader.read()
-    if (done) break
-    for (const line of lines.push(decoder.decode(value, { stream: true }))) consume(line)
+  try {
+    signal?.throwIfAborted()
+    while (true) {
+      const { done, value } = await reader.read()
+      signal?.throwIfAborted()
+      if (done) break
+      for (const line of lines.push(decoder.decode(value, { stream: true }))) consume(line)
+    }
+    for (const line of lines.push(decoder.decode())) consume(line)
+    for (const line of lines.finish()) consume(line)
+    return end
+  } catch (error) {
+    await reader.cancel().catch(() => undefined)
+    throw error
+  } finally {
+    signal?.removeEventListener('abort', abort)
+    reader.releaseLock()
   }
-  for (const line of lines.push(decoder.decode())) consume(line)
-  for (const line of lines.finish()) consume(line)
-  return end
 }

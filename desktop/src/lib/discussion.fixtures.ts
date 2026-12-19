@@ -1,0 +1,5 @@
+import type { Discussion, DiscussionExecution, GroupConfig } from './discussion'
+export const members = [{ agentId: 'a', name: 'Alpha', role: 'proposer' }, { agentId: 'b', name: 'Beta', role: 'reviewer' }]
+export const config: GroupConfig = { name: 'Review', members, moderatorAgentId: 'a', maxRounds: 2, timeoutSeconds: 900, allowTools: false }
+export const execution: DiscussionExecution = { id: 'e1', agentId: 'a', agentName: 'Alpha', role: 'proposer', revision: 1, round: 1, kind: 'member', attempt: 1, sessionId: 's1', turnId: 't1', status: 'failed', input: 'input', inputHash: '', output: '', error: 'failure', lastTurnSeq: 0, createdAt: '' }
+export const discussion: Discussion = { ...config, id: 'd1', groupId: 'g1', ownerUserId: 'u1', topic: 'topic', context: '', expectedOutcome: '', status: 'partial', phase: 'summary', activeRevision: 1, executions: [execution], revisions: [{ revision: 1, reason: 'initial', status: 'partial', summary: 'Conclusion', summaryTurnId: 'ts', limitations: ['missing evidence'], deadline: '' }], callCount: 3, version: 1, lastSeq: 0, deadline: '', createdAt: '', updatedAt: '' }

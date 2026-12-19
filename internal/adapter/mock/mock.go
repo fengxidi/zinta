@@ -31,13 +31,20 @@ func (d *driver) Detect(ctx context.Context, cfg adapter.Config) (adapter.Detect
 func (d *driver) Validate(cfg adapter.Config) error { return nil }
 
 func (d *driver) Capabilities() adapter.Capabilities {
-	return adapter.Capabilities{Streaming: true, Sessions: true}
+	return adapter.Capabilities{Streaming: true, Sessions: true, Discussion: true}
 }
 
 // ChatStream echoes the prompt back in chunks separated by a small delay
 // (configurable via cfg.delayMs), then terminates with a result event that
 // carries a native session id.
 func (d *driver) ChatStream(ctx context.Context, cfg adapter.Config, req adapter.ChatRequest) (iter.Seq[adapter.Event], error) {
+	if req.Discussion {
+		if err := adapter.ValidateDiscussion("mock", cfg); err != nil {
+			return nil, err
+		}
+		req.MCP = nil
+		req.Approve = nil
+	}
 	if strings.TrimSpace(req.Prompt) == "" {
 		return nil, fmt.Errorf("%w: empty prompt", protocol.ErrBadRequest)
 	}

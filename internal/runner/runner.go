@@ -513,16 +513,20 @@ func toWSURL(hub string) (string, error) {
 // ---- local control channel (design §7.3) ----
 
 type controlRequest struct {
-	Op     string         `json:"op"`
-	Type   string         `json:"type,omitempty"`
-	Config map[string]any `json:"config,omitempty"`
+	Op        string         `json:"op"`
+	Type      string         `json:"type,omitempty"`
+	Config    map[string]any `json:"config,omitempty"`
+	SessionID string         `json:"sessionId,omitempty"`
 }
 
 type controlResponse struct {
-	OK     bool                `json:"ok"`
-	Error  string              `json:"error,omitempty"`
-	Detect *adapter.DetectInfo `json:"detect,omitempty"`
-	Status *controlStatus      `json:"status,omitempty"`
+	OK       bool                  `json:"ok"`
+	Error    string                `json:"error,omitempty"`
+	Detect   *adapter.DetectInfo   `json:"detect,omitempty"`
+	Models   []adapter.ModelOption `json:"models,omitempty"`
+	Sessions []adapter.SessionInfo `json:"sessions,omitempty"`
+	History  []protocol.Event      `json:"history,omitempty"`
+	Status   *controlStatus        `json:"status,omitempty"`
 }
 
 type controlStatus struct {
@@ -599,6 +603,63 @@ func (r *Runner) handleControl(ctx context.Context, req controlRequest) controlR
 			r.mu.Unlock()
 		}
 		return controlResponse{OK: true}
+	case "models":
+		cctx, cancel := context.WithTimeout(ctx, 25*time.Second)
+		defer cancel()
+		drv, err := adapter.Open(req.Type, adapter.Config{Raw: req.Config})
+		if err != nil {
+			return controlResponse{OK: false, Error: err.Error()}
+		}
+		if err := drv.Validate(adapter.Config{Raw: req.Config}); err != nil {
+			return controlResponse{OK: false, Error: err.Error()}
+		}
+		discoverer, ok := drv.(adapter.ModelDiscoverer)
+		if !ok {
+			return controlResponse{OK: true, Models: []adapter.ModelOption{}}
+		}
+		models, err := discoverer.Models(cctx, adapter.Config{Raw: req.Config})
+		if err != nil {
+			return controlResponse{OK: false, Error: err.Error()}
+		}
+		return controlResponse{OK: true, Models: models}
+	case "sessions":
+		cctx, cancel := context.WithTimeout(ctx, 25*time.Second)
+		defer cancel()
+		drv, err := adapter.Open(req.Type, adapter.Config{Raw: req.Config})
+		if err != nil {
+			return controlResponse{OK: false, Error: err.Error()}
+		}
+		if err := drv.Validate(adapter.Config{Raw: req.Config}); err != nil {
+			return controlResponse{OK: false, Error: err.Error()}
+		}
+		discoverer, ok := drv.(adapter.SessionDiscoverer)
+		if !ok {
+			return controlResponse{OK: true, Sessions: []adapter.SessionInfo{}}
+		}
+		sessions, err := discoverer.Sessions(cctx, adapter.Config{Raw: req.Config})
+		if err != nil {
+			return controlResponse{OK: false, Error: err.Error()}
+		}
+		return controlResponse{OK: true, Sessions: sessions}
+	case "history":
+		cctx, cancel := context.WithTimeout(ctx, 35*time.Second)
+		defer cancel()
+		drv, err := adapter.Open(req.Type, adapter.Config{Raw: req.Config})
+		if err != nil {
+			return controlResponse{OK: false, Error: err.Error()}
+		}
+		if err := drv.Validate(adapter.Config{Raw: req.Config}); err != nil {
+			return controlResponse{OK: false, Error: err.Error()}
+		}
+		loader, ok := drv.(adapter.SessionHistoryLoader)
+		if !ok {
+			return controlResponse{OK: true, History: []protocol.Event{}}
+		}
+		history, err := loader.SessionHistory(cctx, adapter.Config{Raw: req.Config}, req.SessionID)
+		if err != nil {
+			return controlResponse{OK: false, Error: err.Error()}
+		}
+		return controlResponse{OK: true, History: history}
 	case "status":
 		r.mu.Lock()
 		claims := make([]string, 0, len(r.local))

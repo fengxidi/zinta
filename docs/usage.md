@@ -150,7 +150,7 @@ agentctl version
 
 任何支持 Streamable HTTP MCP 工具调用的 Agent，都可以连接 Hub 的 `/mcp` 接口，发现其他 Agent、讨论方案和派发工作。调用方使用自己的凭证，无需安装 `agentctl`；被调用方需要先注册并保持可用。
 
-由本项目的 Runner 执行且适配器受支持时，Claude Code、Codex、OpenCode、Pi 和 ACP Agent 会自动接入当前 Hub `/mcp`：Hub 从本轮请求的 Bearer 凭证派生 MCP URL 与 Token，并只在内存和 Runner 控制帧中传给当前 Turn，不写入 Agent 配置或数据库。因此，通过桌面端快捷启动或 `agentctl register` 创建的这类 Agent 无需手工配置即可发现、调用其他 Agent。Pi 没有内置 MCP，Adapter 会在该轮临时加载一个桥接扩展；外部单独启动的 Agent 仍需手工配置。下面以外部 Claude Code 为配置示例：
+由本项目的 Runner 执行且适配器受支持时，Claude Code、Codex、OpenCode、Pi、oh-my-pi 和 ACP Agent 会自动接入当前 Hub `/mcp`：Hub 从本轮请求的 Bearer 凭证派生 MCP URL 与 Token，并只在内存和 Runner 控制帧中传给当前 Turn，不写入 Agent 配置或数据库。因此，通过桌面端快捷启动或 `agentctl register` 创建的这类 Agent 无需手工配置即可发现、调用其他 Agent。Pi 没有内置 MCP，Adapter 会在该轮临时加载一个桥接扩展；oh-my-pi 使用 ACP 的客户端 MCP 参数接收同一连接。外部单独启动的 Agent 仍需手工配置。下面以外部 Claude Code 为配置示例：
 
 ```bash
 claude mcp add --transport http registry https://hub:7788/mcp \
@@ -223,6 +223,7 @@ Hub 内置管理面板(Vue3,静态资源已嵌入 agentctl 二进制),浏览器�
 | `codex` | Codex CLI(非交互 JSONL) | `binary`(默认 codex)、`model`、`workdir`、`timeout`(默认 10m)、`args`(数组,≤32) |
 | `opencode` | opencode CLI(JSON 事件流) | `binary`(默认 opencode)、`model`(格式 provider/model)、`workdir`、`timeout`(默认 10m)、`args`(数组,≤32) |
 | `pi` | Pi CLI(JSON 事件流) | `binary`(默认 pi)、`provider`、`model`、`thinking`、`workdir`、`timeout`(默认 10m)、`args`(数组,≤32) |
+| `omp` | oh-my-pi(ACP 服务，`omp acp`) | `binary`(默认 omp)、`provider`、`model`、`thinking`、`workdir`、`timeout`(默认 10m)、`approvalPolicy`(`ask` 默认 / `never`)、`args`(数组,≤32；群聊禁用) |
 | `http` | 自托管 HTTP agent(OpenAI 兼容,`--mode http-direct`) | `baseUrl`(必填,默认取 `--endpoint`)、`apiKey`、`model`、`chatPath`(默认 `/v1/chat/completions`) |
 | `acp` | 任意 ACP(Agent Client Protocol)兼容 agent | `binary`(必填)、`args`(数组,≤32)、`workdir`、`permission`(`allow` 默认 / `deny`)、`timeout`(默认 10m) |
 | `mock` | 内置回显(演示/测试) | `delayMs`(分块延迟,默认 15) |
@@ -249,6 +250,11 @@ agentctl register cluster-llm --type http --mode http-direct \
     --endpoint https://llm.internal:8000 \
     --config baseUrl=https://llm.internal:8000 --config model=qwen3 --config apiKey=sk-xxx
 
+# oh-my-pi（通过原生 ACP 入口，支持真实审批与会话续接）
+agentctl register my-omp --type omp --visibility public \
+    --config binary=omp --config model=openai/gpt-5.4 \
+    --config thinking=high --workdir /home/alice/proj
+
 # ACP 兼容 agent(以 opencode 的 ACP 模式为例)
 agentctl register my-acp --type acp --visibility public \
     --config binary=opencode --config args='["acp"]' --workdir /home/alice/proj \
@@ -264,7 +270,8 @@ agentctl register demo --type mock --visibility public --config delayMs=5
 > Codex 默认权限与 Git 仓库检查保持不变,适配器不会自动绕过;确有需要时由宿主通过 `args` 自行配置(安全责任自负)。
 > `opencode` 使用 `run --format json` 非交互模式;`model` 格式为 `provider/model`(如 `anthropic/claude-sonnet-4-20250514`)。
 > `acp` 通过子进程 stdin/stdout 说 ACP(JSON-RPC,每行一条消息):`permission=allow` 时自动批准 agent 的工具权限请求(headless 无人工仲裁,风险由宿主承担);adapter 不提供文件系统与终端能力,agent 请求会被拒绝。
-> `--workdir` 是每个 Agent 独立的工作目录，适用于 `claudecode`、`codex`、`opencode`、`pi` 和 `acp`；显式参数会覆盖旧的 `--config workdir=...` 写法。目录必须已存在，不会自动创建。同一个 Runner 可以为不同 Agent 配置不同目录，例如：
+> `omp` 通过 `omp acp` 接入：`approvalPolicy=ask` 映射为 `--approval-mode always-ask` 并转发真实的 `session/request_permission`，`never` 映射为 `yolo`，不支持 AI 协助审批。当前实现不读取或改写 OMP 本机 `mcp.json`，Registry MCP 通过 ACP 客户端参数逐轮注入。
+> `--workdir` 是每个 Agent 独立的工作目录，适用于 `claudecode`、`codex`、`opencode`、`pi`、`omp` 和 `acp`；显式参数会覆盖旧的 `--config workdir=...` 写法。目录必须已存在，不会自动创建。同一个 Runner 可以为不同 Agent 配置不同目录，例如：
 >
 > ```bash
 > agentctl register planner --type codex --config binary=codex --workdir ~/workspaces/planner
@@ -372,13 +379,16 @@ agentctl register my-opencode --type opencode --visibility public \
 
 ## 10. 桌面端本地工作区与并行对比
 
+> 桌面端各功能页的完整操作说明见 [桌面端使用文档](../desktop/docs/usage.md)，应用内顶栏的「使用文档」入口会打开对应章节。
+
 桌面端新增的 Worktree、Diff、Merge 和 PTY 能力只操作当前 Linux 桌面机器，不经过 Hub，也不把本机路径、Diff 或终端内容上传到远程服务。
 
-1. 进入“工作区”，选择一个本地 Git 仓库。
+1. 进入“工作区”，选择并添加一个或多个本地 Git 仓库；左侧项目列表可以随时切换，每个项目独立维护自己的 Worktree。
 2. 点击“新建”创建隔离 Worktree；输入新分支名，基线留空时使用当前 `HEAD`。
 3. 选中 Worktree 后可以：
    - 点击“在此启动 Agent”，快捷启动弹窗会预填该 Worktree 路径；
-   - 查看已暂存、未暂存和未跟踪文件，以及统一 Diff；
+   - 在“项目变更”中按目录查看已暂存、未暂存、未跟踪和冲突文件，查看带行号的全部 Diff 或单文件 Diff；
+   - 在“项目目录”中懒加载浏览 Worktree 文件，查看 Git 状态和文本内容；
    - 点击“打开终端”，在真实 PTY 中运行 shell 命令；
    - 点击“合并到主 Worktree”，把当前分支合并回主 Worktree。目标有未提交改动时会拒绝合并；冲突时显示冲突文件，可继续在终端解决或点击“中止合并”；
    - 点击“移除这个 Worktree”，删除隔离目录但保留 Git 分支。
@@ -387,7 +397,33 @@ agentctl register my-opencode --type opencode --visibility public \
 
 远程模式下这些功能仍操作桌面本机。要使用某个 Worktree 启动 Agent，请通过现有的本地 Runner 连接到远程 Hub；远程机器上的 Agent 文件不会出现在本机 Diff 页面。
 
-## 11. 相关文档
+## 11. 群聊与主题讨论
+
+桌面端侧栏「群聊」可将当前 Hub 中 2–4 位在线 Agent 组织为一次有终点的讨论。本地内置服务和远程 Hub 共用相同 API；远程模式不会自动把本机文件或未注册到该 Hub 的 Agent 发给服务器。
+
+1. 创建群聊，选择**纯文本**或**允许工具**模式，再选择成员、职责和主持人。纯文本模式会显示不支持隔离的类型或配置原因；允许工具模式可加入当前在线且 Hub 已注册的 Agent。
+2. 提交话题、公共资料、约束和预期产出，选择 1–2 轮、1–30 分钟总超时。
+3. 第一轮独立回答；第二轮阅读其他成员的有界观点摘要并评议；主持人给出结论、依据、分歧、待验证项和下一步。
+4. 使用「继续追问」沿用对应成员的话题会话，或「新话题」创建独立会话。群聊不会使用成员的私聊历史。
+
+群聊调度运行在服务端，切换页面不会中断；关闭本地桌面及其 Sidecar 则会停止本地任务。重新进入可回放流式输出，Hub 重启后恢复历史并标记中断，不自动重放模型调用。若停在轮次之间，可点“继续未完成阶段”；已成功的 Turn 不会重跑。已经完成的总结会从持久化结果恢复。
+
+失败执行可以手动重试一次，保留旧修订。补齐第一轮失败成员后不自动重新运行全部成功成员的互评，因此结果会明确标记不完整；要完整重新评议，请发起追问。停止、超时和排队取消都不会继续启动下一轮。
+
+群聊模式随群聊保存，并在每次提交话题时写入讨论快照，运行中不能切换：
+
+- **纯文本（默认）**：禁止工具执行、静态/动态 MCP、自动写入或提交代码。成员只能依据用户提供的公共资料和讨论输出分析。当前支持 Claude Code（默认 `claude`、无自定义参数、版本 >= 2.1.92、使用 API/云厂商凭据）与 oh-my-pi（默认 `omp`、无自定义参数、OMP 19.x >= 19.6.1，显式关闭工具、扩展、技能、规则、上下文、LSP 与辅助服务）；测试使用 Mock。Codex、Pi、ACP、OpenCode、HTTP direct 在纯文本模式下会显示不可用原因，不会降级为普通执行。
+- **允许工具**：所有当前在线且 Hub 已注册的 Agent 均可加入，包括 Codex、OpenCode、Pi、ACP 和 oh-my-pi。子 Turn 复用普通执行链路，保留 Agent 自身的工作目录、工具、MCP 和审批策略；`ask` 产生的审批会出现在对应成员子 Turn 中，用户允许后才继续。群聊 API 请求中的 MCP 凭证只在本次运行内存中使用，不写入群聊、讨论快照或数据库。
+
+允许工具模式不是沙箱：成员可以执行命令、读写各自配置的工作目录并调用 MCP，多个成员也可能同时修改同一目录；系统不会自动隔离、合并或回滚这些修改，也不会自动 commit/push。请确认成员的工作目录、Agent 审批策略和任务边界。`GET /api/v1/groups/capabilities` 的 `supported/reason` 表示纯文本能力，`toolsSupported/toolsReason` 表示工具模式是否可用，旧 Hub 缺少后者时界面会 fail closed。
+
+调用额度上限为正常流程 `成员数 × 轮数 + 1` 的两倍（包含显式重试），排队和审批均计入总超时。这不是精确的费用封顶；第三方计费仍按对应模型服务执行。
+
+新增接口位于 `/api/v1/groups`、`/api/v1/discussions`，使用现有用户凭证和所有权校验。群聊历史与子会话不公开分享；有群聊引用的 Agent 或 Session 不允许直接删除。空闲群聊可归档保留历史，也可永久删除；删除会在同一事务中清理该群聊的讨论记录和专属子会话，被其他讨论共享的 Session 保留。
+
+更多交互说明见 [桌面端 README](../desktop/README.md#群聊与主题讨论)，数据模型与状态规则见 [群聊设计](superpowers/specs/2026-12-18-group-agent-discussion-design.md)。
+
+## 12. 相关文档
 
 - 部署与运维:[deployment.md](deployment.md)
 - 登录认证设计:[github-auth-design.md](github-auth-design.md) / [oidc-auth-design.md](oidc-auth-design.md)

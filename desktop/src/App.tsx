@@ -6,12 +6,14 @@ import { Sidebar } from './components/Sidebar'
 import { TopBar } from './components/TopBar'
 import { ChatView } from './components/ChatView'
 import { AgentsView } from './components/AgentsView'
-import { KeysView } from './components/KeysView'
 import { SettingsView } from './components/SettingsView'
 import { QuickStartDialog } from './components/QuickStartDialog'
 import { ConnectionDialog } from './components/ConnectionDialog'
 import { WorkspaceView } from './components/WorkspaceView'
+import { GroupChatView } from './components/GroupChatView'
 import { CompareView } from './components/CompareView'
+
+const SIDEBAR_COLLAPSED_KEY = 'agent-registry.desktop.sidebar.collapsed'
 
 export function App() {
   const {
@@ -29,12 +31,15 @@ export function App() {
   } = useAppStore()
   const [quickOpen, setQuickOpen] = useState(false)
   const [quickWorkdir, setQuickWorkdir] = useState<string | null>(null)
+  const [quickKeepPage, setQuickKeepPage] = useState(false)
   const [workspaceRequest, setWorkspaceRequest] = useState<{ path: string; token: number } | null>(null)
   const [connectOpen, setConnectOpen] = useState(false)
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(() => window.localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === '1')
   const bootStarted = useRef(false)
 
-  const openQuickStart = (workdir?: string) => {
+  const openQuickStart = (workdir?: string, options?: { keepPage?: boolean }) => {
     setQuickWorkdir(workdir ?? null)
+    setQuickKeepPage(Boolean(options?.keepPage))
     setQuickOpen(true)
   }
 
@@ -42,6 +47,10 @@ export function App() {
     document.documentElement.dataset.theme = theme
     document.documentElement.dataset.mode = themeMode(theme)
   }, [theme])
+
+  useEffect(() => {
+    window.localStorage.setItem(SIDEBAR_COLLAPSED_KEY, sidebarCollapsed ? '1' : '0')
+  }, [sidebarCollapsed])
 
   useEffect(() => {
     if (bootStarted.current) return
@@ -92,9 +101,10 @@ export function App() {
   }
 
   return (
-    <div className="app-shell">
+    <div className={`app-shell${sidebarCollapsed ? ' sidebar-collapsed' : ''}`}>
       <Sidebar
-        onQuickStart={() => openQuickStart()}
+        collapsed={sidebarCollapsed}
+        onToggleCollapsed={() => setSidebarCollapsed((value) => !value)}
         onConnectRemote={() => setConnectOpen(true)}
       />
       <div className="main-shell">
@@ -114,6 +124,7 @@ export function App() {
         )}
         <main className="page-content">
           {page === 'chat' && <ChatView onQuickStart={() => openQuickStart()} />}
+          {page === 'groups' && <GroupChatView />}
           {page === 'compare' && (
             <CompareView
               onQuickStart={() => openQuickStart()}
@@ -128,13 +139,12 @@ export function App() {
           )}
           {page === 'workspace' && (
             <WorkspaceView
-              onQuickStart={(workdir) => openQuickStart(workdir)}
+              onQuickStart={(workdir) => openQuickStart(workdir, { keepPage: true })}
               requestPath={workspaceRequest?.path}
               requestToken={workspaceRequest?.token}
             />
           )}
           {page === 'agents' && <AgentsView onQuickStart={() => openQuickStart()} />}
-          {page === 'keys' && <KeysView />}
           {page === 'settings' && <SettingsView onConnectRemote={() => setConnectOpen(true)} />}
         </main>
       </div>
@@ -142,7 +152,8 @@ export function App() {
       {quickOpen && (
         <QuickStartDialog
           initialWorkdir={quickWorkdir ?? undefined}
-          onClose={() => { setQuickOpen(false); setQuickWorkdir(null) }}
+          keepPage={quickKeepPage}
+          onClose={() => { setQuickOpen(false); setQuickWorkdir(null); setQuickKeepPage(false) }}
         />
       )}
       {connectOpen && <ConnectionDialog onClose={() => setConnectOpen(false)} />}

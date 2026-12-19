@@ -33,6 +33,17 @@ func TestParseSessionID(t *testing.T) {
 	}
 }
 
+func TestParseModelsCatalog(t *testing.T) {
+	t.Parallel()
+	got, err := parseModelsCatalog([]byte(`{"models":[{"slug":"deepseek-v4.1-flash","display_name":"DeepSeek V4.1 Flash"},{"slug":"deepseek-v4.1-flash","display_name":"duplicate"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Value != "deepseek-v4.1-flash" || got[0].Label != "DeepSeek V4.1 Flash" {
+		t.Fatalf("models = %+v", got)
+	}
+}
+
 func TestParseLine(t *testing.T) {
 	t.Parallel()
 	tests := []struct {

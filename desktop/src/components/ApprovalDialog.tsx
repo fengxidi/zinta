@@ -43,7 +43,7 @@ export function ApprovalDialog({ approval, onDecision, onCancelTurn }: ApprovalD
           <div>
             <span className="approval-kicker">Agent 正在等待你的决定</span>
             <h2>{approval.title || '请求执行敏感操作'}</h2>
-            <p>{approval.reason || 'Agent 已暂停执行，审批后才会继续当前 Turn。'}</p>
+            <p>{approval.reason || 'Agent 已暂停执行，审批后才会继续当前操作。'}</p>
           </div>
           <span className="approval-kind">{KIND_LABELS[approval.kind ?? ''] || '权限请求'}</span>
         </header>
@@ -74,7 +74,7 @@ export function ApprovalDialog({ approval, onDecision, onCancelTurn }: ApprovalD
 
         <footer className="approval-actions">
           <button className="text-button danger" type="button" onClick={onCancelTurn} disabled={busy}>
-            停止整个 Turn
+            停止当前任务
           </button>
           <div className="approval-button-group">
             <button className="danger-button" type="button" onClick={() => onDecision('decline')} disabled={busy}>

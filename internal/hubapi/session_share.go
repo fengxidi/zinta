@@ -74,6 +74,15 @@ func (s *Server) handleSessionShare(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, r, err)
 		return
 	}
+	private, err := s.st.DiscussionSession(r.Context(), session.ID)
+	if err != nil {
+		s.writeErr(w, r, err)
+		return
+	}
+	if private {
+		s.writeErr(w, r, groupError(protocol.CodeConflict, "group discussion sessions cannot be shared"))
+		return
+	}
 	var req sessionShareRequest
 	if r.ContentLength > 0 {
 		if err := readJSON(w, r, &req); err != nil {
@@ -223,7 +232,18 @@ func (s *Server) sharedSession(r *http.Request) (protocol.Session, error) {
 	if token == "" {
 		return protocol.Session{}, protocol.ErrNotFound
 	}
-	return s.st.SessionByShareToken(r.Context(), token)
+	session, err := s.st.SessionByShareToken(r.Context(), token)
+	if err != nil {
+		return protocol.Session{}, err
+	}
+	private, err := s.st.DiscussionSession(r.Context(), session.ID)
+	if err != nil {
+		return protocol.Session{}, err
+	}
+	if private {
+		return protocol.Session{}, protocol.ErrNotFound
+	}
+	return session, nil
 }
 
 // newSessionShareToken returns an unguessable link token (ss_ + 128 bits).

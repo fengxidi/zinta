@@ -1,3 +1,5 @@
+import type { GroupConfig, GroupConversation, GroupCapability, Discussion, DiscussionInput, DiscussionEvent, DiscussionEnd } from './discussion'
+import { NDJSONBuffer } from './ndjson'
 import type {
   Agent,
   ApiKey,
@@ -179,9 +181,21 @@ export class HubClient {
     return this.request(`/api/v1/sessions?${params}`)
   }
 
-  async listTurns(sessionId: string, limit = 100): Promise<Page<Turn>> {
+  async createSession(input: {
+    agentId: string
+    nativeSessionId?: string
+    title?: string
+    nativeHistory?: boolean
+  }): Promise<Session> {
+    return this.request('/api/v1/sessions', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    })
+  }
+
+  async listTurns(sessionId: string, limit = 100, cursor = ''): Promise<Page<Turn>> {
     return this.request(
-      `/api/v1/sessions/${encodeURIComponent(sessionId)}/turns?limit=${encodeURIComponent(String(limit))}`,
+      `/api/v1/sessions/${encodeURIComponent(sessionId)}/turns?limit=${encodeURIComponent(String(limit))}&cursor=${encodeURIComponent(cursor)}`,
     )
   }
 
@@ -197,19 +211,36 @@ export class HubClient {
     handlers: NDJSONHandlers = {},
     signal?: AbortSignal,
   ): Promise<EndFrame | null> {
-    let response: Response
-    try {
-      response = await httpFetch(this.baseURL(`/api/v1/turns/${encodeURIComponent(turnId)}/events`), {
-        headers: { ...this.headers(), Accept: 'application/x-ndjson' },
-        signal,
-      })
-    } catch (error) {
-      if (error instanceof DOMException && error.name === 'AbortError') throw error
-      throw new ApiError(`加载 Turn 事件失败：${error instanceof Error ? error.message : String(error)}`)
+    let cursor = 0
+    while (true) {
+      signal?.throwIfAborted()
+      let response: Response
+      try {
+        response = await httpFetch(this.baseURL(`/api/v1/turns/${encodeURIComponent(turnId)}/events?limit=200&after=${cursor}`), {
+          headers: { ...this.headers(), Accept: 'application/x-ndjson' },
+          signal,
+        })
+      } catch (error) {
+        signal?.throwIfAborted()
+        if (error instanceof DOMException && error.name === 'AbortError') throw error
+        throw new ApiError(`加载执行记录失败：${error instanceof Error ? error.message : String(error)}`)
+      }
+      signal?.throwIfAborted()
+      if (!response.ok) throw await errorFromResponse(response)
+      const previousCursor = cursor
+      const end = response.body ? await consumeNDJSON(response.body, {
+        onEvent: event => {
+          if (Number.isSafeInteger(event.seq) && event.seq! > 0) {
+            if (event.seq! <= cursor) return
+            cursor = event.seq!
+          }
+          handlers.onEvent?.(event)
+        },
+      }, signal) : null
+      signal?.throwIfAborted()
+      if (end) { handlers.onEnd?.(end); return end }
+      if (cursor <= previousCursor) throw new ApiError('执行记录回放未推进且缺少结束帧', 0, 'turn_events_no_progress')
     }
-    if (!response.ok) throw await errorFromResponse(response)
-    if (!response.body) return null
-    return consumeNDJSON(response.body, handlers)
   }
 
   async streamAgentMessage(
@@ -276,6 +307,76 @@ export class HubClient {
     const end = await consumeNDJSON(response.body, handlers)
     if (!end) throw new ApiError('流式响应缺少结束帧')
     return { meta, end }
+  }
+
+  async listGroups(cursor = ''): Promise<Page<GroupConversation>> {
+    return this.request(`/api/v1/groups?limit=100&cursor=${encodeURIComponent(cursor)}`)
+  }
+  async getGroup(id: string): Promise<GroupConversation> {
+    return this.request(`/api/v1/groups/${encodeURIComponent(id)}`)
+  }
+  async groupCapabilities(): Promise<{ items: GroupCapability[] }> {
+    return this.request('/api/v1/groups/capabilities')
+  }
+  async saveGroup(config: GroupConfig, group?: GroupConversation): Promise<GroupConversation> {
+    return this.request('/api/v1/groups' + (group ? `/${encodeURIComponent(group.id)}` : ''), {
+      method: group ? 'PATCH' : 'POST', body: JSON.stringify({ ...config, ...(group ? { version: group.version } : {}) }),
+    })
+  }
+  async archiveGroup(group: GroupConversation): Promise<GroupConversation> {
+    return this.request(`/api/v1/groups/${encodeURIComponent(group.id)}/archive`, { method: 'POST', body: JSON.stringify({ version: group.version }) })
+  }
+  async deleteGroup(id: string): Promise<void> {
+    await this.request(`/api/v1/groups/${encodeURIComponent(id)}`, { method: 'DELETE' })
+  }
+  async listDiscussions(groupId: string, cursor = ''): Promise<Page<Discussion>> {
+    return this.request(`/api/v1/groups/${encodeURIComponent(groupId)}/discussions?limit=100&cursor=${encodeURIComponent(cursor)}`)
+  }
+  async createDiscussion(groupId: string, input: DiscussionInput): Promise<Discussion> {
+    return this.request(`/api/v1/groups/${encodeURIComponent(groupId)}/discussions`, { method: 'POST', body: JSON.stringify(input) })
+  }
+  async getDiscussion(id: string): Promise<Discussion> {
+    return this.request(`/api/v1/discussions/${encodeURIComponent(id)}`)
+  }
+  async cancelDiscussion(id: string): Promise<Discussion> {
+    return this.request(`/api/v1/discussions/${encodeURIComponent(id)}/cancel`, { method: 'POST', body: '{}' })
+  }
+  async resumeDiscussion(id: string): Promise<Discussion> {
+    return this.request(`/api/v1/discussions/${encodeURIComponent(id)}/resume`, { method: 'POST', body: '{}' })
+  }
+  async retryExecution(id: string, executionId: string): Promise<Discussion> {
+    return this.request(`/api/v1/discussions/${encodeURIComponent(id)}/executions/${encodeURIComponent(executionId)}/retry`, { method: 'POST', body: '{}' })
+  }
+  async discussionEvents(id: string, after: number, onEvent: (event: DiscussionEvent) => void, signal: AbortSignal): Promise<DiscussionEnd | null> {
+    const response = await httpFetch(this.baseURL(`/api/v1/discussions/${encodeURIComponent(id)}/events?after=${after}`), {
+      headers: { ...this.headers(), Accept: 'application/x-ndjson' }, signal,
+    })
+    if (!response.ok) throw await errorFromResponse(response)
+    if (!response.body) throw new ApiError('服务端没有返回讨论事件流')
+    const reader = response.body.getReader()
+    const decoder = new TextDecoder()
+    const buffer = new NDJSONBuffer()
+    let end: DiscussionEnd | null = null
+    const consume = (line: string) => {
+      const value = JSON.parse(line) as DiscussionEvent | DiscussionEnd
+      if (value.type === 'end') end = value as DiscussionEnd
+      else onEvent(value as DiscussionEvent)
+    }
+    const abort = () => { void reader.cancel().catch(() => undefined) }
+    signal.addEventListener('abort', abort)
+    if (signal.aborted) abort()
+    try {
+      while (!signal.aborted) {
+        const { value, done } = await reader.read()
+        if (done) break
+        buffer.push(decoder.decode(value, { stream: true })).forEach(consume)
+      }
+      if (!signal.aborted) {
+        buffer.push(decoder.decode()).forEach(consume)
+        buffer.finish().forEach(consume)
+      }
+      return end
+    } finally { signal.removeEventListener('abort', abort); reader.releaseLock() }
   }
 
   async listKeys(): Promise<ApiKey[]> {

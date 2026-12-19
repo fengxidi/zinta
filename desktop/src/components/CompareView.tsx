@@ -8,6 +8,7 @@ import {
   type CompareRunStatus,
 } from '../lib/compare'
 import { hubClientForCurrentState, useAppStore } from '../store/useAppStore'
+import { ActivityDetails } from './ActivityDetails'
 import { ApprovalDialog } from './ApprovalDialog'
 import { Icon } from './Icon'
 import { Markdown } from './Markdown'
@@ -137,7 +138,7 @@ export function CompareView({ onQuickStart, onOpenSession, onOpenWorkspace }: Co
             sessionId: result.meta.sessionId || current.sessionId,
             turnId: result.meta.turnId || current.turnId,
             error: result.end.error,
-            message: { ...current.message, status: status === 'error' ? 'error' : status },
+            message: { ...current.message, status: status === 'error' ? 'error' : status, statusText: undefined },
           }))
         } catch (err) {
           const aborted = controller.signal.aborted
@@ -152,6 +153,7 @@ export function CompareView({ onQuickStart, onOpenSession, onOpenWorkspace }: Co
             message: {
               ...current.message,
               status,
+              statusText: undefined,
               content: current.message.content || (detail ? `请求失败：${detail}` : ''),
             },
           }))
@@ -307,36 +309,39 @@ export function CompareView({ onQuickStart, onOpenSession, onOpenWorkspace }: Co
                 </div>
 
                 <div className="compare-answer">
+                  {run.message.statusText && <p className="message-progress" role="status">{run.message.statusText}</p>}
                   {run.message.thinking && (
-                    <details
-                      key={`thinking-${run.message.status === 'streaming' ? 'live' : 'done'}`}
+                    <ActivityDetails
+                      key="thinking"
                       className="thinking-block"
-                      open={run.message.status === 'streaming' ? true : undefined}
+                      summary={
+                        <>
+                          <span className="thinking-icon">◇</span>
+                          <span>{run.message.status === 'streaming' ? '正在思考…' : '思考过程'}</span>
+                          <span className="collapse-toggle" />
+                        </>
+                      }
                     >
-                      <summary>
-                        <span className="thinking-icon">◇</span>
-                        <span>{run.message.status === 'streaming' ? '正在思考…' : '思考过程'}</span>
-                        <span className="collapse-toggle" />
-                      </summary>
                       <div className="thinking-content">{run.message.thinking}</div>
-                    </details>
+                    </ActivityDetails>
                   )}
                   {run.message.toolCalls && run.message.toolCalls.length > 0 && (
-                    <details
-                      key={`tools-${run.message.status === 'streaming' ? 'live' : 'done'}`}
+                    <ActivityDetails
+                      key="tools"
                       className="tool-group"
-                      open={run.message.status === 'streaming' ? true : undefined}
+                      summary={
+                        <>
+                          <span className="tool-group-icon">⌘</span>
+                          <span className="tool-group-label">
+                            {run.message.toolCalls.some((tool) => tool.status === 'running' || !tool.status)
+                              ? '正在执行工具操作'
+                              : '工具操作'}
+                          </span>
+                          <span className="tool-group-count">{run.message.toolCalls.length} 项</span>
+                          <span className="collapse-toggle" />
+                        </>
+                      }
                     >
-                      <summary>
-                        <span className="tool-group-icon">⌘</span>
-                        <span className="tool-group-label">
-                          {run.message.toolCalls.some((tool) => tool.status === 'running' || !tool.status)
-                            ? '正在执行工具操作'
-                            : '工具操作'}
-                        </span>
-                        <span className="tool-group-count">{run.message.toolCalls.length} 项</span>
-                        <span className="collapse-toggle" />
-                      </summary>
                       <div className="tool-group-body">
                         {run.message.toolCalls.map((tool, index) => (
                           <section key={tool.id} className={`tool-operation ${tool.status || 'completed'}`}>
@@ -362,9 +367,9 @@ export function CompareView({ onQuickStart, onOpenSession, onOpenWorkspace }: Co
                           </section>
                         ))}
                       </div>
-                    </details>
+                    </ActivityDetails>
                   )}
-                  <Markdown content={run.message.content || (run.status === 'streaming' ? '正在等待 Agent 响应…' : '')} />
+                  <Markdown content={run.message.content || (run.status === 'streaming' && !run.message.statusText ? '正在等待 Agent 响应…' : '')} />
                   {run.error && <div className="inline-error compare-run-error">{run.error}</div>}
                   {pendingApproval && run.turnId && (
                     <ApprovalDialog

@@ -1,7 +1,7 @@
-import { invoke } from '@tauri-apps/api/core'
+import { Channel, invoke } from '@tauri-apps/api/core'
 import { fetch as tauriFetch } from '@tauri-apps/plugin-http'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
-import type { Profile, ReadyInfo, TerminalOutputEvent } from '../types'
+import type { Profile, ReadyInfo, TerminalExitEvent, TerminalOutputEvent } from '../types'
 
 export function isDesktopRuntime(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
@@ -13,9 +13,9 @@ function requireDesktop(): void {
   }
 }
 
-export async function startLocalService(): Promise<ReadyInfo> {
+export async function startLocalService(historyStorage: 'sqlite' | 'memory' = 'sqlite'): Promise<ReadyInfo> {
   requireDesktop()
-  return invoke<ReadyInfo>('start_local_service')
+  return invoke<ReadyInfo>('start_local_service', { historyStorage })
 }
 
 export async function startRemoteRunner(request: {
@@ -100,6 +100,26 @@ export async function loadGitDiff(path: string) {
   return invoke<import('../types').GitDiffSnapshot>('git_diff_snapshot', { path })
 }
 
+export async function loadGitCombinedDiff(path: string) {
+  requireDesktop()
+  return invoke<import('../types').GitFileDiff>('git_combined_diff', { path })
+}
+
+export async function loadGitFileDiff(path: string, filePath: string, untracked: boolean) {
+  requireDesktop()
+  return invoke<import('../types').GitFileDiff>('git_file_diff', { path, filePath, untracked })
+}
+
+export async function listProjectDirectory(worktreePath: string, relativePath: string) {
+  requireDesktop()
+  return invoke<import('../types').ProjectDirectory>('project_list_directory', { worktreePath, relativePath })
+}
+
+export async function readProjectFile(worktreePath: string, relativePath: string) {
+  requireDesktop()
+  return invoke<import('../types').ProjectFile>('project_read_file', { worktreePath, relativePath })
+}
+
 export async function mergeGitWorktree(sourcePath: string, targetPath: string) {
   requireDesktop()
   return invoke<import('../types').GitMergeResult>('git_merge_into', { sourcePath, targetPath })
@@ -110,9 +130,51 @@ export async function abortGitMerge(targetPath: string) {
   await invoke('git_merge_abort', { targetPath })
 }
 
-export async function startTerminal(cwd: string) {
+export async function startTerminal(
+  cwd: string,
+  onOutput: (event: TerminalOutputEvent) => void,
+  onExit: (event: TerminalExitEvent) => void,
+) {
   requireDesktop()
-  return invoke<import('../types').TerminalStartResult>('terminal_start', { cwd })
+  const outputChannel = new Channel<{ id: string; data: string }>()
+  outputChannel.onmessage = (event) => {
+    onOutput({
+      id: event.id,
+      data: decodeTerminalBase64(event.id, event.data),
+    })
+  }
+  const exitChannel = new Channel<TerminalExitEvent>()
+  exitChannel.onmessage = onExit
+  try {
+    return await invoke<import('../types').TerminalStartResult>('terminal_start', {
+      cwd,
+      onOutput: outputChannel,
+      onExit: exitChannel,
+    })
+  } catch (error) {
+    // Older dev binaries accept only cwd and emit terminal-output events.
+    // Retrying keeps the frontend usable while the Rust side is being rebuilt.
+    const message = error instanceof Error ? error.message : String(error)
+    if (!/invalid args|missing|onOutput|onExit|terminal_start/i.test(message)) throw error
+    return invoke<import('../types').TerminalStartResult>('terminal_start', { cwd })
+  }
+}
+
+export async function onTerminalOutput(
+  callback: (event: TerminalOutputEvent) => void,
+): Promise<UnlistenFn> {
+  return listen<{ id: string; data: string }>('terminal-output', (event) => {
+    callback({
+      id: event.payload.id,
+      data: decodeTerminalBase64(event.payload.id, event.payload.data),
+    })
+  })
+}
+
+export async function onTerminalExit(
+  callback: (event: TerminalExitEvent) => void,
+): Promise<UnlistenFn> {
+  return listen<TerminalExitEvent>('terminal-exit', (event) => callback(event.payload))
 }
 
 export async function writeTerminal(id: string, data: string) {
@@ -143,17 +205,7 @@ function decodeTerminalBase64(id: string, encoded: string): string {
   return decoder.decode(bytes, { stream: true })
 }
 
-export async function onTerminalOutput(
-  callback: (event: TerminalOutputEvent) => void,
-): Promise<UnlistenFn> {
-  return listen<{ id: string; data: string }>('terminal-output', (event) => {
-    callback({
-      id: event.payload.id,
-      data: decodeTerminalBase64(event.payload.id, event.payload.data),
-    })
-  })
-}
-
 export function clearTerminalDecoder(id: string): void {
+  terminalDecoders.get(id)?.decode()
   terminalDecoders.delete(id)
 }

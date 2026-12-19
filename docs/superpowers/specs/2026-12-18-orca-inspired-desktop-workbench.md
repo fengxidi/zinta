@@ -10,7 +10,7 @@ Agent Registry Desktop 当前已经具备本地/远程双模式、Agent 快捷�
 
 首版在 Linux 桌面端提供以下能力：
 
-1. 选择一个本地 Git 仓库并管理其 Worktree。
+1. 同时打开多个本地 Git 项目，并在每个项目下管理其 Worktree。
 2. 从指定基线创建隔离 Worktree，显示分支、路径、脏状态和变更数量。
 3. 在 Worktree 中快捷启动本机 Agent，自动把该 Worktree 作为 Agent 的 `workdir`。
 4. 查看 Worktree 的变更文件与统一 Diff，包括已暂存、未暂存和未跟踪文件。
@@ -94,10 +94,13 @@ interface GitDiffFile {
   path: string
   oldPath?: string
   status: string
+  indexStatus: string
+  worktreeStatus: string
   additions: number
   deletions: number
   binary: boolean
   untracked: boolean
+  conflicted: boolean
 }
 
 interface GitDiffSnapshot {
@@ -151,18 +154,23 @@ interface TerminalOutputEvent {
 - `git_workspace_open(repoPath)`：校验 Git 仓库，返回 `GitWorkspace`。
 - `git_worktree_create(repoPath, branch, base)`：在应用数据目录 `worktrees/<repo-name>/<branch-slug>` 创建 Worktree。分支名先通过 `git check-ref-format --branch` 校验；目标目录必须不存在。
 - `git_worktree_remove(path, force)`：删除指定 Worktree，不删除分支；非主 Worktree 才允许删除。
-- `git_diff_snapshot(path)`：返回状态、文件统计和 `git diff HEAD` 文本。限制 Patch 为 2 MiB，超出时截断并设置 `truncated=true`。
+- `git_diff_snapshot(path)`：轻量返回状态、文件统计以及暂存/工作区状态，不生成完整 Patch，确保切换 Worktree 时快速响应。
+- `git_combined_diff(path)`：按需生成全部变更 Diff（含未跟踪文件），限制为 2 MiB。
+- `git_file_diff(path, filePath, untracked)`：按需返回单个文件 Diff，限制为 2 MiB；前端默认先打开首个变更文件，并缓存最近读取的 Worktree 状态。
+- `project_list_directory(worktreePath, relativePath)`：安全读取 Worktree 目录并自然排序，目录优先，单次最多返回 500 项供懒加载。
+- `project_read_file(worktreePath, relativePath)`：安全读取文本文件用于预览，单次最多读取 1 MiB，二进制文件不返回内容。
 - `git_merge_into(sourcePath, targetPath)`：要求目标 Worktree 干净，使用 `git merge --no-edit <source-branch>`；冲突返回 `conflict=true` 和冲突文件，不自动回滚。
 - `git_merge_abort(targetPath)`：执行 `git merge --abort`。
 
 ### 6.2 PTY 终端
 
-- `terminal_start(cwd)`：使用 Linux `script(1)` 分配真实伪终端并启动用户 `$SHELL`（缺省 `/bin/bash`）。工作目录通过 `Command::current_dir` 设置。
-- `terminal_write(id, data)`：向 PTY 的 stdin 写入原始字节。
-- `terminal_resize(id, cols, rows)`：保存尺寸；首版通过向 PTY 进程发送窗口变化所需信号的能力有限，仍保留接口供后续原生 PTY 实现。
+- `terminal_start(cwd, onOutput, onExit)`：使用 `portable-pty` 创建原生伪终端并启动用户 `$SHELL`（缺省 `/bin/bash`）。设置 `TERM=xterm-256color`、`COLORTERM=truecolor`，工作目录通过 `CommandBuilder::cwd` 设置；输出与退出状态通过命令级 Tauri Channel 返回。
+- `terminal_write(id, data)`：向 PTY 主端写入原始字节。
+- `terminal_resize(id, cols, rows)`：调用原生 PTY resize 并触发子进程窗口变化。
 - `terminal_stop(id)`：结束子进程并清理状态。
+- 输出按时间窗口合并后通过 `onOutput` Channel 发送；子进程结束后通过 `onExit` Channel 返回退出码或信号。
 
-每个终端输出以 `terminal-output` 事件发送。应用退出时停止所有终端，避免遗留孤儿进程。
+应用退出时停止所有终端，避免遗留孤儿进程。
 
 ## 7. 安全与边界
 
@@ -187,15 +195,15 @@ interface TerminalOutputEvent {
 
 ### 8.2 工作区页面
 
-布局为三段式：
+布局为三栏，不重复展示顶部仓库摘要：
 
-1. 顶部仓库栏：选择仓库、显示当前分支和 Worktree 数量、刷新。
-2. 左侧 Worktree 列表：显示主/隔离标识、分支、脏状态、路径；支持新建和删除。
-3. 右侧内容区：
-   - 概览：分支、HEAD、变更文件；
-   - Diff：文件列表和统一 Diff，长文本折叠/滚动；
-   - 操作：在此启动 Agent、合并到主 Worktree、中止合并；
-   - 终端：选中 Worktree 后打开，使用真实 PTY。
+1. 左侧两级列表：项目列表显示所有已打开仓库并可切换/移除，顶部提供收起、添加项目和刷新当前项目；下方 Worktree 列表显示当前项目的主/隔离标识、分支、脏状态、路径，支持新建和删除。收起后保留窄轨用于重新展开。
+2. 中间对话区：显示当前 Worktree 信息与操作，默认承载 Agent 对话；可选择 Agent、会话和模型，也可切换为真实 PTY 终端。
+3. 右侧可调整面板：
+   - 顶部 Git 上下文：分支、HEAD、ahead/behind；
+   - “项目变更”：文件树显示暂存/未暂存/未跟踪/冲突状态，支持全部 Diff 与单文件 Diff、双栏行号、前后文件切换和自动换行；
+   - “项目目录”：懒加载 Worktree 文件树，显示 Git 状态，点击文件预览内容，并可切换到对应 Diff；
+   - 面板左边缘可拖动调整宽度，支持双击或按钮收起，宽度与开关状态持久化。
 
 新建 Worktree 使用轻量弹窗，字段为分支名和基线（默认当前分支/HEAD）。删除和合并使用现有自定义确认弹窗。
 
@@ -246,7 +254,6 @@ interface TerminalOutputEvent {
 
 ## 11. 后续演进
 
-- 使用 `portable-pty` 或原生 PTY 替换 `script(1)`，实现准确 resize。
 - 同一任务一键为多个 Agent 自动创建临时 Worktree 和临时 Agent。
 - 并排 Diff、跨分支文件级选择合并。
 - 自动生成 PR 描述与提交计划，但提交和推送始终要求用户确认。

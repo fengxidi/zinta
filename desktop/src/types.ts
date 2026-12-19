@@ -1,6 +1,6 @@
 export type AgentStatus = 'online' | 'offline' | 'disabled'
 export type Visibility = 'private' | 'public'
-export type AgentType = 'claudecode' | 'codex' | 'opencode' | 'pi' | 'acp'
+export type AgentType = 'claudecode' | 'codex' | 'opencode' | 'pi' | 'omp' | 'acp'
 export type ApprovalPolicy = 'ask' | 'ai' | 'never'
 export type ApprovalDecision = 'accept' | 'acceptForSession' | 'decline' | 'cancel'
 
@@ -20,6 +20,12 @@ export interface LastCheck {
   at: string
   ok: boolean
   detail?: string
+}
+
+export interface ModelOption {
+  value: string
+  label?: string
+  provider?: string
 }
 
 export interface Agent {
@@ -44,6 +50,7 @@ export interface Session {
   agentId: string
   userId: string
   nativeSessionId?: string
+  nativeHistory?: boolean
   status: 'active' | 'closed' | string
   title: string
   turns: number
@@ -66,7 +73,7 @@ export interface Turn {
 }
 
 export interface ChatEvent {
-  type: 'text' | 'thinking' | 'tool_call' | 'tool_result' | 'approval_request' | 'approval_resolved' | 'result' | 'error' | 'status' | string
+  type: 'text' | 'thinking' | 'user_message' | 'tool_call' | 'tool_result' | 'approval_request' | 'approval_resolved' | 'result' | 'error' | 'status' | string
   text: string
   toolName?: string
   toolCallId?: string
@@ -75,6 +82,8 @@ export interface ChatEvent {
   approval?: ApprovalInfo
   seq?: number
   turnId?: string
+  messageId?: string
+  at?: string
 }
 
 export interface ApprovalOption {
@@ -136,6 +145,7 @@ export interface ReadyInfo {
   token?: string
   controlSocket?: string
   pid: number
+  historyStorage?: 'sqlite' | 'memory' | string
 }
 
 export interface Profile {
@@ -181,6 +191,9 @@ export interface ToolCallEntry {
   detail?: string
   output?: string
   status?: 'running' | 'completed' | 'failed'
+  startedAt?: string
+  finishedAt?: string
+  durationMs?: number
 }
 
 export interface ChatMessage {
@@ -188,10 +201,21 @@ export interface ChatMessage {
   role: 'user' | 'assistant'
   content: string
   status?: 'streaming' | 'done' | 'error' | 'canceled' | 'timeout'
+  statusText?: string
   turnId?: string
   thinking?: string
   toolCalls?: ToolCallEntry[]
   approvals?: ApprovalEntry[]
+  startedAt?: string
+  finishedAt?: string
+  durationMs?: number
+}
+
+export interface LocalSessionInfo {
+  id: string
+  title?: string
+  cwd?: string
+  updatedAt?: string
 }
 
 export interface GitWorktree {
@@ -219,10 +243,13 @@ export interface GitDiffFile {
   path: string
   oldPath?: string
   status: string
+  indexStatus: string
+  worktreeStatus: string
   additions: number
   deletions: number
   binary: boolean
   untracked: boolean
+  conflicted: boolean
 }
 
 export interface GitDiffSnapshot {
@@ -231,8 +258,37 @@ export interface GitDiffSnapshot {
   head: string
   clean: boolean
   files: GitDiffFile[]
+}
+
+export interface GitFileDiff {
+  path: string
   patch: string
+  additions: number
+  deletions: number
+  binary: boolean
   truncated: boolean
+}
+
+export interface ProjectEntry {
+  name: string
+  path: string
+  kind: 'file' | 'directory'
+  size?: number
+  symlink: boolean
+}
+
+export interface ProjectDirectory {
+  path: string
+  entries: ProjectEntry[]
+  truncated: boolean
+}
+
+export interface ProjectFile {
+  path: string
+  content: string
+  binary: boolean
+  truncated: boolean
+  size: number
 }
 
 export interface GitMergeResult {
@@ -252,4 +308,11 @@ export interface TerminalStartResult {
 export interface TerminalOutputEvent {
   id: string
   data: string
+}
+
+export interface TerminalExitEvent {
+  id: string
+  exitCode: number | null
+  signal: string | null
+  error: string | null
 }

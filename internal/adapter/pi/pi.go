@@ -98,10 +98,53 @@ func (d *driver) Detect(ctx context.Context, cfg adapter.Config) (adapter.Detect
 	return adapter.DetectInfo{Version: version, Detail: version + " at " + path}, nil
 }
 
+// Models reads Pi's own configured provider/model table. Values use Pi's
+// provider/model form, which can be passed directly through --model.
+func (d *driver) Models(ctx context.Context, cfg adapter.Config) ([]adapter.ModelOption, error) {
+	bin := cfg.String("binary", "pi")
+	path, err := exec.LookPath(bin)
+	if err != nil {
+		return nil, fmt.Errorf("pi: %s not found on PATH", bin)
+	}
+	cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(cctx, path, "--no-extensions", "--list-models").Output()
+	if err != nil {
+		return nil, fmt.Errorf("pi: list models: %w", err)
+	}
+	return parseModelsOutput(string(out)), nil
+}
+
+func parseModelsOutput(output string) []adapter.ModelOption {
+	seen := map[string]bool{}
+	models := []adapter.ModelOption{}
+	for _, line := range strings.Split(output, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 2 || fields[0] == "provider" || strings.HasPrefix(fields[0], "-") {
+			continue
+		}
+		provider, model := fields[0], fields[1]
+		value := provider + "/" + model
+		if seen[value] {
+			continue
+		}
+		models = append(models, adapter.ModelOption{Value: value, Label: provider + " / " + model, Provider: provider})
+		seen[value] = true
+	}
+	return models
+}
+
 // ChatStream runs pi in non-interactive JSON mode (`-p --mode json`) and
 // maps the event stream onto adapter events. Cancelling ctx kills the whole
 // process group so child tools die too.
 func (d *driver) ChatStream(ctx context.Context, cfg adapter.Config, req adapter.ChatRequest) (iter.Seq[adapter.Event], error) {
+	if req.Discussion {
+		if err := adapter.ValidateDiscussion("pi", cfg); err != nil {
+			return nil, err
+		}
+		req.MCP = nil
+		req.Approve = nil
+	}
 	bin := cfg.String("binary", "pi")
 	workdir, err := adapter.Workdir("pi", cfg.String("workdir", ""))
 	if err != nil {

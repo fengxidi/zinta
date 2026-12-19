@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
-import type { GitDiffSnapshot, GitMergeResult, GitWorktree, GitWorkspace } from '../types'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import type { PointerEvent as ReactPointerEvent } from 'react'
+import type { GitDiffFile, GitDiffSnapshot, GitMergeResult, GitWorktree, GitWorkspace } from '../types'
 import {
   abortGitMerge,
   createGitWorktree,
@@ -9,13 +10,22 @@ import {
   pickDirectory,
   removeGitWorktree,
 } from '../lib/tauri'
-import { changeSummary, diffFileLabel, displayBranch, shortHead } from '../lib/workspace'
+import { changeSummary, displayBranch, shortHead } from '../lib/workspace'
 import { ConfirmDialog } from './ConfirmDialog'
 import { Icon } from './Icon'
 import { Modal } from './Modal'
 import { TerminalPane } from './TerminalPane'
+import { ChatView } from './ChatView'
+import { WorkspaceInspector } from './workspace/WorkspaceInspector'
+import { useAppStore } from '../store/useAppStore'
 
 const REPO_STORAGE_KEY = 'agent-registry.desktop.workspace.repo'
+const PROJECTS_STORAGE_KEY = 'agent-registry.desktop.workspace.projects'
+const RIGHT_PANEL_WIDTH_KEY = 'agent-registry.desktop.workspace.right-width'
+const RIGHT_PANEL_OPEN_KEY = 'agent-registry.desktop.workspace.right-open'
+const workspaceCache = new Map<string, GitWorkspace>()
+const workspaceDiffCache = new Map<string, GitDiffSnapshot>()
+const LEFT_PANEL_OPEN_KEY = 'agent-registry.desktop.workspace.left-open'
 
 interface WorkspaceViewProps {
   onQuickStart: (workdir: string) => void
@@ -27,10 +37,55 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
+function storedProjectPaths(): string[] {
+  try {
+    const raw = window.localStorage.getItem(PROJECTS_STORAGE_KEY)
+    const parsed: unknown = raw ? JSON.parse(raw) : []
+    if (Array.isArray(parsed)) {
+      const paths = parsed.filter((value): value is string => typeof value === 'string' && value.trim().length > 0)
+      if (paths.length > 0) return [...new Set(paths)]
+    }
+  } catch {
+    // Fall through to the legacy single-repository value.
+  }
+  const legacy = window.localStorage.getItem(REPO_STORAGE_KEY)
+  return legacy ? [legacy] : []
+}
+
+function persistProjectPaths(paths: string[]): void {
+  window.localStorage.setItem(PROJECTS_STORAGE_KEY, JSON.stringify([...new Set(paths)]))
+}
+
+function clampRightPanelWidth(value: number): number {
+  const max = typeof window === 'undefined' ? 900 : Math.max(420, Math.min(1000, window.innerWidth * 0.72))
+  return Math.min(max, Math.max(360, value))
+}
+
+function fileFingerprint(file: GitDiffFile): string {
+  return [
+    file.status,
+    file.indexStatus,
+    file.worktreeStatus,
+    file.additions,
+    file.deletions,
+    file.binary ? 'binary' : 'text',
+    file.untracked ? 'untracked' : 'tracked',
+    file.conflicted ? 'conflict' : 'normal',
+  ].join('|')
+}
+
+function chooseWorktree(workspace: GitWorkspace, preferredPath?: string): GitWorktree | null {
+  return workspace.worktrees.find((item) => item.path === preferredPath)
+    ?? workspace.worktrees.find((item) => item.isCurrent)
+    ?? workspace.worktrees[0]
+    ?? null
+}
+
 export function WorkspaceView({ onQuickStart, requestPath, requestToken }: WorkspaceViewProps) {
-  const [repoPath, setRepoPath] = useState(() => window.localStorage.getItem(REPO_STORAGE_KEY) ?? '')
-  const [workspace, setWorkspace] = useState<GitWorkspace | null>(null)
+  const [projects, setProjects] = useState<GitWorkspace[]>([])
+  const [activeRepoPath, setActiveRepoPath] = useState(() => window.localStorage.getItem(REPO_STORAGE_KEY) ?? '')
   const [selectedPath, setSelectedPath] = useState('')
+  const [selectedByRepo, setSelectedByRepo] = useState<Record<string, string>>({})
   const [diff, setDiff] = useState<GitDiffSnapshot | null>(null)
   const [loading, setLoading] = useState(false)
   const [diffLoading, setDiffLoading] = useState(false)
@@ -44,46 +99,190 @@ export function WorkspaceView({ onQuickStart, requestPath, requestToken }: Works
   const [mergeOpen, setMergeOpen] = useState(false)
   const [mergeResult, setMergeResult] = useState<GitMergeResult | null>(null)
   const [terminalOpen, setTerminalOpen] = useState(false)
+  const [terminalMounted, setTerminalMounted] = useState(false)
+  const [changeRequest, setChangeRequest] = useState<{ path: string | null; token: number } | null>(null)
+  const [conversationChangedPaths, setConversationChangedPaths] = useState<Set<string>>(new Set())
+  const selectedAgentId = useAppStore((state) => state.selectedAgentId)
+  const activeSessionId = useAppStore((state) => state.activeSessionId)
+  const [leftPanelOpen, setLeftPanelOpen] = useState(() => window.localStorage.getItem(LEFT_PANEL_OPEN_KEY) !== '0')
+  const [rightPanelOpen, setRightPanelOpen] = useState(() => window.localStorage.getItem(RIGHT_PANEL_OPEN_KEY) !== '0')
+  const [rightPanelWidth, setRightPanelWidth] = useState(() => {
+    const stored = Number(window.localStorage.getItem(RIGHT_PANEL_WIDTH_KEY))
+    return clampRightPanelWidth(Number.isFinite(stored) && stored > 0 ? stored : 480)
+  })
+  const initialLoadStarted = useRef(false)
+  const diffRequest = useRef(0)
+  const turnBaselineRef = useRef<Map<string, string> | null>(null)
+  const conversationFilesRef = useRef(new Map<string, Set<string>>())
 
+  const workspace = projects.find((item) => item.repoPath === activeRepoPath) ?? null
+  const repoPath = activeRepoPath
   const selectedWorktree = workspace?.worktrees.find((item) => item.path === selectedPath) ?? null
   const mainWorktree = workspace?.worktrees.find((item) => item.isMain) ?? null
 
   const loadDiff = useCallback(async (path: string) => {
+    const request = diffRequest.current + 1
+    diffRequest.current = request
     if (!path) {
       setDiff(null)
+      setDiffLoading(false)
       return
     }
-    setDiffLoading(true)
-    try {
-      setDiff(await loadGitDiff(path))
-    } catch (err) {
-      setError(errorText(err))
-    } finally {
+    setError(null)
+    const cached = workspaceDiffCache.get(path)
+    if (cached) {
+      setDiff(cached)
       setDiffLoading(false)
+    } else {
+      setDiff(null)
+      setDiffLoading(true)
+    }
+    try {
+      const next = await loadGitDiff(path)
+      workspaceDiffCache.set(path, next)
+      if (request === diffRequest.current) {
+        setDiff(next)
+        setDiffLoading(false)
+      }
+    } catch (err) {
+      if (request === diffRequest.current) {
+        setError(errorText(err))
+        setDiffLoading(false)
+      }
     }
   }, [])
 
-  const loadWorkspace = useCallback(async (path: string, preferredPath?: string) => {
+  const openProject = useCallback(async (path: string, preferredPath?: string) => {
     const trimmed = path.trim()
     if (!trimmed) return
     setLoading(true)
     setError(null)
     try {
       const next = await openGitWorkspace(trimmed)
-      const selected = next.worktrees.find((item) => item.path === preferredPath)
-        ?? next.worktrees.find((item) => item.isCurrent)
-        ?? next.worktrees[0]
-      setWorkspace(next)
-      setRepoPath(next.repoPath)
+      workspaceCache.set(next.repoPath, next)
+      const selected = chooseWorktree(next, preferredPath)
+      setProjects((current) => {
+        const exists = current.some((item) => item.repoPath === next.repoPath)
+        const updated = exists
+          ? current.map((item) => item.repoPath === next.repoPath ? next : item)
+          : [...current, next]
+        persistProjectPaths(updated.map((item) => item.repoPath))
+        return updated
+      })
+      setActiveRepoPath(next.repoPath)
       window.localStorage.setItem(REPO_STORAGE_KEY, next.repoPath)
+      setDiff(selected?.path ? workspaceDiffCache.get(selected.path) ?? null : null)
       setSelectedPath(selected?.path ?? '')
+      setSelectedByRepo((current) => ({ ...current, [next.repoPath]: selected?.path ?? '' }))
       setTerminalOpen(false)
+      setTerminalMounted(false)
+      setChangeRequest(null)
       setMergeResult(null)
       await loadDiff(selected?.path ?? '')
     } catch (err) {
-      setWorkspace(null)
-      setSelectedPath('')
-      setDiff(null)
+      setError(errorText(err))
+      if (projects.length === 0) {
+        setSelectedPath('')
+        setDiff(null)
+      }
+    } finally {
+      setLoading(false)
+    }
+  }, [loadDiff, projects.length])
+
+  const loadStoredProjects = useCallback(async () => {
+    const paths = storedProjectPaths()
+    if (paths.length === 0) return
+    const preferredActive = window.localStorage.getItem(REPO_STORAGE_KEY) ?? ''
+    const cached = paths
+      .map((path) => workspaceCache.get(path))
+      .filter((item): item is GitWorkspace => Boolean(item))
+    const loadedByPath = new Map<string, GitWorkspace>()
+    for (const project of cached) loadedByPath.set(project.repoPath, project)
+
+    setError(null)
+    if (cached.length > 0) {
+      const active = cached.find((item) => item.repoPath === preferredActive) ?? cached[0]
+      const selections: Record<string, string> = {}
+      for (const project of cached) selections[project.repoPath] = chooseWorktree(project)?.path ?? ''
+      const selected = chooseWorktree(active, selections[active.repoPath])
+      setProjects(cached)
+      setSelectedByRepo(selections)
+      setActiveRepoPath(active.repoPath)
+      setSelectedPath(selected?.path ?? '')
+      setDiff(selected?.path ? workspaceDiffCache.get(selected.path) ?? null : null)
+      setLoading(false)
+    } else {
+      setLoading(true)
+    }
+
+    let selectionInitialized = cached.length > 0
+    if (cached.length === 0) {
+      const activePath = paths.includes(preferredActive) ? preferredActive : paths[0]
+      try {
+        const first = await openGitWorkspace(activePath)
+        workspaceCache.set(first.repoPath, first)
+        loadedByPath.set(first.repoPath, first)
+        const selected = chooseWorktree(first)
+        setProjects([first])
+        setSelectedByRepo({ [first.repoPath]: selected?.path ?? '' })
+        setActiveRepoPath(first.repoPath)
+        window.localStorage.setItem(REPO_STORAGE_KEY, first.repoPath)
+        setSelectedPath(selected?.path ?? '')
+        setDiff(selected?.path ? workspaceDiffCache.get(selected.path) ?? null : null)
+        setLoading(false)
+        selectionInitialized = true
+        void loadDiff(selected?.path ?? '')
+      } catch {
+        // Let the all-project refresh below report a useful aggregate error.
+      }
+    }
+
+    try {
+      const refreshPaths = cached.length > 0
+        ? paths
+        : paths.filter((path) => !loadedByPath.has(path))
+      let failed = 0
+      if (refreshPaths.length > 0) {
+        const results = await Promise.allSettled(refreshPaths.map((path) => openGitWorkspace(path)))
+        for (const result of results) {
+          if (result.status === 'fulfilled') {
+            loadedByPath.set(result.value.repoPath, result.value)
+            workspaceCache.set(result.value.repoPath, result.value)
+          } else {
+            failed += 1
+          }
+        }
+      }
+
+      const loaded = [...loadedByPath.values()]
+      if (loaded.length === 0) {
+        setError('已保存的项目路径无法打开，请重新选择项目。')
+        return
+      }
+      setProjects(loaded)
+      persistProjectPaths(loaded.map((item) => item.repoPath))
+
+      if (!selectionInitialized) {
+        const active = loaded.find((item) => item.repoPath === preferredActive) ?? loaded[0]
+        const selections: Record<string, string> = {}
+        for (const project of loaded) {
+          selections[project.repoPath] = chooseWorktree(project)?.path ?? ''
+        }
+        const selected = chooseWorktree(active, selections[active.repoPath])
+        setSelectedByRepo(selections)
+        setActiveRepoPath(active.repoPath)
+        window.localStorage.setItem(REPO_STORAGE_KEY, active.repoPath)
+        setSelectedPath(selected?.path ?? '')
+        setDiff(selected?.path ? workspaceDiffCache.get(selected.path) ?? null : null)
+        setTerminalOpen(false)
+        setTerminalMounted(false)
+        setChangeRequest(null)
+        setMergeResult(null)
+        await loadDiff(selected?.path ?? '')
+      }
+      if (failed > 0) setError(`有 ${failed} 个项目路径无法打开，已跳过。`)
+    } catch (err) {
       setError(errorText(err))
     } finally {
       setLoading(false)
@@ -91,12 +290,57 @@ export function WorkspaceView({ onQuickStart, requestPath, requestToken }: Works
   }, [loadDiff])
 
   useEffect(() => {
-    if (!requestPath && repoPath) void loadWorkspace(repoPath)
-  }, [])
+    if (requestPath || initialLoadStarted.current) return
+    initialLoadStarted.current = true
+    void loadStoredProjects()
+  }, [loadStoredProjects, requestPath])
 
   useEffect(() => {
-    if (requestPath) void loadWorkspace(requestPath)
+    if (requestPath) void openProject(requestPath)
   }, [requestToken])
+
+  useEffect(() => {
+    window.localStorage.setItem(LEFT_PANEL_OPEN_KEY, leftPanelOpen ? '1' : '0')
+  }, [leftPanelOpen])
+
+  useEffect(() => {
+    window.localStorage.setItem(RIGHT_PANEL_WIDTH_KEY, String(Math.round(rightPanelWidth)))
+  }, [rightPanelWidth])
+
+  useEffect(() => {
+    window.localStorage.setItem(RIGHT_PANEL_OPEN_KEY, rightPanelOpen ? '1' : '0')
+  }, [rightPanelOpen])
+
+  const conversationKey = `${selectedPath}:${selectedAgentId ?? 'none'}:${activeSessionId ?? 'draft'}`
+  useEffect(() => {
+    setConversationChangedPaths(new Set(conversationFilesRef.current.get(conversationKey) ?? []))
+  }, [conversationKey])
+
+  const startRightResize = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return
+    event.preventDefault()
+    const startX = event.clientX
+    const startWidth = rightPanelWidth
+    const move = (moveEvent: PointerEvent) => {
+      setRightPanelWidth(clampRightPanelWidth(startWidth + (startX - moveEvent.clientX)))
+    }
+    const stop = () => {
+      window.removeEventListener('pointermove', move)
+      window.removeEventListener('pointerup', stop)
+    }
+    window.addEventListener('pointermove', move)
+    window.addEventListener('pointerup', stop, { once: true })
+  }
+
+  const resizeRightPanelWithKeyboard = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (event.key === 'ArrowLeft') {
+      event.preventDefault()
+      setRightPanelWidth((width) => clampRightPanelWidth(width + 20))
+    } else if (event.key === 'ArrowRight') {
+      event.preventDefault()
+      setRightPanelWidth((width) => clampRightPanelWidth(width - 20))
+    }
+  }
 
   const openCreate = () => {
     setBranchName('')
@@ -108,17 +352,69 @@ export function WorkspaceView({ onQuickStart, requestPath, requestToken }: Works
   const chooseRepository = async () => {
     try {
       const picked = await pickDirectory()
-      if (picked) await loadWorkspace(picked)
+      if (picked) await openProject(picked)
     } catch (err) {
       setError(errorText(err))
     }
   }
 
-  const selectWorktree = (worktree: GitWorktree) => {
-    setSelectedPath(worktree.path)
+  const selectProject = (project: GitWorkspace) => {
+    if (project.repoPath === activeRepoPath) return
+    setActiveRepoPath(project.repoPath)
+    window.localStorage.setItem(REPO_STORAGE_KEY, project.repoPath)
+    const selected = chooseWorktree(project, selectedByRepo[project.repoPath])
+    setDiff(selected?.path ? workspaceDiffCache.get(selected.path) ?? null : null)
+    setSelectedPath(selected?.path ?? '')
+    setSelectedByRepo((current) => ({ ...current, [project.repoPath]: selected?.path ?? '' }))
     setTerminalOpen(false)
+    setTerminalMounted(false)
+    setChangeRequest(null)
+    setMergeResult(null)
+    void loadDiff(selected?.path ?? '')
+  }
+
+  const selectWorktree = (worktree: GitWorktree) => {
+    setDiff(workspaceDiffCache.get(worktree.path) ?? null)
+    setSelectedPath(worktree.path)
+    if (workspace) {
+      setSelectedByRepo((current) => ({ ...current, [workspace.repoPath]: worktree.path }))
+    }
+    setTerminalOpen(false)
+    setTerminalMounted(false)
+    setChangeRequest(null)
     setMergeResult(null)
     void loadDiff(worktree.path)
+  }
+
+  const removeProject = (project: GitWorkspace) => {
+    const remaining = projects.filter((item) => item.repoPath !== project.repoPath)
+    setProjects(remaining)
+    persistProjectPaths(remaining.map((item) => item.repoPath))
+    if (project.repoPath !== activeRepoPath) return
+
+    const next = remaining[0] ?? null
+    if (!next) {
+      setActiveRepoPath('')
+      window.localStorage.removeItem(REPO_STORAGE_KEY)
+      setSelectedPath('')
+      setDiff(null)
+      setTerminalOpen(false)
+      setTerminalMounted(false)
+      setChangeRequest(null)
+      setMergeResult(null)
+      return
+    }
+    setActiveRepoPath(next.repoPath)
+    window.localStorage.setItem(REPO_STORAGE_KEY, next.repoPath)
+    const selected = chooseWorktree(next, selectedByRepo[next.repoPath])
+    setDiff(selected?.path ? workspaceDiffCache.get(selected.path) ?? null : null)
+    setSelectedPath(selected?.path ?? '')
+    setSelectedByRepo((current) => ({ ...current, [next.repoPath]: selected?.path ?? '' }))
+    setTerminalOpen(false)
+    setTerminalMounted(false)
+    setChangeRequest(null)
+    setMergeResult(null)
+    void loadDiff(selected?.path ?? '')
   }
 
   const submitCreate = async () => {
@@ -134,7 +430,7 @@ export function WorkspaceView({ onQuickStart, requestPath, requestToken }: Works
       setCreateOpen(false)
       setBranchName('')
       setBaseRef('')
-      await loadWorkspace(workspace.repoPath, created.path)
+      await openProject(workspace.repoPath, created.path)
     } catch (err) {
       setCreateError(errorText(err))
     } finally {
@@ -147,7 +443,7 @@ export function WorkspaceView({ onQuickStart, requestPath, requestToken }: Works
     const result = await mergeGitWorktree(selectedWorktree.path, mainWorktree.path)
     setMergeResult(result)
     if (result.ok) {
-      await loadWorkspace(workspace.repoPath, mainWorktree.path)
+      await openProject(workspace.repoPath, mainWorktree.path)
       setMergeResult(result)
     }
   }
@@ -157,7 +453,7 @@ export function WorkspaceView({ onQuickStart, requestPath, requestToken }: Works
     try {
       await abortGitMerge(mainWorktree.path)
       setMergeResult(null)
-      await loadWorkspace(workspace.repoPath, mainWorktree.path)
+      await openProject(workspace.repoPath, mainWorktree.path)
     } catch (err) {
       setError(errorText(err))
     }
@@ -168,12 +464,46 @@ export function WorkspaceView({ onQuickStart, requestPath, requestToken }: Works
     return workspace.worktrees.map((item) => displayBranch(item)).filter((value) => value !== 'detached HEAD')
   }, [workspace])
 
+  const beforeConversationSend = async () => {
+    if (!selectedWorktree) return
+    const snapshot = await loadGitDiff(selectedWorktree.path)
+    workspaceDiffCache.set(selectedWorktree.path, snapshot)
+    setDiff(snapshot)
+    turnBaselineRef.current = new Map(snapshot.files.map((file) => [file.path, fileFingerprint(file)]))
+  }
+
+  const afterConversationSend = async () => {
+    if (!selectedWorktree || !turnBaselineRef.current) return
+    const baseline = turnBaselineRef.current
+    turnBaselineRef.current = null
+    const snapshot = await loadGitDiff(selectedWorktree.path)
+    workspaceDiffCache.set(selectedWorktree.path, snapshot)
+    setDiff(snapshot)
+    const changed = new Set<string>()
+    for (const file of snapshot.files) {
+      if (baseline.get(file.path) !== fileFingerprint(file)) changed.add(file.path)
+    }
+    const state = useAppStore.getState()
+    const key = `${selectedWorktree.path}:${state.selectedAgentId ?? 'none'}:${state.activeSessionId ?? 'draft'}`
+    const existing = conversationFilesRef.current.get(key) ?? new Set<string>()
+    for (const path of changed) existing.add(path)
+    conversationFilesRef.current.set(key, existing)
+    setConversationChangedPaths(new Set(existing))
+  }
+
+  const openWorkspaceChanges = (filePath?: string) => {
+    setRightPanelOpen(true)
+    setChangeRequest({ path: filePath ?? null, token: Date.now() })
+  }
+
+  const conversationChangedFiles = (diff?.files ?? []).filter((file) => conversationChangedPaths.has(file.path))
+
   if (!workspace && !loading) {
     return (
       <div className="workspace-empty panel">
         <span className="workspace-empty-icon"><Icon name="workspace" size={30} /></span>
-        <h2>把多个 Agent 放进隔离工作区</h2>
-        <p>选择一个本地 Git 仓库。桌面端会列出 Worktree、展示 Diff、管理合并，并提供真实 PTY 终端。</p>
+        <h2>把多个项目放进同一个工作区</h2>
+        <p>可以同时打开多个本地 Git 仓库；每个项目管理自己的 Worktree、Diff、项目目录和终端。</p>
         {error && <div className="inline-error">{error}</div>}
         <button className="primary-button" type="button" onClick={() => void chooseRepository()}>
           <Icon name="workspace" size={16} />选择 Git 仓库
@@ -185,87 +515,185 @@ export function WorkspaceView({ onQuickStart, requestPath, requestToken }: Works
 
   return (
     <div className="workspace-view">
-      <section className="workspace-top panel">
-        <div className="workspace-repo">
-          <span className="workspace-repo-mark"><Icon name="workspace" size={20} /></span>
-          <div>
-            <span className="chat-toolbar-kicker">LOCAL REPOSITORY</span>
-            <strong>{workspace?.repoName ?? '读取仓库中…'}</strong>
-            <code>{workspace?.repoPath || repoPath}</code>
-          </div>
-        </div>
-        <div className="workspace-top-actions">
-          {workspace && (
-            <span className="tag"><Icon name="workspace" size={12} /> {workspace.worktrees.length} 个 Worktree</span>
-          )}
-          <button className="secondary-button" type="button" onClick={() => void chooseRepository()} disabled={loading}>
-            <Icon name="edit" size={14} />切换仓库
-          </button>
-          <button className="secondary-button" type="button" onClick={() => void loadWorkspace(repoPath, selectedPath)} disabled={loading || !repoPath}>
-            <Icon name="refresh" size={14} />{loading ? '刷新中…' : '刷新'}
-          </button>
-        </div>
-      </section>
-
       {error && <div className="inline-error workspace-error">{error}</div>}
 
-      <div className="workspace-grid">
-        <aside className="workspace-side panel">
-          <div className="panel-heading">
-            <div>
-              <h3>Worktrees</h3>
-              <p>每个隔离目录对应一个分支</p>
+      <div className="workspace-workbench">
+        {leftPanelOpen ? (
+          <aside className="workspace-side panel">
+            <div className="panel-heading">
+              <div>
+                <h3>项目</h3>
+                <p>{projects.length} 个本地仓库</p>
+              </div>
+              <div className="workspace-panel-actions">
+                <button
+                  className="icon-button workspace-panel-collapse"
+                  type="button"
+                  onClick={() => setLeftPanelOpen(false)}
+                  title="收起项目栏"
+                  aria-label="收起项目栏"
+                >
+                  <Icon name="chevron-right" size={14} className="rotate-180" />
+                </button>
+                <button
+                  className={`icon-button workspace-panel-refresh${loading ? ' active' : ''}`}
+                  type="button"
+                  onClick={() => void openProject(repoPath, selectedPath)}
+                  disabled={loading || !repoPath}
+                  title="刷新当前项目"
+                  aria-label="刷新当前项目"
+                >
+                  <Icon name="refresh" size={14} />
+                </button>
+                <button className="mini-button" type="button" onClick={() => void chooseRepository()} disabled={loading}>
+                  <Icon name="plus" size={13} />添加
+                </button>
+              </div>
             </div>
-            <button className="mini-button" type="button" onClick={openCreate}>
-              <Icon name="plus" size={13} />新建
-            </button>
-          </div>
-          <div className="worktree-list">
-            {workspace?.worktrees.map((worktree) => (
-              <button
-                key={worktree.path}
-                type="button"
-                className={`worktree-item${worktree.path === selectedPath ? ' active' : ''}`}
-                onClick={() => selectWorktree(worktree)}
-              >
-                <span className={`status-dot ${worktree.dirty ? '' : 'online'}`} />
-                <span className="worktree-copy">
-                  <span className="worktree-title">
-                    <strong>{displayBranch(worktree)}</strong>
-                    {worktree.isMain && <em>主</em>}
-                    {worktree.isCurrent && <em>当前</em>}
-                  </span>
-                  <small>{changeSummary(worktree)} · {shortHead(worktree.head)}</small>
-                  <code>{worktree.path}</code>
-                </span>
+            <div className="workspace-project-list">
+              {projects.map((project) => (
+                <div
+                  key={project.repoPath}
+                  className={`workspace-project-item${project.repoPath === activeRepoPath ? ' active' : ''}`}
+                >
+                  <button
+                    className="workspace-project-button"
+                    type="button"
+                    onClick={() => selectProject(project)}
+                    title={project.repoPath}
+                  >
+                    <span className="workspace-project-mark"><Icon name="workspace" size={15} /></span>
+                    <span className="workspace-project-copy">
+                      <strong>{project.repoName}</strong>
+                      <code>{project.repoPath}</code>
+                    </span>
+                    <small>{project.worktrees.length}</small>
+                  </button>
+                  <button
+                    className="workspace-project-remove"
+                    type="button"
+                    onClick={() => removeProject(project)}
+                    title="从列表移除（不删除磁盘文件）"
+                    aria-label={`从列表移除 ${project.repoName}`}
+                  >
+                    <Icon name="close" size={12} />
+                  </button>
+                </div>
+              ))}
+              {projects.length === 0 && <div className="workspace-project-empty">还没有打开的项目</div>}
+            </div>
+            <div className="panel-heading workspace-worktrees-heading">
+              <div>
+                <h3>Worktrees</h3>
+                <p>{workspace ? `${workspace.repoName} 的工作区` : '选择一个项目'}</p>
+              </div>
+              <button className="mini-button" type="button" onClick={openCreate} disabled={!workspace}>
+                <Icon name="plus" size={13} />新建
               </button>
-            ))}
-          </div>
-        </aside>
+            </div>
+            <div className="worktree-list">
+              {workspace?.worktrees.map((worktree) => (
+                <button
+                  key={worktree.path}
+                  type="button"
+                  className={`worktree-item${worktree.path === selectedPath ? ' active' : ''}`}
+                  onClick={() => selectWorktree(worktree)}
+                >
+                  <span className={`status-dot ${worktree.dirty ? '' : 'online'}`} />
+                  <span className="worktree-copy">
+                    <span className="worktree-title">
+                      <strong>{displayBranch(worktree)}</strong>
+                      {worktree.isMain && <em>主</em>}
+                      {worktree.isCurrent && <em>当前</em>}
+                    </span>
+                    <small>{changeSummary(worktree)} · {shortHead(worktree.head)}</small>
+                    <code>{worktree.path}</code>
+                  </span>
+                </button>
+              ))}
+              {!workspace && <div className="workspace-project-empty">选择项目查看 Worktree</div>}
+            </div>
+          </aside>
+        ) : (
+          <aside className="workspace-side-rail panel" aria-label="项目栏已收起">
+            <button
+              className="icon-button workspace-rail-button"
+              type="button"
+              onClick={() => setLeftPanelOpen(true)}
+              title="展开项目栏"
+              aria-label="展开项目栏"
+            >
+              <Icon name="chevron-right" size={15} />
+            </button>
+            <span className="workspace-rail-mark"><Icon name="workspace" size={17} /></span>
+            <span className="workspace-rail-label">项目</span>
+          </aside>
+        )}
 
-        <section className="workspace-main panel">
+        <section className="workspace-center">
           {selectedWorktree ? (
             <>
-              <header className="workspace-detail-head">
-                <div>
-                  <span className="chat-toolbar-kicker">SELECTED WORKTREE</span>
-                  <h2>{displayBranch(selectedWorktree)}</h2>
-                  <code>{selectedWorktree.path}</code>
+              <header className="workspace-detail-head panel">
+                <div className="workspace-detail-title">
+                  <div className="workspace-detail-name-row">
+                    <span className="workspace-detail-branch-mark"><Icon name="git-branch" size={16} /></span>
+                    <h2>{displayBranch(selectedWorktree)}</h2>
+                    {selectedWorktree.isMain && <em>主 Worktree</em>}
+                    <span className="workspace-detail-path" title={selectedWorktree.path}>{selectedWorktree.path}</span>
+                  </div>
+                  <div className="workspace-detail-meta">
+                    <span className={`workspace-detail-chip ${selectedWorktree.dirty ? 'dirty' : 'clean'}`}>
+                      <span className={`status-dot ${selectedWorktree.dirty ? '' : 'online'}`} />
+                      {changeSummary(selectedWorktree)}
+                    </span>
+                    {((selectedWorktree.ahead ?? 0) > 0 || (selectedWorktree.behind ?? 0) > 0) && (
+                      <span className="workspace-detail-chip sync" title="与上游分支的同步状态">
+                        {(selectedWorktree.ahead ?? 0) > 0 && <b>↑ {selectedWorktree.ahead}</b>}
+                        {(selectedWorktree.behind ?? 0) > 0 && <b>↓ {selectedWorktree.behind}</b>}
+                      </span>
+                    )}
+                  </div>
                 </div>
                 <div className="workspace-detail-actions">
-                  <button className="primary-button" type="button" onClick={() => onQuickStart(selectedWorktree.path)}>
-                    <Icon name="play" size={15} />在此启动 Agent
+                  <button
+                    className="primary-button"
+                    type="button"
+                    onClick={() => onQuickStart(selectedWorktree.path)}
+                    title="为当前 Worktree 启动 Agent"
+                  >
+                    <Icon name="play" size={15} />启动 Agent
                   </button>
                   <button
                     className={`secondary-button${terminalOpen ? ' active' : ''}`}
                     type="button"
-                    onClick={() => setTerminalOpen((open) => !open)}
+                    onClick={() => {
+                      if (terminalOpen) {
+                        setTerminalOpen(false)
+                      } else {
+                        setTerminalMounted(true)
+                        setTerminalOpen(true)
+                      }
+                    }}
+                    title={terminalOpen ? '返回对话' : '打开终端'}
                   >
-                    <Icon name="terminal" size={15} />{terminalOpen ? '收起终端' : '打开终端'}
+                    <Icon name="terminal" size={15} />{terminalOpen ? '对话' : '终端'}
+                  </button>
+                  <button
+                    className={`secondary-button${rightPanelOpen ? ' active' : ''}`}
+                    type="button"
+                    onClick={() => setRightPanelOpen((open) => !open)}
+                    title={rightPanelOpen ? '收起变更侧栏' : '显示变更侧栏'}
+                  >
+                    <Icon name="workspace" size={15} />变更
                   </button>
                   {!selectedWorktree.isMain && mainWorktree && (
-                    <button className="secondary-button" type="button" onClick={() => setMergeOpen(true)}>
-                      <Icon name="merge" size={15} />合并到主 Worktree
+                    <button
+                      className="secondary-button"
+                      type="button"
+                      onClick={() => setMergeOpen(true)}
+                      title="合并到主 Worktree"
+                    >
+                      <Icon name="merge" size={15} />合并
                     </button>
                   )}
                 </div>
@@ -287,57 +715,28 @@ export function WorkspaceView({ onQuickStart, requestPath, requestToken }: Works
                 </div>
               )}
 
-              {terminalOpen && (
-                <TerminalPane cwd={selectedWorktree.path} onClose={() => setTerminalOpen(false)} />
-              )}
-
-              <div className="diff-head">
-                <div>
-                  <h3>工作区变更</h3>
-                  <p>{diff?.clean ? '工作区干净，没有待查看变更。' : diff ? `${diff.files.length} 个文件待查看` : '正在读取 Diff…'}</p>
+              <div className="workspace-center-body">
+                <div className={`workspace-center-pane${terminalOpen ? ' is-hidden' : ''}`}>
+                  <ChatView
+                    workspaceMode
+                    workdir={selectedWorktree.path}
+                    changedFiles={conversationChangedFiles}
+                    onBeforeSend={beforeConversationSend}
+                    onAfterSend={afterConversationSend}
+                    onOpenChanges={openWorkspaceChanges}
+                    onQuickStart={() => onQuickStart(selectedWorktree.path)}
+                  />
                 </div>
-                <div className="diff-summary">
-                  {diff && !diff.clean && (
-                    <>
-                      <span className="diff-stat add">+{diff.files.reduce((sum, file) => sum + file.additions, 0)}</span>
-                      <span className="diff-stat del">−{diff.files.reduce((sum, file) => sum + file.deletions, 0)}</span>
-                    </>
-                  )}
-                  <button className="icon-button" type="button" onClick={() => void loadDiff(selectedWorktree.path)} aria-label="刷新 Diff" title="刷新 Diff">
-                    <Icon name="refresh" size={15} />
-                  </button>
-                </div>
+                {terminalMounted && (
+                  <div className={`workspace-center-pane workspace-terminal-pane${terminalOpen ? '' : ' is-hidden'}`}>
+                    <TerminalPane
+                      cwd={selectedWorktree.path}
+                      active={terminalOpen}
+                      onClose={() => setTerminalOpen(false)}
+                    />
+                  </div>
+                )}
               </div>
-
-              {diffLoading ? (
-                <div className="workspace-placeholder">正在读取工作区变更…</div>
-              ) : !diff || diff.clean ? (
-                <div className="workspace-clean">
-                  <span><Icon name="check" size={22} /></span>
-                  <strong>没有未提交变更</strong>
-                  <p>在这个 Worktree 中启动 Agent，修改完成后回到这里查看 Diff 并合并。</p>
-                </div>
-              ) : (
-                <div className="diff-layout">
-                  <div className="diff-files">
-                    {diff.files.map((file) => (
-                      <div className="diff-file-row" key={`${file.status}-${file.path}`}>
-                        <span className={`diff-file-status status-${file.status.replace(/\s/g, '') || 'M'}`}>{file.status || 'M'}</span>
-                        <div>
-                          <strong>{diffFileLabel(file)}</strong>
-                          <small>
-                            {file.untracked ? '未跟踪' : file.binary ? '二进制文件' : `+${file.additions} / −${file.deletions}`}
-                          </small>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                  <div className="diff-patch-wrap">
-                    {diff.truncated && <div className="diff-truncated">Diff 超过 2 MiB，仅显示前 2 MiB。</div>}
-                    <DiffPatch patch={diff.patch} />
-                  </div>
-                </div>
-              )}
 
               {!selectedWorktree.isMain && (
                 <button
@@ -350,11 +749,37 @@ export function WorkspaceView({ onQuickStart, requestPath, requestToken }: Works
               )}
             </>
           ) : (
-            <div className="workspace-placeholder">选择一个 Worktree 查看状态。</div>
+            <div className="workspace-placeholder panel">选择一个 Worktree 开始对话。</div>
           )}
         </section>
-      </div>
 
+        {rightPanelOpen && selectedWorktree && (
+          <aside className="workspace-right" style={{ width: rightPanelWidth }}>
+            <div
+              className="workspace-right-resize"
+              role="separator"
+              tabIndex={0}
+              aria-orientation="vertical"
+              aria-label="调整右侧面板宽度"
+              title="拖动调整宽度，双击收起"
+              onPointerDown={startRightResize}
+              onKeyDown={resizeRightPanelWithKeyboard}
+              onDoubleClick={() => setRightPanelOpen(false)}
+            />
+            <div className="workspace-right-panel panel">
+              <WorkspaceInspector
+                key={selectedWorktree.path}
+                worktree={selectedWorktree}
+                diff={diff}
+                diffLoading={diffLoading}
+                openFileRequest={changeRequest}
+                onRefreshDiff={() => void loadDiff(selectedWorktree.path)}
+                onClosePanel={() => setRightPanelOpen(false)}
+              />
+            </div>
+          </aside>
+        )}
+      </div>
       {createOpen && workspace && (
         <Modal
           title="新建隔离 Worktree"
@@ -404,7 +829,7 @@ export function WorkspaceView({ onQuickStart, requestPath, requestToken }: Works
           onClose={() => setRemoveTarget(null)}
           onConfirm={async () => {
             await removeGitWorktree(removeTarget.path)
-            await loadWorkspace(workspace.repoPath)
+            await openProject(workspace.repoPath)
           }}
         />
       )}
@@ -422,21 +847,5 @@ export function WorkspaceView({ onQuickStart, requestPath, requestToken }: Works
         />
       )}
     </div>
-  )
-}
-
-function DiffPatch({ patch }: { patch: string }) {
-  if (!patch) return <div className="workspace-placeholder">没有可显示的文本 Diff。</div>
-  return (
-    <pre className="diff-patch">
-      {patch.split('\n').map((line, index) => {
-        let kind = 'context'
-        if (line.startsWith('@@')) kind = 'hunk'
-        else if (line.startsWith('diff --git') || line.startsWith('index ') || line.startsWith('--- ') || line.startsWith('+++ ')) kind = 'meta'
-        else if (line.startsWith('+')) kind = 'add'
-        else if (line.startsWith('-')) kind = 'del'
-        return <span className={`diff-line ${kind}`} key={index}>{line}{'\n'}</span>
-      })}
-    </pre>
   )
 }
