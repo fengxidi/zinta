@@ -125,6 +125,7 @@ export function WorkspaceView({ onQuickStart, requestPath, requestToken }: Works
   const [changeRequest, setChangeRequest] = useState<{ path: string | null; token: number } | null>(null)
   const [conversationChangedPaths, setConversationChangedPaths] = useState<Set<string>>(new Set())
   const [turnChanges, setTurnChanges] = useState<Record<string, TurnChange>>(loadTurnChanges)
+  const [reviewBusy, setReviewBusy] = useState(false)
   const selectedAgentId = useAppStore((state) => state.selectedAgentId)
   const activeSessionId = useAppStore((state) => state.activeSessionId)
   const [leftPanelOpen, setLeftPanelOpen] = useState(() => window.localStorage.getItem(LEFT_PANEL_OPEN_KEY) !== '0')
@@ -554,9 +555,14 @@ export function WorkspaceView({ onQuickStart, requestPath, requestToken }: Works
     if (overlapping) {
       const message = '该文件在其它轮次也有修改，请先撤销后续轮次，再撤销本轮。'
       setError(message)
-      throw new Error(message)
+      return
     }
-    await restoreGitCheckpoint(change.checkpointId, change.files.map((file) => file.path))
+    try {
+      await restoreGitCheckpoint(change.checkpointId, change.files.map((file) => file.path))
+    } catch (err) {
+      setError(errorText(err))
+      return
+    }
     const snapshot = await loadGitDiff(selectedWorktree.path)
     workspaceDiffCache.set(selectedWorktree.path, snapshot)
     setDiff(snapshot)
@@ -586,6 +592,74 @@ export function WorkspaceView({ onQuickStart, requestPath, requestToken }: Works
   }
 
   const conversationChangedFiles = (diff?.files ?? []).filter((file) => conversationChangedPaths.has(file.path))
+
+  const removeReviewedPaths = (paths: string[]) => {
+    const reviewed = new Set(paths)
+    for (const existing of conversationFilesRef.current.values()) {
+      for (const path of reviewed) existing.delete(path)
+    }
+    setConversationChangedPaths((current) => {
+      const next = new Set(current)
+      for (const path of reviewed) next.delete(path)
+      return next
+    })
+    setTurnChanges((current) => {
+      const next: Record<string, TurnChange> = {}
+      for (const [turnId, change] of Object.entries(current)) {
+        if (change.worktreePath !== selectedWorktree?.path) {
+          next[turnId] = change
+          continue
+        }
+        const files = change.files.filter((file) => !reviewed.has(file.path))
+        if (files.length > 0) next[turnId] = { ...change, files }
+      }
+      return next
+    })
+  }
+
+  const applyWorkspaceChange = (path?: string) => {
+    const paths = path ? [path] : conversationChangedFiles.map((file) => file.path)
+    if (paths.length === 0) return
+    removeReviewedPaths(paths)
+    setError(null)
+  }
+
+  const rejectWorkspaceChange = async (path?: string) => {
+    if (!selectedWorktree) return
+    const paths = path ? [path] : conversationChangedFiles.map((file) => file.path)
+    if (paths.length === 0) return
+    const groups = new Map<string, string[]>()
+    for (const filePath of paths) {
+      const source = Object.values(turnChanges).find((change) =>
+        change.worktreePath === selectedWorktree.path &&
+        change.checkpointId &&
+        change.files.some((file) => file.path === filePath),
+      )
+      if (!source?.checkpointId) {
+        const message = `找不到 ${filePath} 的 Turn checkpoint，无法拒绝该变更。`
+        setError(message)
+        return
+      }
+      const group = groups.get(source.checkpointId) ?? []
+      group.push(filePath)
+      groups.set(source.checkpointId, group)
+    }
+    setReviewBusy(true)
+    try {
+      for (const [checkpointId, group] of groups) {
+        await restoreGitCheckpoint(checkpointId, group)
+      }
+      const snapshot = await loadGitDiff(selectedWorktree.path)
+      workspaceDiffCache.set(selectedWorktree.path, snapshot)
+      setDiff(snapshot)
+      removeReviewedPaths(paths)
+      setError(null)
+    } catch (err) {
+      setError(errorText(err))
+    } finally {
+      setReviewBusy(false)
+    }
+  }
 
   if (!workspace && !loading) {
     return (
@@ -815,6 +889,11 @@ export function WorkspaceView({ onQuickStart, requestPath, requestToken }: Works
                     onOpenChanges={openWorkspaceChanges}
                     turnChanges={turnChanges}
                     onUndoTurnChange={undoTurnChange}
+                    onApplyFile={(path) => applyWorkspaceChange(path)}
+                    onRejectFile={(path) => void rejectWorkspaceChange(path)}
+                    onApplyAll={() => applyWorkspaceChange()}
+                    onRejectAll={() => void rejectWorkspaceChange()}
+                    reviewBusy={reviewBusy}
                     onQuickStart={() => onQuickStart(selectedWorktree.path)}
                   />
                 </div>

@@ -728,6 +728,7 @@ input[type="radio"], input[type="checkbox"] { width: auto; min-height: 0; accent
 .activity-summary-label, .tool-group-label { min-width: 54px; }
 .activity-summary-state, .tool-group-state { min-width: 48px; padding: 2px 6px; border-radius: 99px; color: var(--muted); background: rgba(255, 255, 255, 0.045); font-family: var(--mono); font-size: 8px; text-align: center; }
 .activity-summary-state.running, .tool-group-state.running { color: var(--teal); background: var(--teal-soft); }
+.tool-group-state.incomplete { color: #ffb3ad; background: var(--danger-soft); }
 .tool-group-count { min-width: 34px; text-align: center; font-variant-numeric: tabular-nums; }
 .collapse-toggle { margin-left: auto; color: var(--faint); font-family: var(--mono); font-size: 8px; letter-spacing: 0.04em; }
 .collapse-toggle::before { content: "展开"; }
@@ -1864,8 +1865,10 @@ button.primary-button:hover:not(:disabled) { box-shadow: 0 10px 24px var(--accen
 .workspace-chat-change-badge:hover { border-color: var(--accent); background: var(--accent-soft); }
 .workspace-change-dot { width: 7px; height: 7px; flex: 0 0 auto; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
 .workspace-chat-changes { flex: 0 0 auto; border-top: 1px solid var(--border); background: var(--surface-2); }
-.workspace-chat-changes-head { width: 100%; min-height: 38px; display: flex; align-items: center; gap: 7px; padding: 7px 14px; border: 0; color: var(--text-soft); background: transparent; text-align: left; }
-.workspace-chat-changes-head:hover { background: var(--surface-3); }
+.workspace-chat-changes-head { width: 100%; min-height: 38px; display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 5px 10px 5px 14px; border: 0; color: var(--text-soft); background: transparent; text-align: left; }
+.workspace-changes-title { min-width: 0; display: flex; align-items: center; gap: 7px; padding: 4px 0; border: 0; color: inherit; background: transparent; text-align: left; }
+.workspace-changes-title:hover { color: var(--text); }
+.workspace-change-actions, .workspace-change-file-actions { display: flex; align-items: center; gap: 6px; flex: 0 0 auto; }
 .workspace-chat-changes-head strong { font-size: 11.5px; font-weight: 650; }
 .workspace-change-count { padding: 1px 6px; border-radius: 99px; color: var(--accent); background: var(--accent-soft); font-family: var(--mono); font-size: 9px; }
 .workspace-change-total { display: inline-flex; align-items: center; gap: 5px; font-family: var(--mono); font-size: 9px; }
@@ -1873,10 +1876,12 @@ button.primary-button:hover:not(:disabled) { box-shadow: 0 10px 24px var(--accen
 .workspace-change-total i { color: var(--danger); font-style: normal; font-weight: 650; }
 .workspace-changes-open { margin-left: auto; display: inline-flex; align-items: center; gap: 2px; color: var(--accent); font-size: 10px; white-space: nowrap; }
 .workspace-chat-change-list { max-height: 145px; overflow: auto; display: flex; flex-direction: column; gap: 1px; padding: 0 8px 8px; }
-.workspace-chat-change-file { width: 100%; min-height: 30px; display: flex; align-items: center; gap: 7px; padding: 4px 6px; border: 1px solid transparent; border-radius: 6px; color: var(--muted); background: transparent; text-align: left; }
+.workspace-chat-change-file { width: 100%; min-height: 30px; display: flex; align-items: center; gap: 7px; padding: 0 2px; border: 1px solid transparent; border-radius: 6px; color: var(--muted); background: transparent; }
 .workspace-chat-change-file:hover { color: var(--text); border-color: var(--border); background: var(--surface-3); }
-.workspace-chat-change-file > span:nth-child(2) { min-width: 0; flex: 1; overflow: hidden; font-family: var(--mono); font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
+.workspace-chat-change-open { min-width: 0; flex: 1; display: flex; align-items: center; gap: 7px; padding: 4px 4px; border: 0; color: inherit; background: transparent; text-align: left; }
+.workspace-chat-change-open > span:nth-child(2) { min-width: 0; flex: 1; overflow: hidden; font-family: var(--mono); font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
 .workspace-chat-change-file small { flex: 0 0 auto; color: var(--faint); font-family: var(--mono); font-size: 9px; }
+.workspace-change-file-actions .text-button { min-height: 24px; padding: 2px 4px; font-size: 9px; }
 @media (max-width: 980px) {
   .workspace-inspector-grid, .workspace-right-panel .workspace-inspector-grid { grid-template-columns: 1fr; }
   .workspace-explorer-resize { display: none; }

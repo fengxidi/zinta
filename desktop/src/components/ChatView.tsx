@@ -20,6 +20,11 @@ interface ChatViewProps {
   onOpenChanges?: (filePath?: string) => void
   turnChanges?: Record<string, TurnChange>
   onUndoTurnChange?: (change: TurnChange) => Promise<void> | void
+  onApplyFile?: (path: string) => void
+  onRejectFile?: (path: string) => void
+  onApplyAll?: () => void
+  onRejectAll?: () => void
+  reviewBusy?: boolean
 }
 
 export function ChatView({
@@ -32,6 +37,11 @@ export function ChatView({
   onOpenChanges,
   turnChanges = {},
   onUndoTurnChange,
+  onApplyFile,
+  onRejectFile,
+  onApplyAll,
+  onRejectAll,
+  reviewBusy = false,
 }: ChatViewProps) {
   const {
     agents,
@@ -376,6 +386,13 @@ export function ChatView({
             const pendingApproval = message.status === 'streaming'
               ? message.approvals?.find((approval) => approval.status === 'pending' || approval.status === 'submitting')
               : undefined
+            const hasRunningTools = Boolean(message.toolCalls?.some((tool) => tool.status === 'running' || !tool.status))
+            const toolGroupState = hasRunningTools
+              ? message.status === 'streaming' ? 'running' : 'incomplete'
+              : 'completed'
+            const toolGroupStateLabel = toolGroupState === 'running'
+              ? '执行中'
+              : toolGroupState === 'incomplete' ? '未完成' : '已完成'
             return (
             <article key={message.id} className={`message ${message.role}`}>
               <div className="message-avatar">{message.role === 'user' ? '你' : 'AI'}</div>
@@ -423,8 +440,8 @@ export function ChatView({
                             <span className="tool-group-icon">⌘</span>
                             <span className="tool-group-label">工具操作</span>
                             <span className="tool-group-count">{message.toolCalls.length} 项</span>
-                            <span className={`tool-group-state ${message.toolCalls.some((tool) => tool.status === 'running' || !tool.status) ? 'running' : 'completed'}`}>
-                              {message.toolCalls.some((tool) => tool.status === 'running' || !tool.status) ? '执行中' : '已完成'}
+                            <span className={`tool-group-state ${toolGroupState}`}>
+                              {toolGroupStateLabel}
                             </span>
                             <span className="collapse-toggle" />
                           </>
@@ -511,34 +528,63 @@ export function ChatView({
 
         {workspaceMode && changedFiles.length > 0 && (
           <section className="workspace-chat-changes" aria-label="当前工作区变更">
-            <button
-              className="workspace-chat-changes-head"
-              type="button"
-              onClick={() => onOpenChanges?.()}
-              title="打开工作区变更"
-            >
-              <span className="workspace-change-dot" />
-              <strong>工作区变更</strong>
-              <span className="workspace-change-count">{changedFiles.length}</span>
-              <span className="workspace-change-total">
-                <b>+{changedFiles.reduce((sum, file) => sum + file.additions, 0)}</b>
-                <i>−{changedFiles.reduce((sum, file) => sum + file.deletions, 0)}</i>
-              </span>
-              <span className="workspace-changes-open">查看全部 <Icon name="chevron-right" size={13} /></span>
-            </button>
+            <header className="workspace-chat-changes-head">
+              <button
+                className="workspace-changes-title"
+                type="button"
+                onClick={() => onOpenChanges?.()}
+                title="打开工作区变更"
+              >
+                <span className="workspace-change-dot" />
+                <strong>工作区变更</strong>
+                <span className="workspace-change-count">{changedFiles.length}</span>
+                <span className="workspace-change-total">
+                  <b>+{changedFiles.reduce((sum, file) => sum + file.additions, 0)}</b>
+                  <i>−{changedFiles.reduce((sum, file) => sum + file.deletions, 0)}</i>
+                </span>
+              </button>
+              <div className="workspace-change-actions">
+                {onApplyAll && (
+                  <button className="text-button" type="button" onClick={onApplyAll} disabled={reviewBusy}>
+                    应用全部
+                  </button>
+                )}
+                {onRejectAll && (
+                  <button className="text-button danger" type="button" onClick={onRejectAll} disabled={reviewBusy}>
+                    {reviewBusy ? '处理中…' : '拒绝全部'}
+                  </button>
+                )}
+              </div>
+            </header>
             <div className="workspace-chat-change-list">
               {changedFiles.map((file) => (
-                <button
+                <div
                   key={`${file.status}-${file.path}`}
                   className="workspace-chat-change-file"
-                  type="button"
-                  onClick={() => onOpenChanges?.(file.path)}
-                  title={file.path}
                 >
-                  <span className={`workspace-tree-status status-${changeStatusCode(file)}`}>{changeStatusGlyph(file)}</span>
-                  <span>{file.path}</span>
-                  <small>{file.binary ? 'BIN' : file.untracked ? 'NEW' : `+${file.additions} −${file.deletions}`}</small>
-                </button>
+                  <button
+                    className="workspace-chat-change-open"
+                    type="button"
+                    onClick={() => onOpenChanges?.(file.path)}
+                    title={file.path}
+                  >
+                    <span className={`workspace-tree-status status-${changeStatusCode(file)}`}>{changeStatusGlyph(file)}</span>
+                    <span>{file.path}</span>
+                    <small>{file.binary ? 'BIN' : file.untracked ? 'NEW' : `+${file.additions} −${file.deletions}`}</small>
+                  </button>
+                  <div className="workspace-change-file-actions">
+                    {onApplyFile && (
+                      <button type="button" className="text-button" onClick={() => onApplyFile(file.path)} disabled={reviewBusy}>
+                        应用
+                      </button>
+                    )}
+                    {onRejectFile && (
+                      <button type="button" className="text-button danger" onClick={() => onRejectFile(file.path)} disabled={reviewBusy}>
+                        拒绝
+                      </button>
+                    )}
+                  </div>
+                </div>
               ))}
             </div>
           </section>

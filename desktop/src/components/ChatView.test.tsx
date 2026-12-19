@@ -73,4 +73,22 @@ describe('ChatView', () => {
     expect(html).toContain('1 项')
     expect(html).toContain('执行中')
   })
+
+  it('renders per-file and bulk review actions for workspace changes', () => {
+    const html = renderToStaticMarkup(
+      <ChatView
+        onQuickStart={() => undefined}
+        workspaceMode
+        changedFiles={[{ path: 'src/a.ts', status: 'M', indexStatus: ' ', worktreeStatus: 'M', additions: 3, deletions: 1, binary: false, untracked: false, conflicted: false }]}
+        onApplyFile={() => undefined}
+        onRejectFile={() => undefined}
+        onApplyAll={() => undefined}
+        onRejectAll={() => undefined}
+      />,
+    )
+    expect(html).toContain('应用全部')
+    expect(html).toContain('拒绝全部')
+    expect(html).toContain('>应用<')
+    expect(html).toContain('>拒绝<')
+  })
 })
