@@ -4,6 +4,7 @@ import { stopService } from '../lib/tauri'
 import { THEME_OPTIONS } from '../lib/themes'
 import type { Profile } from '../types'
 import { ConfirmDialog } from './ConfirmDialog'
+import { CustomThemeManager } from './CustomThemeManager'
 import { Icon, type IconName } from './Icon'
 import { KeysView } from './KeysView'
 
@@ -106,6 +107,7 @@ export function SettingsView({ onConnectRemote }: SettingsViewProps) {
             <span className="muted">自动保存到本机</span>
           </div>
           <div className="theme-groups">
+            <CustomThemeManager />
             <ThemeGroup
               title="夜间配色"
               description="低亮度表面与高对比文字，适合长时间编码。"
@@ -292,6 +294,9 @@ function ThemeGroup({
               <span className="theme-card-copy">
                 <strong><Icon name={option.icon} size={15} />{option.name}</strong>
                 <small>{option.description}</small>
+                <span className="theme-palette" aria-hidden="true">
+                  {option.palette.map((color, index) => <i key={`${option.id}-${index}`} style={{ background: color }} />)}
+                </span>
               </span>
               {active && <span className="theme-card-check"><Icon name="check" size={12} /></span>}
             </button>

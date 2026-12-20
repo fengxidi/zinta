@@ -15,6 +15,7 @@ import {
 import type { TerminalExitEvent, TerminalOutputEvent } from '../types'
 import { terminalKeySequence } from '../lib/terminalKeys'
 import { useAppStore } from '../store/useAppStore'
+import { customThemeKey } from '../lib/themes'
 import { Icon } from './Icon'
 
 interface TerminalPaneProps {
@@ -96,6 +97,9 @@ function errorText(error: unknown): string {
 
 export function TerminalPane({ cwd, active = true, onClose }: TerminalPaneProps) {
   const theme = useAppStore((state) => state.theme)
+  const activeCustomThemeRevision = useAppStore((state) => (
+    state.customThemes?.find((item) => customThemeKey(item.id) === state.theme)?.updatedAt ?? ''
+  ))
   const hostRef = useRef<HTMLDivElement>(null)
   const terminalRef = useRef<Terminal | null>(null)
   const activeRef = useRef(active)
@@ -318,7 +322,7 @@ export function TerminalPane({ cwd, active = true, onClose }: TerminalPaneProps)
 
   useEffect(() => {
     if (terminalRef.current) terminalRef.current.options.theme = terminalTheme()
-  }, [theme])
+  }, [theme, activeCustomThemeRevision])
 
   useEffect(() => {
     activeRef.current = active

@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { useAppStore } from '../store/useAppStore'
 import { DocsDialog } from './DocsDialog'
 import { Icon } from './Icon'
-import { THEME_OPTIONS, themeOption } from '../lib/themes'
+import { THEME_OPTIONS, customThemeKey, themeOption } from '../lib/themes'
 
 const titles: Record<string, { title: string; subtitle: string }> = {
   chat: { title: '对话', subtitle: '与本机或远程 Agent 持续沟通' },
@@ -21,10 +21,10 @@ interface TopBarProps {
 }
 
 export function TopBar({ onQuickStart, onConnectRemote }: TopBarProps) {
-  const { page, mode, serviceState, theme, setTheme } = useAppStore()
+  const { page, mode, serviceState, theme, customThemes = [], setTheme } = useAppStore()
   const [docsOpen, setDocsOpen] = useState(false)
   const current = titles[page] ?? titles.chat
-  const activeTheme = themeOption(theme)
+  const activeTheme = themeOption(theme, customThemes)
   const darkThemes = THEME_OPTIONS.filter((item) => item.mode === 'dark')
   const lightThemes = THEME_OPTIONS.filter((item) => item.mode === 'light')
   return (
@@ -61,6 +61,13 @@ export function TopBar({ onQuickStart, onConnectRemote }: TopBarProps) {
               <optgroup label="日间配色">
                 {lightThemes.map((option) => <option key={option.id} value={option.id}>{option.name}</option>)}
               </optgroup>
+              {customThemes.length > 0 && (
+                <optgroup label="自定义配色">
+                  {customThemes.map((preset) => (
+                    <option key={preset.id} value={customThemeKey(preset.id)}>{preset.name}</option>
+                  ))}
+                </optgroup>
+              )}
             </select>
           </label>
           {mode === 'remote' && (

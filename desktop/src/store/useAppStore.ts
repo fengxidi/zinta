@@ -16,7 +16,20 @@ import { buildNativeConfig, validateQuickAgent } from '../lib/agentPresets'
 import { applyChatEvent } from '../lib/chatEvents'
 import { finishTiming } from '../lib/chatTiming'
 import { discoverNativeSessions, loadNativeHistory, newestLocalSessions } from '../lib/nativeHistory'
-import { initialTheme, themeMode, THEME_STORAGE_KEY, type Theme } from '../lib/themes'
+import {
+  applyThemeToDocument,
+  customThemeKey,
+  initialTheme,
+  loadCustomThemes,
+  normalizeCustomThemeColors,
+  normalizeCustomThemeName,
+  normalizeTheme,
+  saveCustomThemes,
+  THEME_STORAGE_KEY,
+  type CustomThemeInput,
+  type CustomThemePreset,
+  type Theme,
+} from '../lib/themes'
 import {
   isDesktopRuntime,
   loadProfiles,
@@ -53,6 +66,7 @@ interface AppState {
   error: string | null
   notice: Notice | null
   theme: Theme
+  customThemes: CustomThemePreset[]
   page: PageName
   settingsTab: SettingsTab
   profiles: Profile[]
@@ -84,6 +98,9 @@ interface AppState {
   setPage: (page: PageName) => void
   setSettingsTab: (tab: SettingsTab) => void
   setTheme: (theme: Theme) => void
+  createCustomTheme: (input: CustomThemeInput) => Theme
+  updateCustomTheme: (id: string, input: CustomThemeInput) => Theme
+  deleteCustomTheme: (id: string) => void
   setHistoryStorage: (storage: HistoryStorage) => Promise<void>
   refreshAgents: () => Promise<void>
   selectAgent: (id: string, options?: { keepPage?: boolean }) => Promise<void>
@@ -183,13 +200,28 @@ export const useAppStore = create<AppState>((set, get) => {
     }
   }
 
+  const applyTheme = (theme: Theme, customThemes = get().customThemes): Theme => {
+    const nextTheme = normalizeTheme(theme, customThemes)
+    applyThemeToDocument(nextTheme, customThemes)
+    try {
+      window.localStorage.setItem(THEME_STORAGE_KEY, nextTheme)
+    } catch {
+      // Keep the in-memory selection even if theme persistence is unavailable.
+    }
+    set({ theme: nextTheme })
+    return nextTheme
+  }
+
+  const initialCustomThemes = loadCustomThemes()
+
   return {
     booted: false,
     mode: 'local',
     serviceState: 'idle',
     error: null,
     notice: null,
-    theme: initialTheme(),
+    theme: initialTheme(initialCustomThemes),
+    customThemes: initialCustomThemes,
     page: 'chat',
     settingsTab: 'general',
     profiles: [],
@@ -351,10 +383,48 @@ export const useAppStore = create<AppState>((set, get) => {
     setPage: (page) => set({ page }),
     setSettingsTab: (settingsTab) => set({ settingsTab }),
     setTheme: (theme) => {
-      document.documentElement.dataset.theme = theme
-      document.documentElement.dataset.mode = themeMode(theme)
-      window.localStorage.setItem(THEME_STORAGE_KEY, theme)
-      set({ theme })
+      applyTheme(theme)
+    },
+
+    createCustomTheme: (input) => {
+      const name = normalizeCustomThemeName(input.name)
+      if (!name) throw new Error('请输入配色名称。')
+      if (get().customThemes.some((item) => item.name.toLocaleLowerCase() === name.toLocaleLowerCase())) {
+        throw new Error('已有同名配色，请换一个名称。')
+      }
+      const colors = normalizeCustomThemeColors(input.colors)
+      if (!colors) throw new Error('颜色值无效，请填写完整的 #RRGGBB。')
+      const now = new Date().toISOString()
+      const preset: CustomThemePreset = { id: newId('ct'), name, colors, createdAt: now, updatedAt: now }
+      const customThemes = [...get().customThemes, preset]
+      saveCustomThemes(customThemes)
+      set({ customThemes })
+      return applyTheme(customThemeKey(preset.id), customThemes)
+    },
+
+    updateCustomTheme: (id, input) => {
+      const current = get().customThemes.find((item) => item.id === id)
+      if (!current) throw new Error('找不到要编辑的配色。')
+      const name = normalizeCustomThemeName(input.name)
+      if (!name) throw new Error('请输入配色名称。')
+      if (get().customThemes.some((item) => item.id !== id && item.name.toLocaleLowerCase() === name.toLocaleLowerCase())) {
+        throw new Error('已有同名配色，请换一个名称。')
+      }
+      const colors = normalizeCustomThemeColors(input.colors)
+      if (!colors) throw new Error('颜色值无效，请填写完整的 #RRGGBB。')
+      const preset: CustomThemePreset = { ...current, name, colors, updatedAt: new Date().toISOString() }
+      const customThemes = get().customThemes.map((item) => (item.id === id ? preset : item))
+      saveCustomThemes(customThemes)
+      set({ customThemes })
+      return applyTheme(customThemeKey(id), customThemes)
+    },
+
+    deleteCustomTheme: (id) => {
+      if (!get().customThemes.some((item) => item.id === id)) return
+      const customThemes = get().customThemes.filter((item) => item.id !== id)
+      saveCustomThemes(customThemes)
+      set({ customThemes })
+      if (get().theme === customThemeKey(id)) applyTheme('graphite', customThemes)
     },
 
     setHistoryStorage: async (historyStorage) => {

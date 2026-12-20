@@ -8,6 +8,13 @@ vi.mock('../store/useAppStore', () => ({
     mode: 'local',
     serviceState: 'ready',
     theme: 'graphite',
+    customThemes: [{
+      id: 'night-blue',
+      name: '夜航蓝',
+      colors: { background: '#101827', surface: '#1b2a42', text: '#edf4ff', accent: '#3b82f6' },
+      createdAt: '2026-12-20T00:00:00.000Z',
+      updatedAt: '2026-12-20T00:00:00.000Z',
+    }],
     setTheme: vi.fn(),
   }),
 }))
@@ -20,5 +27,6 @@ describe('TopBar', () => {
     expect(html).toContain('class="topbar-doc-link"')
     expect(html).toContain('使用文档')
     expect(html).toContain('查看「工作区」使用文档')
+    expect(html).toContain('<optgroup label="自定义配色"><option value="custom:night-blue">夜航蓝</option></optgroup>')
   })
 })

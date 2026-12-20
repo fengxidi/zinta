@@ -9,12 +9,68 @@
         try {
           const stored = localStorage.getItem('agent-registry.desktop.theme')
           const legacy = stored === 'dark' ? 'graphite' : stored === 'light' ? 'paper' : stored
-          const themes = ['graphite', 'midnight', 'plum', 'paper', 'mist', 'clay']
-          const theme = themes.includes(legacy)
-            ? legacy
-            : matchMedia('(prefers-color-scheme: light)').matches ? 'paper' : 'graphite'
-          document.documentElement.dataset.theme = theme
-          document.documentElement.dataset.mode = ['paper', 'mist', 'clay'].includes(theme) ? 'light' : 'dark'
+          const root = document.documentElement
+          const runtimeRaw = localStorage.getItem('agent-registry.desktop.themeRuntime')
+          const runtime = runtimeRaw ? JSON.parse(runtimeRaw) : null
+          if (runtime && runtime.theme === legacy && (runtime.mode === 'light' || runtime.mode === 'dark')) {
+            root.dataset.theme = runtime.theme
+            root.dataset.mode = runtime.mode
+            const vars = runtime.vars && typeof runtime.vars === 'object' ? runtime.vars : {}
+            for (const [name, value] of Object.entries(vars)) {
+              if (/^--[a-z0-9-]+$/.test(name) && /^#[0-9a-f]{6}$/i.test(String(value))) {
+                root.style.setProperty(name, String(value))
+              }
+            }
+            return
+          }
+          const modeByTheme = {
+            graphite: 'dark', midnight: 'dark', plum: 'dark', dusk: 'dark',
+            obsidian: 'dark', neon: 'dark', electro: 'dark',
+            paper: 'light', mist: 'light', clay: 'light', cheese: 'light',
+            crimson: 'light', pepper: 'light', sprout: 'light', parchment: 'light', klein: 'light',
+          }
+          const fallback = matchMedia('(prefers-color-scheme: light)').matches ? 'paper' : 'graphite'
+          if (legacy && Object.prototype.hasOwnProperty.call(modeByTheme, legacy)) {
+            root.dataset.theme = legacy
+            root.dataset.mode = modeByTheme[legacy]
+            return
+          }
+          if (legacy && legacy.startsWith('custom:')) {
+            const payload = JSON.parse(localStorage.getItem('agent-registry.desktop.customThemes') || 'null')
+            const themes = payload && Array.isArray(payload.themes) ? payload.themes : []
+            const preset = themes.find((item) => item && typeof item.id === 'string' && `custom:${item.id}` === legacy)
+            const colors = preset && preset.colors
+            const normalize = (value) => typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value) ? value.toLowerCase() : null
+            const bg = normalize(colors && colors.background)
+            const surface = normalize(colors && colors.surface)
+            const text = normalize(colors && colors.text)
+            const accent = normalize(colors && colors.accent)
+            if (bg && surface && text && accent) {
+              const luminance = (hex) => {
+                const channels = hex.slice(1).match(/../g).map((part) => Number.parseInt(part, 16) / 255)
+                  .map((value) => value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4)
+                return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2]
+              }
+              const mode = luminance(bg) >= 0.179 ? 'light' : 'dark'
+              const accentLuminance = luminance(accent)
+              const ink = (accentLuminance + 0.05) / 0.05 >= 1.05 / (accentLuminance + 0.05) ? '#000000' : '#ffffff'
+              const vars = {
+                '--bg': bg, '--surface': surface, '--text': text, '--accent': accent,
+                '--accent-bright': accent, '--accent-fill': accent, '--accent-fill-hover': accent,
+                '--accent-ink': ink, '--teal': accent,
+                '--success': mode === 'light' ? '#39785d' : '#79c9b6',
+                '--warning': mode === 'light' ? '#9a650d' : '#f0bc72',
+                '--danger': mode === 'light' ? '#b33f47' : '#ff7e8b',
+                '--code-text': mode === 'light' ? '#f4f5f2' : '#f0f2f6',
+              }
+              root.dataset.theme = legacy
+              root.dataset.mode = mode
+              for (const [name, value] of Object.entries(vars)) root.style.setProperty(name, value)
+              return
+            }
+          }
+          root.dataset.theme = fallback
+          root.dataset.mode = modeByTheme[fallback]
         } catch {}
       })()
     </script>

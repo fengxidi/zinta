@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useAppStore } from './store/useAppStore'
 import { isDesktopRuntime, onServiceExit, onServiceLog } from './lib/tauri'
-import { themeMode } from './lib/themes'
+import { applyThemeToDocument } from './lib/themes'
 import { Sidebar } from './components/Sidebar'
 import { TopBar } from './components/TopBar'
 import { ChatView } from './components/ChatView'
@@ -24,6 +24,7 @@ export function App() {
     error,
     notice,
     theme,
+    customThemes,
     clearNotice,
     appendServiceLog,
     handleServiceExit,
@@ -45,9 +46,8 @@ export function App() {
   }
 
   useLayoutEffect(() => {
-    document.documentElement.dataset.theme = theme
-    document.documentElement.dataset.mode = themeMode(theme)
-  }, [theme])
+    applyThemeToDocument(theme, customThemes)
+  }, [theme, customThemes])
 
   useEffect(() => {
     window.localStorage.setItem(SIDEBAR_COLLAPSED_KEY, sidebarCollapsed ? '1' : '0')
