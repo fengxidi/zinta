@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -163,6 +164,18 @@ func TestValidateRejectsShellMeta(t *testing.T) {
 	}
 	if err := d.Validate(mapConfig(map[string]any{"args": make([]any, 33)})); err == nil {
 		t.Fatal("expected >32 args to be rejected")
+	}
+	if err := d.Validate(mapConfig(map[string]any{"thinking": "extreme"})); err == nil {
+		t.Fatal("expected unsupported thinking level to be rejected")
+	}
+}
+
+func TestClaudeThinkingArgs(t *testing.T) {
+	if got := claudeThinkingArgs(mapConfig(map[string]any{"thinking": "high"})); !reflect.DeepEqual(got, []string{"--effort", "high"}) {
+		t.Fatalf("thinking args = %v", got)
+	}
+	if got := claudeThinkingArgs(mapConfig(map[string]any{})); len(got) != 0 {
+		t.Fatalf("empty thinking args = %v", got)
 	}
 }
 

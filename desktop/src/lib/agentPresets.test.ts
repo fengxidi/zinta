@@ -82,4 +82,13 @@ describe('agent presets', () => {
     input.approvalPolicy = 'ai'
     expect(validateQuickAgent(input)).toContain('oh-my-pi')
   })
+
+  it('persists thinking mode for every adapter that supports it', () => {
+    for (const type of ['codex', 'claudecode', 'opencode', 'pi', 'omp'] as const) {
+      const input = { ...defaultQuickAgent(type), workdir: '/workspace', thinking: 'high' }
+      expect(buildNativeConfig(input).thinking).toBe('high')
+    }
+    const acp = { ...defaultQuickAgent('acp'), binary: 'opencode', workdir: '/workspace', thinking: 'high' }
+    expect(buildNativeConfig(acp)).not.toHaveProperty('thinking')
+  })
 })

@@ -640,6 +640,11 @@ func (r *Runner) handleControl(ctx context.Context, req controlRequest) controlR
 		if err != nil {
 			return controlResponse{OK: false, Error: err.Error()}
 		}
+		if _, deletable := drv.(adapter.SessionDeleter); deletable {
+			for i := range sessions {
+				sessions[i].Deletable = true
+			}
+		}
 		return controlResponse{OK: true, Sessions: sessions}
 	case "history":
 		cctx, cancel := context.WithTimeout(ctx, 35*time.Second)
@@ -660,6 +665,27 @@ func (r *Runner) handleControl(ctx context.Context, req controlRequest) controlR
 			return controlResponse{OK: false, Error: err.Error()}
 		}
 		return controlResponse{OK: true, History: history}
+	case "delete-session":
+		if req.SessionID == "" {
+			return controlResponse{OK: false, Error: "sessionId is required"}
+		}
+		cctx, cancel := context.WithTimeout(ctx, 25*time.Second)
+		defer cancel()
+		drv, err := adapter.Open(req.Type, adapter.Config{Raw: req.Config})
+		if err != nil {
+			return controlResponse{OK: false, Error: err.Error()}
+		}
+		if err := drv.Validate(adapter.Config{Raw: req.Config}); err != nil {
+			return controlResponse{OK: false, Error: err.Error()}
+		}
+		deleter, ok := drv.(adapter.SessionDeleter)
+		if !ok {
+			return controlResponse{OK: false, Error: req.Type + ": deleting native sessions is not supported"}
+		}
+		if err := deleter.DeleteSession(cctx, adapter.Config{Raw: req.Config}, req.SessionID); err != nil {
+			return controlResponse{OK: false, Error: err.Error()}
+		}
+		return controlResponse{OK: true}
 	case "status":
 		r.mu.Lock()
 		claims := make([]string, 0, len(r.local))

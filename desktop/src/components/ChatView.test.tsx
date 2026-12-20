@@ -7,6 +7,7 @@ const store = vi.hoisted(() => ({
   nativeSessions: [] as Array<Record<string, unknown>>,
   activeSessionId: null as string | null,
   messages: null as Array<Record<string, unknown>> | null,
+  native: {} as Record<string, unknown>,
 }))
 
 vi.mock('../store/useAppStore', () => {
@@ -17,7 +18,7 @@ vi.mock('../store/useAppStore', () => {
     type: 'codex',
     description: '',
     visibility: 'public',
-    conn: { mode: 'ws-connector', native: {} },
+    conn: { mode: 'ws-connector', native: store.native },
     policy: {},
     status: 'online',
     createdAt: '',
@@ -45,11 +46,14 @@ vi.mock('../store/useAppStore', () => {
       newSession: vi.fn(),
       openSession: vi.fn(),
       openNativeSession: vi.fn(),
+      deleteSession: vi.fn(),
+      deleteNativeSession: vi.fn(),
       sendMessage: vi.fn(),
       cancelTurn: vi.fn(),
       decideApproval: vi.fn(),
       updateAgent: vi.fn(),
       updateAgentModel: vi.fn(),
+      updateAgentThinking: vi.fn(),
     }),
   }
 })
@@ -67,6 +71,7 @@ describe('ChatView', () => {
     store.nativeSessions = []
     store.activeSessionId = null
     store.messages = null
+    for (const key of Object.keys(store.native)) delete store.native[key]
   })
 
   it('keeps streaming thinking and tool execution collapsed by default', () => {
@@ -98,7 +103,19 @@ describe('ChatView', () => {
     expect(html).toContain('aria-label="添加图片或文件"')
     expect(html).toContain('class="composer-card"')
     expect(html).toContain('aria-label="权限模式：请求批准"')
+    expect(html).toContain('aria-label="选择思考模式"')
+    expect(html).toContain('aria-label="删除当前会话"')
+    expect(html).toContain('class="composer-select composer-model-select"')
+    expect(html).toContain('class="composer-select composer-thinking-select"')
     expect(html).toContain('class="composer-send-button')
+  })
+
+  it('shows the configured thinking level next to the model selector', () => {
+    store.native.thinking = 'high'
+    const html = renderToStaticMarkup(<ChatView onQuickStart={() => undefined} />)
+    expect(html).toContain('aria-label="选择思考模式"')
+    expect(html).toContain('title="当前思考模式：高"')
+    expect(html).toContain('class="composer-select-value">高</span>')
   })
 
   it('shows the start-conversation state with editable quick prompts and no load-session button', () => {
@@ -122,7 +139,16 @@ describe('ChatView', () => {
     expect(html).toContain('普通会话')
     expect(html).toContain('真实本地会话')
     expect(html).not.toContain('旧记录')
-    expect(html).toMatch(/<button class="active" type="button"[^>]*>.*真实本地会话/s)
+    expect(html).toContain('aria-label="删除会话 普通会话"')
+    expect(html).toContain('aria-label="删除会话 真实本地会话"')
+    expect(html).toMatch(/<button class="session-open active" type="button"[^>]*>.*真实本地会话/s)
+  })
+
+  it('hides deletion for native sessions whose adapter cannot delete them', () => {
+    store.nativeSessions = [{ id: 'native-1', title: '只读本地会话', deletable: false }]
+    const html = renderToStaticMarkup(<ChatView onQuickStart={() => undefined} />)
+    expect(html).toContain('只读本地会话')
+    expect(html).not.toContain('aria-label="删除会话 只读本地会话"')
   })
 
   it('renders per-file and bulk review actions for workspace changes', () => {

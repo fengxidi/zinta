@@ -44,7 +44,7 @@ func DiscussionSupport(agent protocol.Agent) (bool, string) {
 					}
 				}
 				return false, "claudecode: custom arguments can override tools, MCP or settings isolation"
-			case "model", "workdir", "timeout", "approvalPolicy":
+			case "model", "thinking", "workdir", "timeout", "approvalPolicy":
 				if _, ok := value.(string); !ok {
 					return false, "claudecode: invalid " + key + " configuration"
 				}

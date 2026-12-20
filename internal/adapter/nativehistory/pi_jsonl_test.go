@@ -51,6 +51,36 @@ func TestPiStyleSessionListAndHistory(t *testing.T) {
 	}
 }
 
+func TestDeletePiStyleSessionRemovesCompanionDirectory(t *testing.T) {
+	root := t.TempDir()
+	workdir := t.TempDir()
+	dir := filepath.Join(root, "project")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "2026-12-20T10-00-00-000Z_ses-delete.jsonl")
+	body := `{"type":"session","id":"ses-delete","timestamp":"2026-12-20T10:00:00Z","cwd":"` + workdir + `"}` + "\n"
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	companion := strings.TrimSuffix(path, ".jsonl")
+	if err := os.MkdirAll(filepath.Join(companion, "blobs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(companion, "blobs", "data.bin"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := DeletePiStyleSession([]string{root}, "ses-delete"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("session file still exists: %v", err)
+	}
+	if _, err := os.Stat(companion); !os.IsNotExist(err) {
+		t.Fatalf("companion directory still exists: %v", err)
+	}
+}
+
 func TestPiStyleHistoryPreservesImagesAndUniqueFallbackIDs(t *testing.T) {
 	root := t.TempDir()
 	workdir := t.TempDir()

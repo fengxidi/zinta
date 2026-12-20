@@ -150,6 +150,10 @@ func (d *driver) SessionHistory(ctx context.Context, cfg adapter.Config, session
 	return loader.SessionHistory(ctx, d.acpConfig(cfg, adapter.ChatRequest{}), sessionID)
 }
 
+func (d *driver) DeleteSession(_ context.Context, cfg adapter.Config, sessionID string) error {
+	return nativehistory.DeletePiStyleSession(ompNativeSessionRoots(cfg), sessionID)
+}
+
 func parseModelsCatalog(out []byte) ([]adapter.ModelOption, error) {
 	var payload struct {
 		Models []struct {

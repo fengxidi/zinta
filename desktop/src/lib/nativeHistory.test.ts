@@ -1,5 +1,9 @@
-import { describe, expect, it } from 'vitest'
-import { messagesFromNativeHistory } from './nativeHistory'
+import { describe, expect, it, vi } from 'vitest'
+import { deleteNativeSession, messagesFromNativeHistory } from './nativeHistory'
+import { runnerControl } from './tauri'
+
+vi.mock('./tauri', () => ({ runnerControl: vi.fn() }))
+const runnerControlMock = vi.mocked(runnerControl)
 
 describe('messagesFromNativeHistory', () => {
   it('groups replayed ACP chunks into user and assistant messages', () => {
@@ -21,5 +25,21 @@ describe('messagesFromNativeHistory', () => {
       durationMs: 2000,
     })
     expect(messages[1].toolCalls?.[0]).toMatchObject({ status: 'completed', durationMs: 1000 })
+  })
+
+  it('deletes a native session through Runner control', async () => {
+    runnerControlMock.mockResolvedValue({ ok: true })
+    const agent = {
+      id: 'ag-1', name: 'codex', ownerId: 'u-1', type: 'codex', description: '', visibility: 'private' as const,
+      conn: { mode: 'ws-connector', native: { workdir: '/workspace', model: 'gpt-5' } },
+      policy: {}, status: 'online' as const, createdAt: '', updatedAt: '',
+    }
+    await deleteNativeSession(agent, 'native-1')
+    expect(runnerControlMock).toHaveBeenCalledWith({
+      op: 'delete-session',
+      type: 'codex',
+      config: agent.conn.native,
+      sessionId: 'native-1',
+    })
   })
 })

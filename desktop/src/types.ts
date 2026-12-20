@@ -224,6 +224,7 @@ export interface LocalSessionInfo {
   title?: string
   cwd?: string
   updatedAt?: string
+  deletable?: boolean
 }
 
 export interface GitWorktree {

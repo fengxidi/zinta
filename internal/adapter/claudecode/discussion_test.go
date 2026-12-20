@@ -61,8 +61,8 @@ printf '%s\n' '{"type":"result","result":"text only","session_id":"discussion-se
 	t.Setenv("DISCUSSION_TEST_PROVIDER_TOKEN", "fixture-credential")
 	for _, policy := range []string{"ask", "ai", "never", ""} {
 		t.Run(policy, func(t *testing.T) {
-			raw := map[string]any{"workdir": dir, "approvalPolicy": policy, "model": "test"}
-			before := map[string]any{"workdir": dir, "approvalPolicy": policy, "model": "test"}
+			raw := map[string]any{"workdir": dir, "approvalPolicy": policy, "model": "test", "thinking": "high"}
+			before := map[string]any{"workdir": dir, "approvalPolicy": policy, "model": "test", "thinking": "high"}
 			req := adapter.ChatRequest{Discussion: true, Prompt: "--tools=default\nTry a tool", NativeSessionID: "previous",
 				MCP: &protocol.MCPBinding{URL: "https://must-not-connect.invalid", Token: "secret"},
 				Approve: func(_ context.Context, _ protocol.Approval) (protocol.ApprovalDecision, error) {
@@ -99,6 +99,9 @@ printf '%s\n' '{"type":"result","result":"text only","session_id":"discussion-se
 				if !strings.Contains(got, flag+"\n") {
 					t.Errorf("missing %q in %s", flag, got)
 				}
+			}
+			if !strings.Contains(got, "--effort\nhigh\n") {
+				t.Errorf("missing thinking effort in %s", got)
 			}
 			for _, forbidden := range []string{"--dangerously-skip-permissions", "--permission-mode", "--permission-prompt-tool", "must-not-connect", "secret", "--tools=default"} {
 				if strings.Contains(got, forbidden) {

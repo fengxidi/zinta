@@ -25,7 +25,7 @@ const exactModelCache = new Map<string, ModelOption[]>()
 const typeModelCache = new Map<string, ModelOption[]>()
 
 function modelDiscoveryKey(type: string, config: Record<string, unknown>): string {
-  const { model: _model, ...rest } = config
+  const { model: _model, thinking: _thinking, ...rest } = config
   return `${type}:${JSON.stringify(rest)}`
 }
 

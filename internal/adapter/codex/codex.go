@@ -70,6 +70,13 @@ func (d *driver) Validate(cfg adapter.Config) error {
 			return errors.New(`codex: approvalPolicy must be "ask", "ai", or "never"`)
 		}
 	}
+	if thinking := cfg.String("thinking", ""); thinking != "" {
+		switch thinking {
+		case "minimal", "low", "medium", "high", "xhigh":
+		default:
+			return errors.New(`codex: thinking must be "minimal", "low", "medium", "high", or "xhigh"`)
+		}
+	}
 	return nil
 }
 
@@ -185,7 +192,8 @@ func (d *driver) ChatStream(ctx context.Context, cfg adapter.Config, req adapter
 // buildArgs constructs a new exec session or resumes an existing Codex thread.
 // The final "-" tells Codex to read the prompt from stdin.
 func (d *driver) buildArgs(cfg adapter.Config, req adapter.ChatRequest) []string {
-	args := append(codexMCPArgs(req), "exec")
+	args := append(codexMCPArgs(req), codexThinkingArgs(cfg)...)
+	args = append(args, "exec")
 	if req.NativeSessionID != "" {
 		args = append(args, "resume")
 	}
@@ -203,6 +211,13 @@ func (d *driver) buildArgs(cfg adapter.Config, req adapter.ChatRequest) []string
 		args = append(args, req.NativeSessionID)
 	}
 	return append(args, "-")
+}
+
+func codexThinkingArgs(cfg adapter.Config) []string {
+	if thinking := cfg.String("thinking", ""); thinking != "" {
+		return []string{"-c", fmt.Sprintf("model_reasoning_effort=%q", thinking)}
+	}
+	return nil
 }
 
 func codexMCPArgs(req adapter.ChatRequest) []string {

@@ -129,19 +129,21 @@ func appServerMCPKey(binding *protocol.MCPBinding) string {
 
 func appServerSessionSignature(cfg adapter.Config, req adapter.ChatRequest) string {
 	raw, _ := json.Marshal(struct {
-		Binary  string   `json:"binary"`
-		Workdir string   `json:"workdir"`
-		Model   string   `json:"model"`
-		Policy  string   `json:"policy"`
-		Args    []string `json:"args"`
-		MCP     string   `json:"mcp,omitempty"`
+		Binary   string   `json:"binary"`
+		Workdir  string   `json:"workdir"`
+		Model    string   `json:"model"`
+		Thinking string   `json:"thinking,omitempty"`
+		Policy   string   `json:"policy"`
+		Args     []string `json:"args"`
+		MCP      string   `json:"mcp,omitempty"`
 	}{
-		Binary:  cfg.String("binary", "codex"),
-		Workdir: cfg.String("workdir", ""),
-		Model:   cfg.String("model", ""),
-		Policy:  cfg.String("approvalPolicy", "ask"),
-		Args:    cfg.StringSlice("args"),
-		MCP:     appServerMCPKey(req.MCP),
+		Binary:   cfg.String("binary", "codex"),
+		Workdir:  cfg.String("workdir", ""),
+		Model:    cfg.String("model", ""),
+		Thinking: cfg.String("thinking", ""),
+		Policy:   cfg.String("approvalPolicy", "ask"),
+		Args:     cfg.StringSlice("args"),
+		MCP:      appServerMCPKey(req.MCP),
 	})
 	return string(raw)
 }
@@ -301,10 +303,14 @@ func (d *driver) appServerStream(ctx context.Context, cfg adapter.Config, req ad
 				input = append(input, map[string]any{"type": "localImage", "path": attachment.Path})
 			}
 		}
-		raw, err := s.client.call(ctx, "turn/start", map[string]any{
+		turnParams := map[string]any{
 			"threadId": s.nativeID,
 			"input":    input,
-		})
+		}
+		if effort := cfg.String("thinking", ""); effort != "" {
+			turnParams["effort"] = effort
+		}
+		raw, err := s.client.call(ctx, "turn/start", turnParams)
 		if err != nil {
 			msg := "codex app-server turn/start: " + withAppServerStderr(err, s.stderr)
 			yield(adapter.Event{Type: protocol.EventError, Text: adapter.Truncate(msg, 2000), SessionID: s.nativeID})

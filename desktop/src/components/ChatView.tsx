@@ -3,20 +3,27 @@ import { useAppStore } from '../store/useAppStore'
 import { Markdown } from './Markdown'
 import { ActivityDetails } from './ActivityDetails'
 import { ApprovalDialog } from './ApprovalDialog'
+import { ConfirmDialog } from './ConfirmDialog'
 import { Icon, type IconName } from './Icon'
 import { TurnChangeCard } from './TurnChangeCard'
 import { useAgentModels, withCurrentModel } from '../lib/agentModels'
+import { withCurrentThinking } from '../lib/thinkingModes'
 import { formatDuration, toolSummary } from '../lib/chatTiming'
 import { agentMatchesWorkdir } from '../lib/workspace'
 import { localFileUrl, pickAttachments } from '../lib/tauri'
 import { loadQuickPrompts, saveQuickPrompts } from '../lib/quickPrompts'
-import type { ApprovalPolicy, ChatAttachment, GitDiffFile, TurnChange } from '../types'
+import type { ApprovalPolicy, ChatAttachment, GitDiffFile, LocalSessionInfo, Session, TurnChange } from '../types'
 
 interface PermissionOption {
   value: ApprovalPolicy
   label: string
   icon: IconName
 }
+
+type ComposerMenu = 'permission' | 'model' | 'thinking'
+type SessionDeleteTarget =
+  | { kind: 'hub'; session: Session }
+  | { kind: 'native'; session: LocalSessionInfo }
 
 const PERMISSION_OPTIONS: PermissionOption[] = [
   { value: 'ask', label: '请求批准', icon: 'shield' },
@@ -70,24 +77,30 @@ export function ChatView({
     newSession,
     openSession,
     openNativeSession,
+    deleteSession,
+    deleteNativeSession,
     sendMessage,
     cancelTurn,
     decideApproval,
     updateAgent,
     updateAgentModel,
+    updateAgentThinking,
   } = useAppStore()
   const [prompt, setPrompt] = useState('')
   const [attachments, setAttachments] = useState<ChatAttachment[]>([])
   const [attachmentError, setAttachmentError] = useState('')
   const [modelUpdating, setModelUpdating] = useState(false)
   const [modelError, setModelError] = useState('')
-  const [permissionOpen, setPermissionOpen] = useState(false)
+  const [thinkingUpdating, setThinkingUpdating] = useState(false)
+  const [thinkingError, setThinkingError] = useState('')
+  const [openMenu, setOpenMenu] = useState<ComposerMenu | null>(null)
   const [permissionUpdating, setPermissionUpdating] = useState(false)
   const [permissionError, setPermissionError] = useState('')
   const [quickPrompts, setQuickPrompts] = useState<string[]>(() => loadQuickPrompts(typeof window === 'undefined' ? undefined : window.localStorage))
   const [editingQuickPrompts, setEditingQuickPrompts] = useState(false)
   const [quickPromptDraft, setQuickPromptDraft] = useState<string[]>(['', '', ''])
-  const permissionRef = useRef<HTMLDivElement>(null)
+  const [deleteTarget, setDeleteTarget] = useState<SessionDeleteTarget | null>(null)
+  const composerActionsRef = useRef<HTMLDivElement>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
   const followOutputRef = useRef(true)
   const availableAgents = useMemo(
@@ -103,6 +116,15 @@ export function ChatView({
     [activeSessionId, sessions],
   )
   const sessionSelectValue = activeNativeSessionId ? `native:${activeNativeSessionId}` : (activeSessionId ?? '')
+  const selectedNativeSession = sessionSelectValue.startsWith('native:')
+    ? nativeSessions.find((session) => session.id === sessionSelectValue.slice('native:'.length))
+    : undefined
+  const selectedHubSession = !sessionSelectValue.startsWith('native:')
+    ? hubSessions.find((session) => session.id === sessionSelectValue)
+    : undefined
+  const selectedSessionDeletable = selectedNativeSession
+    ? selectedNativeSession.deletable !== false
+    : Boolean(selectedHubSession)
   const selectedAgentWorkdir = workdir || (selectedAgent ? String(selectedAgent.conn.native?.workdir ?? '') : '')
   const workspaceLabel = selectedAgentWorkdir.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || ''
   const currentPermission = (selectedAgent?.conn.native?.approvalPolicy as ApprovalPolicy | undefined)
@@ -120,6 +142,14 @@ export function ChatView({
     Boolean(selectedAgent),
   )
   const modelChoices = withCurrentModel(models, currentModel)
+  const currentThinking = selectedAgent ? String(selectedAgent.conn.native?.thinking ?? '') : ''
+  const thinkingChoices = withCurrentThinking(selectedAgent?.type ?? '', currentThinking)
+  const currentModelLabel = modelChoices.find((model) => model.value === currentModel)?.label
+    || currentModel
+    || (modelsLoading ? '读取模型…' : '默认模型')
+  const currentThinkingLabel = thinkingChoices.find((option) => option.value === currentThinking)?.label || '默认'
+  const modelMenuDisabled = !selectedAgent || streaming || modelUpdating || modelsLoading
+  const thinkingMenuDisabled = !selectedAgent || streaming || thinkingUpdating
 
   // Keep the transcript pinned to the latest output without replaying a smooth
   // scroll animation on every streaming token or tool-output update.
@@ -136,12 +166,12 @@ export function ChatView({
   }, [activeSessionId])
 
   useEffect(() => {
-    if (!permissionOpen) return
+    if (!openMenu) return
     const close = (event: PointerEvent) => {
-      if (!permissionRef.current?.contains(event.target as Node)) setPermissionOpen(false)
+      if (!composerActionsRef.current?.contains(event.target as Node)) setOpenMenu(null)
     }
     const key = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setPermissionOpen(false)
+      if (event.key === 'Escape') setOpenMenu(null)
     }
     document.addEventListener('pointerdown', close)
     document.addEventListener('keydown', key)
@@ -149,7 +179,7 @@ export function ChatView({
       document.removeEventListener('pointerdown', close)
       document.removeEventListener('keydown', key)
     }
-  }, [permissionOpen])
+  }, [openMenu])
 
   useEffect(() => {
     if (!workspaceMode || !workdir || availableAgents.length === 0) return
@@ -206,7 +236,8 @@ export function ChatView({
   }
 
   const changeModel = async (value: string) => {
-    if (!selectedAgent || streaming || modelUpdating) return
+    setOpenMenu(null)
+    if (!selectedAgent || streaming || modelUpdating || value === currentModel) return
     setModelUpdating(true)
     setModelError('')
     try {
@@ -218,6 +249,20 @@ export function ChatView({
     }
   }
 
+  const changeThinking = async (value: string) => {
+    setOpenMenu(null)
+    if (!selectedAgent || streaming || thinkingUpdating || value === currentThinking) return
+    setThinkingUpdating(true)
+    setThinkingError('')
+    try {
+      await updateAgentThinking(selectedAgent.id, value)
+    } catch (error) {
+      setThinkingError(error instanceof Error ? error.message : String(error))
+    } finally {
+      setThinkingUpdating(false)
+    }
+  }
+
   const permissionOptionDisabled = (value: ApprovalPolicy) => {
     if (!selectedAgent || streaming || permissionUpdating) return true
     if (selectedAgent.type === 'pi') return value !== 'never'
@@ -226,11 +271,10 @@ export function ChatView({
   }
 
   const changePermission = async (value: ApprovalPolicy) => {
+    setOpenMenu(null)
     if (!selectedAgent || streaming || permissionUpdating || value === currentPermission) {
-      setPermissionOpen(false)
       return
     }
-    setPermissionOpen(false)
     setPermissionUpdating(true)
     setPermissionError('')
     try {
@@ -276,6 +320,11 @@ export function ChatView({
       return
     }
     void openSession(value)
+  }
+
+  const deleteSelectedSession = () => {
+    if (selectedNativeSession) setDeleteTarget({ kind: 'native', session: selectedNativeSession })
+    else if (selectedHubSession) setDeleteTarget({ kind: 'hub', session: selectedHubSession })
   }
 
   if (agents.length === 0) {
@@ -412,6 +461,16 @@ export function ChatView({
             </label>
             <button className="secondary-button chat-new-session" type="button" onClick={newSession} disabled={!selectedAgentId}>
               <Icon name="plus" size={14} />新会话
+            </button>
+            <button
+              className="secondary-button chat-delete-session"
+              type="button"
+              onClick={deleteSelectedSession}
+              disabled={!selectedSessionDeletable || streaming}
+              title="删除当前会话"
+              aria-label="删除当前会话"
+            >
+              <Icon name="trash" size={14} />
             </button>
           </div>
         </div>
@@ -730,7 +789,7 @@ export function ChatView({
               disabled={!selectedAgent || streaming}
               rows={2}
             />
-            <div className="composer-actions">
+            <div className="composer-actions" ref={composerActionsRef}>
               <div className="composer-left">
                 <button
                   className="composer-tool-button composer-attach-button"
@@ -742,20 +801,20 @@ export function ChatView({
                 >
                   <Icon name="plus" size={18} />
                 </button>
-                <div className="composer-permission" ref={permissionRef}>
+                <div className="composer-permission">
                   <button
-                    className={`composer-tool-button composer-permission-button${permissionOpen ? ' active' : ''}`}
+                    className={`composer-tool-button composer-permission-button${openMenu === 'permission' ? ' active' : ''}`}
                     type="button"
-                    onClick={() => setPermissionOpen((open) => !open)}
+                    onClick={() => setOpenMenu((current) => current === 'permission' ? null : 'permission')}
                     disabled={!selectedAgent || streaming || permissionUpdating}
                     aria-haspopup="menu"
-                    aria-expanded={permissionOpen}
+                    aria-expanded={openMenu === 'permission'}
                     aria-label={`权限模式：${activePermission.label}`}
                     title={permissionUpdating ? '正在保存权限模式…' : `权限模式：${activePermission.label}`}
                   >
                     <Icon name="shield" size={16} />
                   </button>
-                  {permissionOpen && (
+                  {openMenu === 'permission' && (
                     <div className="composer-permission-menu" role="menu" aria-label="权限模式">
                       <div className="composer-permission-menu-title">权限模式</div>
                       {PERMISSION_OPTIONS.map((option) => {
@@ -783,28 +842,96 @@ export function ChatView({
                 </div>
               </div>
               <div className="composer-right">
-                <label
-                  className="composer-model-select"
+                <div
+                  className="composer-select composer-model-select"
                   title={modelError || modelsError || '选择当前 Agent 使用的模型'}
                 >
-                  <Icon name="sun" size={15} />
-                  <span>模型</span>
-                  <select
+                  <button
+                    className={`composer-select-button${openMenu === 'model' ? ' active' : ''}`}
+                    type="button"
+                    onClick={() => setOpenMenu((current) => current === 'model' ? null : 'model')}
+                    disabled={modelMenuDisabled}
+                    aria-haspopup="listbox"
+                    aria-expanded={openMenu === 'model'}
                     aria-label="选择模型"
-                    value={currentModel}
-                    onChange={(event) => void changeModel(event.target.value)}
-                    disabled={!selectedAgent || streaming || modelUpdating || modelsLoading}
                   >
-                    {!currentModel && (
-                      <option value="">{modelsLoading ? '读取模型…' : '默认模型'}</option>
+                    <Icon name="sun" size={15} />
+                    <span className="composer-select-kicker">模型</span>
+                    <span className="composer-select-value">{currentModelLabel}</span>
+                    <Icon name="chevron-down" size={13} />
+                  </button>
+                  {openMenu === 'model' && (
+                    <div className="composer-select-menu" role="listbox" aria-label="模型列表">
+                      {modelsLoading ? (
+                        <div className="composer-select-empty">读取模型…</div>
+                      ) : (
+                        <>
+                          <button
+                            className={!currentModel ? 'active' : ''}
+                            type="button"
+                            role="option"
+                            aria-selected={!currentModel}
+                            onClick={() => void changeModel('')}
+                          >
+                            <span>默认模型</span>
+                            {!currentModel && <Icon name="check" size={14} />}
+                          </button>
+                          {modelChoices.map((model) => (
+                            <button
+                              key={model.value}
+                              className={currentModel === model.value ? 'active' : ''}
+                              type="button"
+                              role="option"
+                              aria-selected={currentModel === model.value}
+                              title={model.value}
+                              onClick={() => void changeModel(model.value)}
+                            >
+                              <span>{model.label || model.value}</span>
+                              {currentModel === model.value && <Icon name="check" size={14} />}
+                            </button>
+                          ))}
+                        </>
+                      )}
+                    </div>
+                  )}
+                </div>
+                {thinkingChoices.length > 0 && (
+                  <div
+                    className="composer-select composer-thinking-select"
+                    title={thinkingError || `当前思考模式：${currentThinkingLabel}`}
+                  >
+                    <button
+                      className={`composer-select-button${openMenu === 'thinking' ? ' active' : ''}`}
+                      type="button"
+                      onClick={() => setOpenMenu((current) => current === 'thinking' ? null : 'thinking')}
+                      disabled={thinkingMenuDisabled}
+                      aria-haspopup="listbox"
+                      aria-expanded={openMenu === 'thinking'}
+                      aria-label="选择思考模式"
+                    >
+                      <span className="composer-select-kicker">思考</span>
+                      <span className="composer-select-value">{currentThinkingLabel}</span>
+                      <Icon name="chevron-down" size={13} />
+                    </button>
+                    {openMenu === 'thinking' && (
+                      <div className="composer-select-menu" role="listbox" aria-label="思考模式列表">
+                        {thinkingChoices.map((option) => (
+                          <button
+                            key={option.value}
+                            className={currentThinking === option.value ? 'active' : ''}
+                            type="button"
+                            role="option"
+                            aria-selected={currentThinking === option.value}
+                            onClick={() => void changeThinking(option.value)}
+                          >
+                            <span>{option.label}</span>
+                            {currentThinking === option.value && <Icon name="check" size={14} />}
+                          </button>
+                        ))}
+                      </div>
                     )}
-                    {modelChoices.map((model) => (
-                      <option key={model.value} value={model.value}>
-                        {model.label || model.value}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                  </div>
+                )}
                 {streaming ? (
                   <button
                     className="composer-send-button is-stop"
@@ -842,6 +969,7 @@ export function ChatView({
             )}
             {permissionError && <span className="composer-context-error" title={permissionError}>权限更新失败</span>}
             {modelError && <span className="composer-context-error" title={modelError}>模型保存失败</span>}
+            {thinkingError && <span className="composer-context-error" title={thinkingError}>思考模式保存失败</span>}
             {attachmentError && <span className="composer-context-error" title={attachmentError}>附件添加失败</span>}
           </div>
         </div>
@@ -865,32 +993,56 @@ export function ChatView({
                 <Icon name="plus" size={15} /><span>新建会话</span>
               </button>
               {hubSessions.map((session) => (
-                <button
-                  key={session.id}
-                  className={activeSessionId === session.id ? 'active' : ''}
-                  type="button"
-                  onClick={() => void openSession(session.id)}
-                >
-                  <span className={`session-state ${session.status}`} />
-                  <span className="session-copy">
-                    <strong>{session.title || '未命名会话'}</strong>
-                    <small>{session.turns} 轮 · {sessionStatusLabel(session.status)}</small>
-                  </span>
-                </button>
+                <div key={session.id} className="session-row">
+                  <button
+                    className={`session-open${activeSessionId === session.id ? ' active' : ''}`}
+                    type="button"
+                    onClick={() => void openSession(session.id)}
+                  >
+                    <span className={`session-state ${session.status}`} />
+                    <span className="session-copy">
+                      <strong>{session.title || '未命名会话'}</strong>
+                      <small>{session.turns} 轮 · {sessionStatusLabel(session.status)}</small>
+                    </span>
+                  </button>
+                  <button
+                    className="session-delete-button"
+                    type="button"
+                    onClick={() => setDeleteTarget({ kind: 'hub', session })}
+                    disabled={streaming && activeSessionId === session.id}
+                    title={streaming && activeSessionId === session.id ? '请先停止当前回复' : '删除会话'}
+                    aria-label={`删除会话 ${session.title || '未命名会话'}`}
+                  >
+                    <Icon name="trash" size={14} />
+                  </button>
+                </div>
               ))}
               {nativeSessions.map((session) => (
-                <button
-                  key={`native-${session.id}`}
-                  className={activeNativeSessionId === session.id ? 'active' : ''}
-                  type="button"
-                  onClick={() => void openNativeSession(session)}
-                >
-                  <span className="session-state active" />
-                  <span className="session-copy">
-                    <strong>{session.title || session.id}</strong>
-                    <small>Agent 本地对话</small>
-                  </span>
-                </button>
+                <div key={`native-${session.id}`} className="session-row">
+                  <button
+                    className={`session-open${activeNativeSessionId === session.id ? ' active' : ''}`}
+                    type="button"
+                    onClick={() => void openNativeSession(session)}
+                  >
+                    <span className="session-state active" />
+                    <span className="session-copy">
+                      <strong>{session.title || session.id}</strong>
+                      <small>Agent 本地对话</small>
+                    </span>
+                  </button>
+                  {session.deletable !== false && (
+                    <button
+                      className="session-delete-button"
+                      type="button"
+                      onClick={() => setDeleteTarget({ kind: 'native', session })}
+                      disabled={streaming && activeNativeSessionId === session.id}
+                      title={streaming && activeNativeSessionId === session.id ? '请先停止当前回复' : '删除本地会话'}
+                      aria-label={`删除会话 ${session.title || session.id}`}
+                    >
+                      <Icon name="trash" size={14} />
+                    </button>
+                  )}
+                </div>
               ))}
               {hubSessions.length === 0 && nativeSessions.length === 0 && (
                 <p className="muted">发送第一条消息后会创建会话。</p>
@@ -902,6 +1054,20 @@ export function ChatView({
         </aside>
       )}
     </div>
+    {deleteTarget && (
+      <ConfirmDialog
+        title={deleteTarget.kind === 'native' ? '删除本地会话' : '删除会话'}
+        message={`确定删除${deleteTarget.kind === 'native' ? '本地会话' : ''}“${deleteTarget.session.title || '未命名会话'}”吗？`}
+        detail={deleteTarget.kind === 'native'
+          ? '该 Agent 的本地会话文件将被永久删除，无法恢复。'
+          : '会话内容和执行记录将被永久删除，无法恢复。'}
+        confirmLabel="删除会话"
+        onClose={() => setDeleteTarget(null)}
+        onConfirm={() => deleteTarget.kind === 'native'
+          ? deleteNativeSession(deleteTarget.session)
+          : deleteSession(deleteTarget.session.id)}
+      />
+    )}
     </>
   )
 }

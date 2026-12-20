@@ -150,6 +150,9 @@ while True:
         send({"jsonrpc":"2.0","id":m["id"],"result":{"thread":{"id":"thread-1"},"model":"fake","modelProvider":"fake","cwd":"/tmp"}})
     elif method == "turn/start":
         turn += 1
+        params = m.get("params") or {}
+        with open(counter, "a") as f:
+            f.write("effort=" + str(params.get("effort")) + "\n")
         send({"jsonrpc":"2.0","id":m["id"],"result":{"turn":{"id":"turn-%d" % turn,"status":"inProgress","items":[]}}})
         send({"jsonrpc":"2.0","method":"item/agentMessage/delta","params":{"threadId":"thread-1","turnId":"turn-%d" % turn,"itemId":"item-%d" % turn,"delta":"reply-%d" % turn}})
         send({"jsonrpc":"2.0","method":"turn/completed","params":{"threadId":"thread-1","turn":{"id":"turn-%d" % turn,"status":"completed"}}})
@@ -158,7 +161,7 @@ while True:
 		t.Fatal(err)
 	}
 	cfg := adapter.Config{Raw: map[string]any{
-		"binary": script, "workdir": dir, "approvalPolicy": "ask", "args": []any{counter},
+		"binary": script, "workdir": dir, "approvalPolicy": "ask", "thinking": "high", "args": []any{counter},
 	}}
 	d := &driver{}
 	defer d.Close()
@@ -194,6 +197,9 @@ while True:
 	}
 	if starts := strings.Count(string(raw), "start\n"); starts != 1 {
 		t.Fatalf("app-server started %d times, want 1; log = %q", starts, raw)
+	}
+	if !strings.Contains(string(raw), "effort=high\n") {
+		t.Fatalf("turn/start did not carry reasoning effort; log = %q", raw)
 	}
 }
 

@@ -9,6 +9,7 @@ import {
   validateQuickAgent,
 } from '../lib/agentPresets'
 import { useAgentModels, withCurrentModel } from '../lib/agentModels'
+import { supportsThinking, withCurrentThinking } from '../lib/thinkingModes'
 import type { AgentType, QuickAgentInput } from '../types'
 import { Modal } from './Modal'
 import { Icon } from './Icon'
@@ -90,6 +91,7 @@ export function QuickStartDialog({ onClose, initialWorkdir, keepPage = false }: 
     runnerAvailable,
   )
   const modelChoices = withCurrentModel(models, input.model)
+  const thinkingChoices = withCurrentThinking(input.type, input.thinking)
 
   return (
     <Modal
@@ -207,15 +209,21 @@ export function QuickStartDialog({ onClose, initialWorkdir, keepPage = false }: 
             </div>
           </div>
 
-          {(input.type === 'pi' || input.type === 'omp') && (
-            <div className="form-grid cols-3">
+          {supportsThinking(input.type) && (
+            <div className={input.type === 'pi' || input.type === 'omp' ? 'form-grid cols-2' : ''}>
+              {(input.type === 'pi' || input.type === 'omp') && (
+                <label className="field">
+                  <span>Provider</span>
+                  <input value={input.provider} onChange={(event) => update('provider', event.target.value)} />
+                </label>
+              )}
               <label className="field">
-                <span>Provider</span>
-                <input value={input.provider} onChange={(event) => update('provider', event.target.value)} />
-              </label>
-              <label className="field">
-                <span>Thinking</span>
-                <input value={input.thinking} onChange={(event) => update('thinking', event.target.value)} />
+                <span>思考模式</span>
+                <select value={input.thinking} onChange={(event) => update('thinking', event.target.value)}>
+                  {thinkingChoices.map((option) => (
+                    <option key={option.value} value={option.value}>{option.label}</option>
+                  ))}
+                </select>
               </label>
             </div>
           )}

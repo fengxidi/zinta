@@ -2,6 +2,7 @@ package claudecode
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
@@ -67,6 +68,33 @@ func (d *driver) SessionHistory(_ context.Context, cfg adapter.Config, sessionID
 		}
 	}
 	return []protocol.Event{}, nil
+}
+
+func (d *driver) DeleteSession(_ context.Context, cfg adapter.Config, sessionID string) error {
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" || filepath.Base(sessionID) != sessionID {
+		return fmt.Errorf("claudecode: invalid session id")
+	}
+	removed := false
+	for _, root := range claudeConfigRoots(cfg) {
+		refs, err := nativehistory.WalkFiles(filepath.Join(root, "projects"), ".jsonl")
+		if err != nil {
+			continue
+		}
+		for _, ref := range refs {
+			if strings.TrimSuffix(filepath.Base(ref.Path), ".jsonl") != sessionID {
+				continue
+			}
+			if err := os.Remove(ref.Path); err != nil && !os.IsNotExist(err) {
+				return fmt.Errorf("claudecode: delete session: %w", err)
+			}
+			removed = true
+		}
+	}
+	if !removed {
+		return fmt.Errorf("claudecode: session %q not found", sessionID)
+	}
+	return nil
 }
 
 func claudeConfigRoots(cfg adapter.Config) []string {

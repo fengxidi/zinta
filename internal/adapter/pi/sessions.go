@@ -19,6 +19,10 @@ func (d *driver) SessionHistory(_ context.Context, cfg adapter.Config, sessionID
 	return nativehistory.LoadPiStyleHistory(piSessionRoots(cfg), sessionID)
 }
 
+func (d *driver) DeleteSession(_ context.Context, cfg adapter.Config, sessionID string) error {
+	return nativehistory.DeletePiStyleSession(piSessionRoots(cfg), sessionID)
+}
+
 func piSessionRoots(cfg adapter.Config) []string {
 	env := cfg.StringMap("env")
 	roots := make([]string, 0, 4)

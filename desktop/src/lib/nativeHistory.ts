@@ -25,6 +25,7 @@ export async function discoverNativeSessions(agent: Agent): Promise<LocalSession
       title: typeof value.title === 'string' ? value.title : undefined,
       cwd: typeof value.cwd === 'string' ? value.cwd : undefined,
       updatedAt: typeof value.updatedAt === 'string' ? value.updatedAt : undefined,
+      deletable: typeof value.deletable === 'boolean' ? value.deletable : undefined,
     }]
   })
 }
@@ -39,6 +40,16 @@ export async function loadNativeHistory(agent: Agent, sessionId: string): Promis
   if (response.ok === false) throw new Error(String(response.error || '读取 Agent 本地对话失败'))
   const events = Array.isArray(response.history) ? response.history as ChatEvent[] : []
   return messagesFromNativeHistory(events)
+}
+
+export async function deleteNativeSession(agent: Agent, sessionId: string): Promise<void> {
+  const response = await runnerControl({
+    op: 'delete-session',
+    type: agent.type,
+    config: nativeConfig(agent),
+    sessionId,
+  })
+  if (response.ok === false) throw new Error(String(response.error || '删除 Agent 本地会话失败'))
 }
 
 /** Convert replayed ACP events into the same transcript model used by live chat. */

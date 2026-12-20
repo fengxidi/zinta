@@ -3,7 +3,9 @@ package codex
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -119,6 +121,67 @@ func (d *driver) SessionHistory(_ context.Context, cfg adapter.Config, sessionID
 		}
 	}
 	return []protocol.Event{}, nil
+}
+
+func (d *driver) DeleteSession(ctx context.Context, cfg adapter.Config, sessionID string) error {
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" || filepath.Base(sessionID) != sessionID {
+		return errors.New("codex: invalid session id")
+	}
+	var cliErr error
+	bin := cfg.String("binary", "codex")
+	if path, err := exec.LookPath(bin); err == nil {
+		cmd := exec.CommandContext(ctx, path, "delete", "--force", sessionID)
+		env := os.Environ()
+		for key, value := range cfg.StringMap("env") {
+			env = adapter.EnvWithValue(env, key, value)
+		}
+		cmd.Env = env
+		if workdir, workdirErr := adapter.Workdir("codex", cfg.String("workdir", "")); workdirErr == nil && workdir != "" {
+			cmd.Dir = workdir
+		}
+		if _, err := cmd.CombinedOutput(); err == nil {
+			return nil
+		} else {
+			cliErr = err
+		}
+	}
+	removed, err := deleteCodexSessionFiles(cfg, sessionID)
+	if err != nil {
+		return err
+	}
+	if removed {
+		return nil
+	}
+	if cliErr != nil {
+		return fmt.Errorf("codex: delete session: %w", cliErr)
+	}
+	return fmt.Errorf("codex: session %q not found", sessionID)
+}
+
+func deleteCodexSessionFiles(cfg adapter.Config, sessionID string) (bool, error) {
+	removed := false
+	needle := strings.ToLower(sessionID)
+	for _, root := range codexSessionRoots(cfg) {
+		refs, err := nativehistory.WalkFiles(root, ".jsonl", ".jsonl.zst")
+		if err != nil {
+			continue
+		}
+		for _, file := range refs {
+			if !strings.Contains(strings.ToLower(filepath.Base(file.Path)), needle) {
+				continue
+			}
+			info, _, err := codexSessionMetadata(file.Path)
+			if err != nil || !strings.EqualFold(info.ID, sessionID) {
+				continue
+			}
+			if err := os.Remove(file.Path); err != nil && !os.IsNotExist(err) {
+				return removed, err
+			}
+			removed = true
+		}
+	}
+	return removed, nil
 }
 
 func codexSessionRoots(cfg adapter.Config) []string {

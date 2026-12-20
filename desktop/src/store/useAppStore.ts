@@ -16,7 +16,7 @@ import { HubClient, type UpdateAgentInput } from '../lib/api'
 import { buildNativeConfig, validateQuickAgent } from '../lib/agentPresets'
 import { applyChatEvent } from '../lib/chatEvents'
 import { finishTiming } from '../lib/chatTiming'
-import { discoverNativeSessions, loadNativeHistory, newestLocalSessions } from '../lib/nativeHistory'
+import { deleteNativeSession as deleteNativeHistorySession, discoverNativeSessions, loadNativeHistory, newestLocalSessions } from '../lib/nativeHistory'
 import {
   applyThemeToDocument,
   customThemeKey,
@@ -109,12 +109,15 @@ interface AppState {
   openSession: (id: string) => Promise<void>
   openAgentSession: (agentId: string, sessionId: string) => Promise<void>
   openNativeSession: (session: LocalSessionInfo) => Promise<void>
+  deleteSession: (id: string) => Promise<void>
+  deleteNativeSession: (session: LocalSessionInfo) => Promise<void>
   sendMessage: (prompt: string, attachments?: ChatAttachment[]) => Promise<void>
   cancelTurn: () => Promise<void>
   decideApproval: (turnId: string, approvalId: string, decision: ApprovalDecision, scope?: 'once' | 'session') => Promise<void>
   quickStart: (input: QuickAgentInput, options?: { keepPage?: boolean }) => Promise<Agent>
   updateAgent: (id: string, input: UpdateAgentInput) => Promise<Agent>
   updateAgentModel: (id: string, model: string) => Promise<Agent>
+  updateAgentThinking: (id: string, thinking: string) => Promise<Agent>
   checkAgent: (id: string) => Promise<void>
   deleteAgent: (id: string) => Promise<void>
   refreshKeys: () => Promise<void>
@@ -211,6 +214,44 @@ export const useAppStore = create<AppState>((set, get) => {
     }
     set({ theme: nextTheme })
     return nextTheme
+  }
+
+  const updateAgentNativeValue = async (
+    id: string,
+    key: string,
+    value: string,
+    label: string,
+  ): Promise<Agent> => {
+    const agent = get().agents.find((item) => item.id === id)
+    if (!agent) throw new Error(`找不到要更新${label}的 Agent。`)
+    const native = { ...agent.conn.native }
+    if (value.trim()) native[key] = value.trim()
+    else delete native[key]
+    const updated = await requireClient().updateAgent(id, {
+      conn: {
+        mode: agent.conn.mode,
+        endpoint: agent.conn.endpoint,
+        native,
+      },
+    })
+    set((state) => ({
+      agents: state.agents.map((item) => item.id === id ? updated : item),
+    }))
+    notify('success', `${label}已更新。`)
+    if (get().runnerService) {
+      void runnerControl({ op: 'reconcile' }).then((reconciled) => {
+        if (reconciled.ok === false) {
+          notify('info', `${label}已保存；Runner 暂未刷新，重新连接后生效。`)
+          return
+        }
+        void get().refreshAgents().catch(() => undefined)
+      }).catch(() => {
+        notify('info', `${label}已保存；Runner 暂未刷新，重新连接后生效。`)
+      })
+    } else {
+      notify('info', `${label}已保存；对应 Runner 重新连接后生效。`)
+    }
+    return updated
   }
 
   const initialCustomThemes = loadCustomThemes()
@@ -645,6 +686,130 @@ export const useAppStore = create<AppState>((set, get) => {
       await get().openSession(session.id)
     },
 
+    deleteSession: async (id) => {
+      const state = get()
+      if (sessionIsStreaming(state, id)) {
+        const message = '当前回复仍在运行，请先停止后再删除会话。'
+        notify('info', message)
+        throw new Error(message)
+      }
+      try {
+        await requireClient().deleteSession(id)
+        set((current) => {
+          const sessionsByAgent: Record<string, Session[]> = {}
+          for (const [agentId, items] of Object.entries(current.sessionsByAgent)) {
+            sessionsByAgent[agentId] = items.filter((session) => session.id !== id)
+          }
+          const sessions = current.sessions.filter((session) => session.id !== id)
+          const conversations = { ...current.conversations }
+          for (const [agentId, conversation] of Object.entries(conversations)) {
+            if (conversation.activeSessionId === id) conversations[agentId] = emptyConversation()
+          }
+          if (current.selectedAgentId) {
+            const selected = conversations[current.selectedAgentId] ?? currentConversation(current)
+            if (selected.activeSessionId === id) conversations[current.selectedAgentId] = emptyConversation()
+          }
+          const clearSelected = current.activeSessionId === id
+          return {
+            sessionsByAgent,
+            sessions,
+            conversations,
+            ...(clearSelected ? {
+              activeSessionId: null,
+              messages: [],
+              streaming: false,
+              activeTurnId: null,
+            } : {}),
+          }
+        })
+        notify('success', '会话已删除。')
+      } catch (error) {
+        notify('error', errText(error))
+        throw error
+      }
+    },
+
+    deleteNativeSession: async (nativeSession) => {
+      const state = get()
+      const agentId = state.selectedAgentId
+      const agent = agentId ? state.agents.find((item) => item.id === agentId) : undefined
+      if (!agentId || !agent) throw new Error('请先选择要删除本地会话的 Agent。')
+      const linked = (state.sessionsByAgent[agentId] ?? []).filter((session) => (
+        session.nativeHistory && session.nativeSessionId === nativeSession.id
+      ))
+      const linkedIDs = new Set(linked.map((session) => session.id))
+      const activeNative = state.activeSessionId === nativeSession.id || linkedIDs.has(state.activeSessionId ?? '')
+      if (activeNative && state.streaming) {
+        const message = '当前回复仍在运行，请先停止后再删除会话。'
+        notify('info', message)
+        throw new Error(message)
+      }
+      try {
+        await deleteNativeHistorySession(agent, nativeSession.id)
+        const client = clientFor(get())
+        if (client) {
+          await Promise.allSettled(linked.map((session) => client.deleteSession(session.id)))
+        }
+        set((current) => {
+          const removedIDs = new Set(linkedIDs)
+          const sessionsByAgent: Record<string, Session[]> = {}
+          for (const [id, items] of Object.entries(current.sessionsByAgent)) {
+            sessionsByAgent[id] = items.filter((session) => {
+              if (session.nativeHistory && session.nativeSessionId === nativeSession.id) {
+                removedIDs.add(session.id)
+                return false
+              }
+              return true
+            })
+          }
+          const sessions = current.sessions.filter((session) => {
+            if (session.nativeHistory && session.nativeSessionId === nativeSession.id) {
+              removedIDs.add(session.id)
+              return false
+            }
+            return true
+          })
+          const nativeSessionsByAgent = {
+            ...current.nativeSessionsByAgent,
+            [agentId]: (current.nativeSessionsByAgent[agentId] ?? []).filter((session) => session.id !== nativeSession.id),
+          }
+          const conversations = { ...current.conversations }
+          for (const [id, conversation] of Object.entries(conversations)) {
+            if (removedIDs.has(conversation.activeSessionId ?? '') || conversation.activeSessionId === nativeSession.id) {
+              conversations[id] = emptyConversation()
+            }
+          }
+          if (current.selectedAgentId) {
+            const selected = conversations[current.selectedAgentId] ?? currentConversation(current)
+            if (removedIDs.has(selected.activeSessionId ?? '') || selected.activeSessionId === nativeSession.id) {
+              conversations[current.selectedAgentId] = emptyConversation()
+            }
+          }
+          const clearSelected = removedIDs.has(current.activeSessionId ?? '') || current.activeSessionId === nativeSession.id
+          return {
+            sessionsByAgent,
+            sessions,
+            nativeSessionsByAgent,
+            conversations,
+            ...(current.selectedAgentId === agentId ? {
+              nativeSessions: current.nativeSessions.filter((session) => session.id !== nativeSession.id),
+            } : {}),
+            ...(clearSelected ? {
+              activeSessionId: null,
+              messages: [],
+              streaming: false,
+              activeTurnId: null,
+            } : {}),
+          }
+        })
+        notify('success', '本地会话已删除。')
+        void refreshNativeSessions(agentId)
+      } catch (error) {
+        notify('error', errText(error))
+        throw error
+      }
+    },
+
     sendMessage: async (prompt, attachments = []) => {
       const state = get()
       if (state.streaming) return
@@ -920,38 +1085,9 @@ export const useAppStore = create<AppState>((set, get) => {
       return updated
     },
 
-    updateAgentModel: async (id, model) => {
-      const agent = get().agents.find((item) => item.id === id)
-      if (!agent) throw new Error('找不到要更新模型的 Agent。')
-      const native = { ...agent.conn.native }
-      if (model.trim()) native.model = model.trim()
-      else delete native.model
-      const updated = await requireClient().updateAgent(id, {
-        conn: {
-          mode: agent.conn.mode,
-          endpoint: agent.conn.endpoint,
-          native,
-        },
-      })
-      set((state) => ({
-        agents: state.agents.map((item) => item.id === id ? updated : item),
-      }))
-      notify('success', '模型已更新。')
-      if (get().runnerService) {
-        void runnerControl({ op: 'reconcile' }).then((reconciled) => {
-          if (reconciled.ok === false) {
-            notify('info', '模型已保存；Runner 暂未刷新，重新连接后生效。')
-            return
-          }
-          void get().refreshAgents().catch(() => undefined)
-        }).catch(() => {
-          notify('info', '模型已保存；Runner 暂未刷新，重新连接后生效。')
-        })
-      } else {
-        notify('info', '模型已保存；对应 Runner 重新连接后生效。')
-      }
-      return updated
-    },
+    updateAgentModel: (id, model) => updateAgentNativeValue(id, 'model', model, '模型'),
+
+    updateAgentThinking: (id, thinking) => updateAgentNativeValue(id, 'thinking', thinking, '思考模式'),
 
     checkAgent: async (id) => {
       try {
@@ -1071,6 +1207,13 @@ function currentConversation(state: AppState): AgentConversationState {
 
 function conversationFor(state: Pick<AppState, 'conversations'>, agentId: string): AgentConversationState {
   return state.conversations[agentId] ?? emptyConversation()
+}
+
+function sessionIsStreaming(state: Pick<AppState, 'activeSessionId' | 'streaming' | 'conversations'>, sessionId: string): boolean {
+  if (state.activeSessionId === sessionId && state.streaming) return true
+  return Object.values(state.conversations).some((conversation) => (
+    conversation.activeSessionId === sessionId && conversation.streaming
+  ))
 }
 
 function withConversation(

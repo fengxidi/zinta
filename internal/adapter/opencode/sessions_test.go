@@ -3,6 +3,7 @@ package opencode
 import (
 	"context"
 	"database/sql"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -72,6 +73,63 @@ func TestNativeOpenCodeSessions(t *testing.T) {
 	}
 	if len(events) != 5 || events[0].Type != protocol.EventUserMessage || events[1].Type != protocol.EventThinking || events[2].Type != protocol.EventText || events[3].Type != protocol.EventToolCall || events[4].Type != protocol.EventToolResult {
 		t.Fatalf("events = %+v", events)
+	}
+}
+
+func TestDeleteNativeOpenCodeSessionCascadesRows(t *testing.T) {
+	dir := t.TempDir()
+	workdir := t.TempDir()
+	path := filepath.Join(dir, "opencode.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, statement := range []string{
+		`PRAGMA foreign_keys = ON`,
+		`CREATE TABLE session (id TEXT PRIMARY KEY, parent_id TEXT, title TEXT, directory TEXT, time_created INTEGER, time_updated INTEGER)`,
+		`CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, time_created INTEGER, data TEXT, FOREIGN KEY(session_id) REFERENCES session(id) ON DELETE CASCADE)`,
+		`CREATE TABLE part (id TEXT PRIMARY KEY, message_id TEXT NOT NULL, session_id TEXT, time_created INTEGER, data TEXT, FOREIGN KEY(message_id) REFERENCES message(id) ON DELETE CASCADE)`,
+	} {
+		if _, err := db.Exec(statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.Exec(`INSERT INTO session(id,title,directory,time_created,time_updated) VALUES(?,?,?,?,?)`, "ses-delete", "delete me", workdir, 1000, 2000); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO message(id,session_id,time_created,data) VALUES(?,?,?,?)`, "m1", "ses-delete", 1000, `{"role":"user"}`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO part(id,message_id,session_id,time_created,data) VALUES(?,?,?,?,?)`, "p1", "m1", "ses-delete", 1000, `{"type":"text","text":"hi"}`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(t.TempDir(), "fake-opencode")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := adapter.Config{Raw: map[string]any{
+		"binary": bin,
+		"env":    map[string]any{"OPENCODE_DATA_DIR": dir},
+	}}
+	if err := (&driver{}).DeleteSession(context.Background(), cfg, "ses-delete"); err != nil {
+		t.Fatal(err)
+	}
+	db, err = sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for _, table := range []string{"session", "message", "part"} {
+		var count int
+		if err := db.QueryRow(`SELECT COUNT(*) FROM ` + table).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		if count != 0 {
+			t.Fatalf("%s rows = %d, want 0", table, count)
+		}
 	}
 }
 

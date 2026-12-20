@@ -4,8 +4,10 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -122,6 +124,46 @@ func (d *driver) SessionHistory(_ context.Context, cfg adapter.Config, sessionID
 	return []protocol.Event{}, nil
 }
 
+func (d *driver) DeleteSession(ctx context.Context, cfg adapter.Config, sessionID string) error {
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return fmt.Errorf("opencode: invalid session id")
+	}
+	bin := cfg.String("binary", "opencode")
+	if path, err := exec.LookPath(bin); err == nil {
+		cmd := exec.CommandContext(ctx, path, "session", "delete", sessionID)
+		env := os.Environ()
+		for key, value := range cfg.StringMap("env") {
+			env = adapter.EnvWithValue(env, key, value)
+		}
+		cmd.Env = env
+		if err := cmd.Run(); err == nil {
+			return nil
+		}
+	}
+	for _, path := range opencodeDatabasePaths(cfg) {
+		db, err := openOpenCodeReadWrite(path)
+		if err != nil {
+			continue
+		}
+		if _, err := db.ExecContext(ctx, "PRAGMA foreign_keys = ON"); err != nil {
+			_ = db.Close()
+			continue
+		}
+		result, err := db.ExecContext(ctx, `DELETE FROM session WHERE id = ?`, sessionID)
+		if err != nil {
+			_ = db.Close()
+			continue
+		}
+		affected, _ := result.RowsAffected()
+		_ = db.Close()
+		if affected > 0 {
+			return nil
+		}
+	}
+	return fmt.Errorf("opencode: session %q not found", sessionID)
+}
+
 func opencodeDatabasePaths(cfg adapter.Config) []string {
 	candidates := make([]string, 0, 6)
 	add := func(path string) {
@@ -165,12 +207,20 @@ func opencodeDatabasePaths(cfg adapter.Config) []string {
 }
 
 func openOpenCodeReadOnly(path string) (*sql.DB, error) {
+	return openOpenCodeDatabase(path, "ro")
+}
+
+func openOpenCodeReadWrite(path string) (*sql.DB, error) {
+	return openOpenCodeDatabase(path, "rw")
+}
+
+func openOpenCodeDatabase(path, mode string) (*sql.DB, error) {
 	if _, err := os.Stat(path); err != nil {
 		return nil, err
 	}
 	u := &url.URL{Scheme: "file", Path: filepath.ToSlash(path)}
 	query := u.Query()
-	query.Set("mode", "ro")
+	query.Set("mode", mode)
 	u.RawQuery = query.Encode()
 	db, err := sql.Open("sqlite", u.String())
 	if err != nil {

@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react'
 import { useAppStore } from '../store/useAppStore'
 import { buildNativeConfigParts, parseArgs } from '../lib/agentPresets'
 import { useAgentModels, withCurrentModel } from '../lib/agentModels'
+import { supportsThinking, withCurrentThinking } from '../lib/thinkingModes'
 import { pickDirectory } from '../lib/tauri'
 import type { Agent, AgentType, ApprovalPolicy } from '../types'
 import { Modal } from './Modal'
@@ -67,6 +68,7 @@ export function EditAgentDialog({ agent, onClose }: EditAgentDialogProps) {
     ws && runnerAvailable,
   )
   const modelChoices = withCurrentModel(models, model)
+  const thinkingChoices = withCurrentThinking(agent.type, thinking)
 
   const browse = async () => {
     try {
@@ -114,8 +116,8 @@ export function EditAgentDialog({ agent, onClose }: EditAgentDialogProps) {
       setString('model', model)
       if (agent.type === 'pi' || agent.type === 'omp') {
         setString('provider', provider)
-        setString('thinking', thinking)
       }
+      if (supportsThinking(agent.type)) setString('thinking', thinking)
       nextNative.approvalPolicy = approvalPolicy
       const args = parseArgs(argsText)
       if (args.length) nextNative.args = args
@@ -209,15 +211,21 @@ export function EditAgentDialog({ agent, onClose }: EditAgentDialogProps) {
               </div>
             </div>
 
-            {(agent.type === 'pi' || agent.type === 'omp') && (
-              <div className="form-grid cols-2">
+            {supportsThinking(agent.type) && (
+              <div className={agent.type === 'pi' || agent.type === 'omp' ? 'form-grid cols-2' : ''}>
+                {(agent.type === 'pi' || agent.type === 'omp') && (
+                  <label className="field">
+                    <span>Provider</span>
+                    <input value={provider} onChange={(event) => setProvider(event.target.value)} />
+                  </label>
+                )}
                 <label className="field">
-                  <span>Provider</span>
-                  <input value={provider} onChange={(event) => setProvider(event.target.value)} />
-                </label>
-                <label className="field">
-                  <span>Thinking</span>
-                  <input value={thinking} onChange={(event) => setThinking(event.target.value)} />
+                  <span>思考模式</span>
+                  <select value={thinking} onChange={(event) => setThinking(event.target.value)}>
+                    {thinkingChoices.map((option) => (
+                      <option key={option.value} value={option.value}>{option.label}</option>
+                    ))}
+                  </select>
                 </label>
               </div>
             )}

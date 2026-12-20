@@ -44,6 +44,26 @@ func TestNativeClaudeSessions(t *testing.T) {
 	}
 }
 
+func TestDeleteNativeClaudeSession(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	root := t.TempDir()
+	project := filepath.Join(root, "projects", "-tmp-project")
+	if err := os.MkdirAll(project, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(project, "claude-session-delete.jsonl")
+	if err := os.WriteFile(path, []byte(`{"type":"user","sessionId":"claude-session-delete"}`+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg := adapter.Config{Raw: map[string]any{"env": map[string]any{"CLAUDE_CONFIG_DIR": root}}}
+	if err := (&driver{}).DeleteSession(context.Background(), cfg, "claude-session-delete"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("session file still exists: %v", err)
+	}
+}
+
 func TestNativeClaudeHistoryPreservesImages(t *testing.T) {
 	root := t.TempDir()
 	workdir := t.TempDir()

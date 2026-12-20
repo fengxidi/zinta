@@ -444,7 +444,14 @@ func (d *driver) ChatStream(ctx context.Context, cfg adapter.Config, req adapter
 		if cwd == "" {
 			cwd, _ = os.Getwd()
 		}
-		sessionID, err := conn.handshake(ctx, cwd, req.NativeSessionID, acpMCPServers(req.MCP), cfg.String("model", ""))
+		sessionID, err := conn.handshake(
+			ctx,
+			cwd,
+			req.NativeSessionID,
+			acpMCPServers(req.MCP),
+			cfg.String("model", ""),
+			cfg.String("thinking", ""),
+		)
 		if err != nil {
 			if ctx.Err() != nil {
 				return
@@ -1101,7 +1108,7 @@ func acpMCPServers(binding *protocol.MCPBinding) []any {
 	return []any{server}
 }
 
-func (c *conn) handshake(ctx context.Context, cwd, nativeSessionID string, mcpServers []any, requestedModel string) (string, error) {
+func (c *conn) handshake(ctx context.Context, cwd, nativeSessionID string, mcpServers []any, requestedModel, requestedThinking string) (string, error) {
 	// ACP agents may replay conversation history while session/load is in
 	// flight. Drop all notifications until handshake completes so those old
 	// messages are not emitted as events of the new Turn.
@@ -1125,6 +1132,9 @@ func (c *conn) handshake(ctx context.Context, cwd, nativeSessionID string, mcpSe
 			if err := c.selectModel(ctx, nativeSessionID, requestedModel, loaded.ConfigOptions); err != nil {
 				return "", err
 			}
+			if err := c.selectThinking(ctx, nativeSessionID, requestedThinking, loaded.ConfigOptions); err != nil {
+				return "", err
+			}
 			return nativeSessionID, nil
 		}
 	}
@@ -1140,6 +1150,9 @@ func (c *conn) handshake(ctx context.Context, cwd, nativeSessionID string, mcpSe
 		return "", errors.New("session/new returned an empty sessionId")
 	}
 	if err := c.selectModel(ctx, out.SessionID, requestedModel, out.ConfigOptions); err != nil {
+		return "", err
+	}
+	if err := c.selectThinking(ctx, out.SessionID, requestedThinking, out.ConfigOptions); err != nil {
 		return "", err
 	}
 	return out.SessionID, nil
@@ -1196,6 +1209,42 @@ func (c *conn) selectModel(ctx context.Context, sessionID, requested string, opt
 		"value":     value,
 	}); err != nil {
 		return fmt.Errorf("acp: select model %q: %w", value, err)
+	}
+	return nil
+}
+
+func (c *conn) selectThinking(ctx context.Context, sessionID, requested string, options []configOption) error {
+	requested = strings.TrimSpace(requested)
+	if requested == "" {
+		return nil
+	}
+	var thinking *configOption
+	for i := range options {
+		if options[i].ID == "effort" || options[i].ID == "reasoning_effort" || options[i].Category == "thought_level" {
+			thinking = &options[i]
+			break
+		}
+	}
+	if thinking == nil {
+		return nil
+	}
+	value, ok := resolveConfigOptionValue(requested, *thinking)
+	if !ok {
+		available := make([]string, 0, len(thinking.Options))
+		for _, option := range thinking.Options {
+			available = append(available, option.Value)
+		}
+		return fmt.Errorf("acp: thinking %q is not available (available: %s)", requested, strings.Join(available, ", "))
+	}
+	if value == thinking.CurrentValue {
+		return nil
+	}
+	if _, err := c.call(ctx, "session/set_config_option", map[string]any{
+		"sessionId": sessionID,
+		"configId":  thinking.ID,
+		"value":     value,
+	}); err != nil {
+		return fmt.Errorf("acp: select thinking %q: %w", value, err)
 	}
 	return nil
 }

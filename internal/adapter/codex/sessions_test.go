@@ -48,6 +48,36 @@ func TestNativeCodexSessions(t *testing.T) {
 	}
 }
 
+func TestDeleteNativeCodexSessionFallsBackToRolloutFile(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	root := t.TempDir()
+	workdir := t.TempDir()
+	dir := filepath.Join(root, "sessions", "2026", "12", "20")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	id := "01a2920d-5bb1-7680-a5a6-82b6ceb35d58"
+	path := filepath.Join(dir, "rollout-2026-12-20T10-00-00-"+id+".jsonl")
+	body := `{"type":"session_meta","payload":{"id":"` + id + `","cwd":"` + workdir + `","thread_source":"user"}}` + "\n"
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(t.TempDir(), "fake-codex")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := adapter.Config{Raw: map[string]any{
+		"binary": bin, "workdir": workdir,
+		"env": map[string]any{"CODEX_HOME": root},
+	}}
+	if err := (&driver{}).DeleteSession(context.Background(), cfg, id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("rollout still exists: %v", err)
+	}
+}
+
 func TestNativeCodexSessionsSkipInternalThreads(t *testing.T) {
 	root := t.TempDir()
 	workdir := t.TempDir()

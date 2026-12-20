@@ -38,6 +38,7 @@ func (d *driver) streamInteractive(ctx context.Context, cfg adapter.Config, req 
 	if model := cfg.String("model", ""); model != "" {
 		args = append(args, "--model", model)
 	}
+	args = append(args, claudeThinkingArgs(cfg)...)
 	args = append(args, claudeMCPArgs(req)...)
 	if req.NativeSessionID != "" {
 		args = append(args, "--resume", req.NativeSessionID)

@@ -131,6 +131,7 @@ type SessionInfo struct {
 	Title     string    `json:"title,omitempty"`
 	Cwd       string    `json:"cwd,omitempty"`
 	UpdatedAt time.Time `json:"updatedAt,omitempty"`
+	Deletable bool      `json:"deletable"`
 }
 
 // SessionDiscoverer is optionally implemented by drivers whose runtime keeps
@@ -143,6 +144,13 @@ type SessionDiscoverer interface {
 // native conversation as protocol events. MessageID groups replayed chunks.
 type SessionHistoryLoader interface {
 	SessionHistory(ctx context.Context, cfg Config, sessionID string) ([]protocol.Event, error)
+}
+
+// SessionDeleter permanently removes a native conversation stored by the
+// runtime. Drivers that cannot safely mutate their runtime's session store do
+// not implement it; the Runner reports that limitation to the desktop.
+type SessionDeleter interface {
+	DeleteSession(ctx context.Context, cfg Config, sessionID string) error
 }
 
 // ChatRequest is one turn handed to a driver.

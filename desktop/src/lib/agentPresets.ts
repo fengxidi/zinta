@@ -1,4 +1,5 @@
 import type { AgentType, QuickAgentInput } from '../types'
+import { supportsThinking } from './thinkingModes'
 
 export interface AgentPreset {
   type: AgentType
@@ -116,8 +117,8 @@ export function buildNativeConfigParts(input: NativeConfigParts): Record<string,
   if (input.model.trim()) config.model = input.model.trim()
   if (input.type === 'pi' || input.type === 'omp') {
     if (input.provider.trim()) config.provider = input.provider.trim()
-    if (input.thinking.trim()) config.thinking = input.thinking.trim()
   }
+  if (supportsThinking(input.type) && input.thinking.trim()) config.thinking = input.thinking.trim()
   if (input.type === 'acp') config.permission = input.permission || 'allow'
   config.approvalPolicy = input.approvalPolicy
   const args = parseArgs(input.argsText)

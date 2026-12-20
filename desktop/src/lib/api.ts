@@ -195,6 +195,10 @@ export class HubClient {
     })
   }
 
+  async deleteSession(sessionId: string): Promise<void> {
+    await this.request(`/api/v1/sessions/${encodeURIComponent(sessionId)}`, { method: 'DELETE' })
+  }
+
   async listTurns(sessionId: string, limit = 100, cursor = ''): Promise<Page<Turn>> {
     return this.request(
       `/api/v1/sessions/${encodeURIComponent(sessionId)}/turns?limit=${encodeURIComponent(String(limit))}&cursor=${encodeURIComponent(cursor)}`,

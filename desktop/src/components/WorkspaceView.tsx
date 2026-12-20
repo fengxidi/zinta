@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { PointerEvent as ReactPointerEvent } from 'react'
-import type { GitDiffFile, GitDiffSnapshot, GitMergeResult, GitWorktree, GitWorkspace, TurnChange } from '../types'
+import type { GitDiffFile, GitDiffSnapshot, GitMergeResult, GitWorktree, GitWorkspace, LocalSessionInfo, Session, TurnChange } from '../types'
 import {
   abortGitMerge,
   captureGitCheckpoint,
@@ -37,6 +37,10 @@ interface WorkspaceViewProps {
   requestPath?: string
   requestToken?: number
 }
+
+type SessionDeleteTarget =
+  | { kind: 'hub'; session: Session }
+  | { kind: 'native'; session: LocalSessionInfo }
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
@@ -128,14 +132,18 @@ export function WorkspaceView({ onQuickStart, requestPath, requestToken }: Works
   const [conversationChangedPaths, setConversationChangedPaths] = useState<Set<string>>(new Set())
   const [turnChanges, setTurnChanges] = useState<Record<string, TurnChange>>(loadTurnChanges)
   const [reviewBusy, setReviewBusy] = useState(false)
+  const [deleteTarget, setDeleteTarget] = useState<SessionDeleteTarget | null>(null)
   const agents = useAppStore((state) => state.agents)
   const selectedAgentId = useAppStore((state) => state.selectedAgentId)
   const sessions = useAppStore((state) => state.sessions)
   const nativeSessions = useAppStore((state) => state.nativeSessions)
   const activeSessionId = useAppStore((state) => state.activeSessionId)
+  const streaming = useAppStore((state) => state.streaming)
   const newSession = useAppStore((state) => state.newSession)
   const openSession = useAppStore((state) => state.openSession)
   const openNativeSession = useAppStore((state) => state.openNativeSession)
+  const deleteSession = useAppStore((state) => state.deleteSession)
+  const deleteNativeSession = useAppStore((state) => state.deleteNativeSession)
   const [leftPanelOpen, setLeftPanelOpen] = useState(() => window.localStorage.getItem(LEFT_PANEL_OPEN_KEY) !== '0')
   const [rightPanelOpen, setRightPanelOpen] = useState(() => window.localStorage.getItem(RIGHT_PANEL_OPEN_KEY) !== '0')
   const [rightPanelWidth, setRightPanelWidth] = useState(() => {
@@ -829,34 +837,58 @@ export function WorkspaceView({ onQuickStart, requestPath, requestToken }: Works
                     {ownsSessions && (
                       <div className="worktree-sessions" aria-label="当前分支会话">
                         {hubSessions.map((session) => (
-                          <button
-                            key={session.id}
-                            type="button"
-                            className={`worktree-session${activeSessionId === session.id ? ' active' : ''}`}
-                            onClick={() => {
-                              if (!active) selectWorktree(worktree)
-                              void openSession(session.id)
-                            }}
-                            title={session.title || '未命名会话'}
-                          >
-                            <span className="worktree-session-dot" />
-                            <span className="worktree-session-title">{session.title || '未命名会话'}</span>
-                          </button>
+                          <div key={session.id} className="worktree-session-row">
+                            <button
+                              type="button"
+                              className={`worktree-session${activeSessionId === session.id ? ' active' : ''}`}
+                              onClick={() => {
+                                if (!active) selectWorktree(worktree)
+                                void openSession(session.id)
+                              }}
+                              title={session.title || '未命名会话'}
+                            >
+                              <span className="worktree-session-dot" />
+                              <span className="worktree-session-title">{session.title || '未命名会话'}</span>
+                            </button>
+                            <button
+                              type="button"
+                              className="worktree-session-delete"
+                              onClick={() => setDeleteTarget({ kind: 'hub', session })}
+                              disabled={streaming && activeSessionId === session.id}
+                              title={streaming && activeSessionId === session.id ? '请先停止当前回复' : '删除会话'}
+                              aria-label={`删除会话 ${session.title || '未命名会话'}`}
+                            >
+                              <Icon name="trash" size={12} />
+                            </button>
+                          </div>
                         ))}
                         {nativeSessions.map((session) => (
-                          <button
-                            key={`native-${session.id}`}
-                            type="button"
-                            className={`worktree-session${activeNativeSessionId === session.id ? ' active' : ''}`}
-                            onClick={() => {
-                              if (!active) selectWorktree(worktree)
-                              void openNativeSession(session)
-                            }}
-                            title={session.title || session.id}
-                          >
-                            <span className="worktree-session-dot native" />
-                            <span className="worktree-session-title">{session.title || session.id}</span>
-                          </button>
+                          <div key={`native-${session.id}`} className="worktree-session-row">
+                            <button
+                              type="button"
+                              className={`worktree-session${activeNativeSessionId === session.id ? ' active' : ''}`}
+                              onClick={() => {
+                                if (!active) selectWorktree(worktree)
+                                void openNativeSession(session)
+                              }}
+                              title={session.title || session.id}
+                            >
+                              <span className="worktree-session-dot native" />
+                              <span className="worktree-session-title">{session.title || session.id}</span>
+                            </button>
+                            {session.deletable !== false && (
+                              <button
+                                type="button"
+                                className="worktree-session-delete"
+                                onClick={() => setDeleteTarget({ kind: 'native', session })}
+                                disabled={streaming && activeNativeSessionId === session.id}
+                                title={streaming && activeNativeSessionId === session.id ? '请先停止当前回复' : '删除本地会话'}
+                                aria-label={`删除会话 ${session.title || session.id}`}
+                              >
+                                <Icon name="trash" size={12} />
+                              </button>
+                            )}
+                          </div>
                         ))}
                       </div>
                     )}
@@ -1103,6 +1135,20 @@ export function WorkspaceView({ onQuickStart, requestPath, requestToken }: Works
           icon="merge"
           onClose={() => setMergeOpen(false)}
           onConfirm={submitMerge}
+        />
+      )}
+      {deleteTarget && (
+        <ConfirmDialog
+          title={deleteTarget.kind === 'native' ? '删除本地会话' : '删除会话'}
+          message={`确定删除${deleteTarget.kind === 'native' ? '本地会话' : ''}“${deleteTarget.session.title || '未命名会话'}”吗？`}
+          detail={deleteTarget.kind === 'native'
+            ? '该 Agent 的本地会话文件将被永久删除，无法恢复。'
+            : '会话内容和执行记录将被永久删除，无法恢复。'}
+          confirmLabel="删除会话"
+          onClose={() => setDeleteTarget(null)}
+          onConfirm={() => deleteTarget.kind === 'native'
+            ? deleteNativeSession(deleteTarget.session)
+            : deleteSession(deleteTarget.session.id)}
         />
       )}
     </div>

@@ -75,6 +75,13 @@ func (d *driver) Validate(cfg adapter.Config) error {
 			return errors.New(`claudecode: approvalPolicy must be "ask", "ai", or "never"`)
 		}
 	}
+	if thinking := cfg.String("thinking", ""); thinking != "" {
+		switch thinking {
+		case "low", "medium", "high", "max":
+		default:
+			return errors.New(`claudecode: thinking must be "low", "medium", "high", or "max"`)
+		}
+	}
 	return nil
 }
 
@@ -187,6 +194,7 @@ func (d *driver) ChatStream(ctx context.Context, cfg adapter.Config, req adapter
 			args = append(args, "--model", model)
 		}
 	}
+	args = append(args, claudeThinkingArgs(cfg)...)
 	if req.NativeSessionID != "" {
 		// --resume has an optional value; join it so a session identifier
 		// beginning with a dash cannot become a second CLI option.
@@ -276,6 +284,13 @@ func (d *driver) ChatStream(ctx context.Context, cfg adapter.Config, req adapter
 			yield(adapter.Event{Type: protocol.EventError, Text: "claudecode: " + adapter.Truncate(msg, 2000), SessionID: sessionID})
 		}
 	}, nil
+}
+
+func claudeThinkingArgs(cfg adapter.Config) []string {
+	if thinking := cfg.String("thinking", ""); thinking != "" {
+		return []string{"--effort", thinking}
+	}
+	return nil
 }
 
 func claudeMCPArgs(req adapter.ChatRequest) []string {

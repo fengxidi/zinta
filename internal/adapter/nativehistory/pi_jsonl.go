@@ -71,6 +71,67 @@ func LoadPiStyleHistory(roots []string, sessionID string) ([]protocol.Event, err
 	return []protocol.Event{}, nil
 }
 
+// DeletePiStyleSession removes a Pi/OMP JSONL conversation and the optional
+// companion artifact directory used by newer OMP releases.
+func DeletePiStyleSession(roots []string, sessionID string) error {
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" || filepath.Base(sessionID) != sessionID {
+		return fmt.Errorf("invalid session id")
+	}
+	removed := false
+	for _, root := range roots {
+		refs, err := WalkFiles(root, ".jsonl")
+		if err != nil {
+			continue
+		}
+		for _, ref := range refs {
+			if piStyleFileSessionID(ref.Path) != sessionID {
+				continue
+			}
+			if err := removePiStyleSessionFile(ref.Path); err != nil {
+				return err
+			}
+			removed = true
+		}
+	}
+	if !removed {
+		for _, root := range roots {
+			refs, err := WalkFiles(root, ".jsonl")
+			if err != nil {
+				continue
+			}
+			for _, ref := range refs {
+				info, _, err := parsePiStyleFile(ref.Path, false)
+				if err != nil || info.ID != sessionID {
+					continue
+				}
+				if err := removePiStyleSessionFile(ref.Path); err != nil {
+					return err
+				}
+				removed = true
+			}
+		}
+	}
+	if !removed {
+		return fmt.Errorf("session %q not found", sessionID)
+	}
+	return nil
+}
+
+func removePiStyleSessionFile(path string) error {
+	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	companion := strings.TrimSuffix(path, ".jsonl")
+	if companion == path {
+		return nil
+	}
+	if stat, err := os.Stat(companion); err == nil && stat.IsDir() {
+		return os.RemoveAll(companion)
+	}
+	return nil
+}
+
 func parsePiStyleFile(path string, includeEvents bool) (adapter.SessionInfo, []protocol.Event, error) {
 	info := adapter.SessionInfo{}
 	events := make([]protocol.Event, 0)

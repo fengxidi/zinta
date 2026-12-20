@@ -250,6 +250,19 @@ func TestBuildArgs(t *testing.T) {
 	}
 }
 
+func TestBuildArgsWithThinking(t *testing.T) {
+	t.Parallel()
+	cfg := mapConfig(map[string]any{
+		"model":    "gpt-5.4",
+		"thinking": "high",
+	})
+	got := (&driver{}).buildArgs(cfg, adapter.ChatRequest{Prompt: "hello"})
+	want := []string{"-c", `model_reasoning_effort="high"`, "exec", "--json", "--model", "gpt-5.4", "-"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("args = %v, want %v", got, want)
+	}
+}
+
 func mapConfig(raw map[string]any) adapter.Config {
 	return adapter.Config{Raw: raw}
 }

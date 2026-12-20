@@ -20,6 +20,7 @@ import {
 } from '../../lib/projectGroups'
 import { AGENT_PRESETS, buildNativeConfig, defaultQuickAgent, presetFor, validateQuickAgent } from '../../lib/agentPresets'
 import { useAgentModels } from '../../lib/agentModels'
+import { supportsThinking, withCurrentThinking } from '../../lib/thinkingModes'
 import { useAppStore } from '../../store/useAppStore'
 import { Icon } from '../Icon'
 import { Modal } from '../Modal'
@@ -60,6 +61,7 @@ export function InlineAgentCreateFields({ input, runnerAvailable, onChange }: In
   )
   const { models, loading, error, refresh } = useAgentModels(input.type, discoveryConfig, runnerAvailable)
   const supportsAiApproval = input.type === 'codex' || input.type === 'claudecode'
+  const thinkingChoices = withCurrentThinking(input.type, input.thinking)
 
   const changeType = (type: AgentType) => {
     const nextPreset = presetFor(type)
@@ -93,9 +95,11 @@ export function InlineAgentCreateFields({ input, runnerAvailable, onChange }: In
       </label>
       <label>工作目录<input value={input.workdir} onChange={event => onChange({ workdir: event.target.value })} placeholder="/work/projects/agent" /></label>
     </div>
-    {(input.type === 'pi' || input.type === 'omp') && <div className="project-form-grid project-form-grid-2">
-      <label>Provider<input value={input.provider} onChange={event => onChange({ provider: event.target.value })} /></label>
-      <label>Thinking<input value={input.thinking} onChange={event => onChange({ thinking: event.target.value })} /></label>
+    {supportsThinking(input.type) && <div className={input.type === 'pi' || input.type === 'omp' ? 'project-form-grid project-form-grid-2' : ''}>
+      {(input.type === 'pi' || input.type === 'omp') && <label>Provider<input value={input.provider} onChange={event => onChange({ provider: event.target.value })} /></label>}
+      <label>思考模式<select value={input.thinking} onChange={event => onChange({ thinking: event.target.value })}>
+        {thinkingChoices.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
+      </select></label>
     </div>}
     <label>描述<input value={input.description} onChange={event => onChange({ description: event.target.value })} placeholder="这个 Agent 负责什么？" /></label>
   </div>

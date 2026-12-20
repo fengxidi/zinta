@@ -71,6 +71,13 @@ func (d *driver) Validate(cfg adapter.Config) error {
 			return errors.New(`opencode: approvalPolicy must be "ask" or "never" (no native AI reviewer)`)
 		}
 	}
+	if thinking := cfg.String("thinking", ""); thinking != "" {
+		switch thinking {
+		case "minimal", "low", "medium", "high", "max":
+		default:
+			return errors.New(`opencode: thinking must be "minimal", "low", "medium", "high", or "max"`)
+		}
+	}
 	return nil
 }
 
@@ -231,6 +238,9 @@ func (d *driver) buildArgs(cfg adapter.Config, req adapter.ChatRequest, isOpenco
 	}
 	if model := cfg.String("model", ""); model != "" {
 		args = append(args, "--model", model)
+	}
+	if thinking := cfg.String("thinking", ""); thinking != "" && isOpencode {
+		args = append(args, "--variant", thinking)
 	}
 	if req.NativeSessionID != "" && isOpencode {
 		args = append(args, "--session", req.NativeSessionID)

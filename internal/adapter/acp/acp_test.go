@@ -25,6 +25,7 @@ mode = sys.argv[1] if len(sys.argv) > 1 else "basic"
 next_id = 900
 mcp_seen = False
 selected_model = ""
+selected_effort = ""
 
 model_options = [{
     "id": "model",
@@ -37,6 +38,19 @@ model_options = [{
         {"value": "openwebui/gemini-4-carbon", "name": "Gemini 4 Carbon"},
     ],
 }]
+
+effort_option = {
+    "id": "effort",
+    "name": "Reasoning effort",
+    "category": "thought_level",
+    "type": "select",
+    "currentValue": "medium",
+    "options": [
+        {"value": "low", "name": "Low"},
+        {"value": "medium", "name": "Medium"},
+        {"value": "high", "name": "High"},
+    ],
+}
 
 def send(obj):
     sys.stdout.write(json.dumps(obj) + "\n")
@@ -85,7 +99,7 @@ def elicitation(sid):
             return "elicitation:" + str((result.get("content") or {}).get("value", result.get("action", "?")))
 
 def prompt(sid, mid):
-    global mcp_seen, selected_model
+    global mcp_seen, selected_model, selected_effort
     if mode == "permission":
         chunk = permission(sid)
     elif mode == "elicitation":
@@ -96,6 +110,8 @@ def prompt(sid, mid):
         chunk = "hello "
     if selected_model:
         chunk = "model:" + selected_model + " "
+    if selected_effort:
+        chunk = "effort:" + selected_effort + " " + chunk
     send({"jsonrpc": "2.0", "method": "session/update",
           "params": {"sessionId": sid, "update": {"sessionUpdate": "agent_message_chunk",
                                                   "content": {"type": "text", "text": chunk}}}})
@@ -133,7 +149,7 @@ while True:
         if mode == "mcp" and not mcp_seen:
             err(mid, -32602, "missing MCP binding")
             continue
-        reply(mid, {"sessionId": "sess-new", "configOptions": model_options})
+        reply(mid, {"sessionId": "sess-new", "configOptions": model_options + [effort_option]})
     elif method == "session/load":
         if mode == "no-load":
             err(mid, -32601, "session/load not supported")
@@ -158,7 +174,7 @@ while True:
                           "params": {"sessionId": msg["params"]["sessionId"], "update": {
                               "sessionUpdate": "agent_message_chunk", "messageId": "a-many",
                               "content": {"type": "text", "text": "x"}}}})
-            reply(mid, {"configOptions": model_options})
+            reply(mid, {"configOptions": model_options + [effort_option]})
     elif method == "session/list":
         reply(mid, {"sessions": [{"sessionId": "sess-old", "title": "Old work",
                                   "cwd": msg["params"]["cwd"],
@@ -167,6 +183,8 @@ while True:
         params = msg.get("params") or {}
         if params.get("configId") == "model":
             selected_model = params.get("value", "")
+        elif params.get("configId") == "effort":
+            selected_effort = params.get("value", "")
         reply(mid, {"configOptions": model_options})
     elif method == "session/prompt":
         prompt(msg["params"]["sessionId"], mid)
@@ -300,6 +318,16 @@ func TestChatStreamSelectsConfiguredModel(t *testing.T) {
 	last = assertTerminal(t, events)
 	if last.Type != protocol.EventResult || last.SessionID != "sess-old" || last.Text != "model:openwebui/gemini-4-carbon from acp" {
 		t.Fatalf("resumed terminal = %+v", last)
+	}
+}
+
+func TestChatStreamSelectsConfiguredThinking(t *testing.T) {
+	cfg, _ := fakeConfig(t, "")
+	cfg.Raw["thinking"] = "high"
+	events := stream(t, cfg, adapter.ChatRequest{Prompt: "hi"})
+	last := assertTerminal(t, events)
+	if last.Type != protocol.EventResult || last.Text != "effort:high hello from acp" {
+		t.Fatalf("terminal = %+v", last)
 	}
 }
 

@@ -2,6 +2,7 @@ package opencode
 
 import (
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -176,6 +177,19 @@ func TestValidateRejectsShellMeta(t *testing.T) {
 	}
 	if err := d.Validate(mapConfig(map[string]any{"args": []any{"hello;world"}})); err == nil {
 		t.Fatal("expected shell meta in args to be rejected")
+	}
+	if err := d.Validate(mapConfig(map[string]any{"thinking": "extreme"})); err == nil {
+		t.Fatal("expected unsupported thinking level to be rejected")
+	}
+}
+
+func TestBuildArgsWithThinking(t *testing.T) {
+	t.Parallel()
+	cfg := mapConfig(map[string]any{"model": "openai/gpt-5", "thinking": "high"})
+	got := (&driver{}).buildArgs(cfg, adapter.ChatRequest{Prompt: "hello"}, true)
+	want := []string{"run", "--format", "json", "--model", "openai/gpt-5", "--variant", "high", "hello"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("args = %v, want %v", got, want)
 	}
 }
 
