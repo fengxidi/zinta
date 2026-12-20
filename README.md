@@ -171,8 +171,9 @@ claude mcp add --transport http registry https://hub.example.com/mcp \
 - 本地工作区：同时管理多个本地项目及其 Git Worktree、按文件树查看项目变更和带行号的单文件/全部 Diff、懒加载浏览项目目录与 Git 状态，并可在 Worktree 中打开真实 PTY 终端或直接启动 Agent。
 - 并行对比：让多个在线 Agent 同时处理同一提示，在独立卡片中查看流式结果、工具输出和审批，并可打开各自会话或 Worktree Diff。
 - 群聊：选择 2–4 位成员分两轮讨论，由主持人整理共识、分歧和行动建议；支持默认的纯文本隔离模式和显式的“允许工具”模式，调度在 Hub 侧执行，刷新或重连后仍可恢复。
+- 项目组：一个长期项目可管理多个远程或本地 Git 仓库，并可先只配置负责人；负责人必须选择已有 Agent 或新建负责人；其他 Agent 可选择已有实例，或在项目组创建阶段新建独立审查 Agent / 开发 Agent，填写类型、Binary、模型、工作目录和描述。负责人确认需求后提出团队与任务计划，人确认后才创建新 Agent 并派发任务。项目组先配置统一工作目录，新增开发 Agent 默认继承但可修改；每条开发负责项只负责一个仓库，同一 Agent 多仓库由人添加多条负责项，并按项目子路径隔离；经过负责人和独立审查 Agent 双层审查、Git 合并和验证环境部署后，由人完成功能验收。
 
-详细环境要求、构建命令和当前限制见 [桌面端 README](desktop/README.md)，基础架构见 [桌面端设计文档](docs/superpowers/specs/2026-12-17-desktop-app-design.md)，本地工作区与并行对比设计见 [桌面端本地工作台设计](docs/superpowers/specs/2026-12-18-desktop-workbench-design.md)，群聊实现见 [多 Agent 群聊设计](docs/superpowers/specs/2026-12-18-group-agent-discussion-design.md)。
+详细环境要求、构建命令和当前限制见 [桌面端 README](desktop/README.md)，基础架构见 [桌面端设计文档](docs/superpowers/specs/2026-12-17-desktop-app-design.md)，本地工作区与并行对比设计见 [桌面端本地工作台设计](docs/superpowers/specs/2026-12-18-desktop-workbench-design.md)，群聊实现见 [多 Agent 群聊设计](docs/superpowers/specs/2026-12-18-group-agent-discussion-design.md)，项目组实现见 [项目组与需求编排设计](docs/superpowers/specs/2026-12-19-project-group-orchestration-design.md)。
 
 ## 构建与测试
 
@@ -191,7 +192,7 @@ make desktop-dev # 启动 Tauri 桌面端开发模式
 
 - [中文使用文档](docs/usage.md) — 完整的 CLI、MCP、Web 管理面板、适配器、脚本化和故障排查说明。
 - [English user guide](docs/usage.en.md)
-- [桌面端使用文档](desktop/docs/usage.md) — 按功能页说明对话、群聊、并行对比、工作区、Agents、设置与 API Keys。
+- [桌面端使用文档](desktop/docs/usage.md) — 按功能页说明对话、群聊、项目组、并行对比、工作区、Agents、设置与 API Keys。
 - [部署与运维](docs/deployment.md) — Hub、Runner、Docker、Kubernetes、TLS、认证和备份配置。
 - [技术设计](docs/technical-design.md) — 架构、协议、数据模型、适配器和安全设计。
 - [Web 管理面板设计](docs/frontend-design.md)
@@ -201,3 +202,4 @@ make desktop-dev # 启动 Tauri 桌面端开发模式
 - [桌面端设计](docs/superpowers/specs/2026-12-17-desktop-app-design.md)
 - [桌面端本地工作区与并行对比设计](docs/superpowers/specs/2026-12-18-desktop-workbench-design.md)
 - [多 Agent 群聊与主题讨论设计](docs/superpowers/specs/2026-12-18-group-agent-discussion-design.md)
+- [项目组与需求编排设计](docs/superpowers/specs/2026-12-19-project-group-orchestration-design.md)

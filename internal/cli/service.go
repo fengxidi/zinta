@@ -115,6 +115,7 @@ func (a *app) hubCmd() *cobra.Command {
 				RateLimiter:      rateLimiter,
 				Debug:            a.debug,
 				Logger:           log,
+				WorkspaceRoot:    filepath.Join(dataDir, "projects"),
 				MCPHandler:       mcpHandler,
 				UIHandler:        hubui.Handler(),
 				GitHubOAuth:      githubOAuthConfig(ghClientID, ghClientSecret),
@@ -124,6 +125,9 @@ func (a *app) hubCmd() *cobra.Command {
 			defer api.Close()
 			if err := api.RecoverDiscussions(ctx); err != nil {
 				return fmt.Errorf("recover discussions: %w", err)
+			}
+			if err := api.RecoverProjects(ctx); err != nil {
+				return fmt.Errorf("recover project groups: %w", err)
 			}
 
 			srv := &http.Server{

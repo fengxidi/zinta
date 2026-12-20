@@ -4,6 +4,8 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -11,6 +13,7 @@ import (
 	"agentregistry/internal/chatrunner"
 	"agentregistry/internal/discussion"
 	"agentregistry/internal/hubws"
+	"agentregistry/internal/project"
 	"agentregistry/internal/protocol"
 	"agentregistry/internal/store"
 )
@@ -18,13 +21,15 @@ import (
 // Server is the hub's HTTP surface: REST, the runner channel, MCP and admin
 // endpoints (design §7, §8).
 type Server struct {
-	discussions *discussion.Service
-	st          store.Store
-	hub         *hubws.Hub
-	chat        *chatrunner.Service
-	mcp         http.Handler
-	ui          http.Handler
-	log         *slog.Logger
+	discussions          *discussion.Service
+	projects             *project.Service
+	projectMonitorCancel context.CancelFunc
+	st                   store.Store
+	hub                  *hubws.Hub
+	chat                 *chatrunner.Service
+	mcp                  http.Handler
+	ui                   http.Handler
+	log                  *slog.Logger
 
 	oauth *oauthHub // nil = no external login providers enabled
 
@@ -53,12 +58,14 @@ type Options struct {
 	// ExternalURL is the hub's trusted public URL (e.g. https://hub.corp.example).
 	// When set, it overrides Host-header-based URL derivation to prevent
 	// Host-header injection in OAuth callbacks.
-	ExternalURL string
-	Debug       bool
-	Logger      *slog.Logger
-	MCPHandler  http.Handler
+	ExternalURL   string
+	WorkspaceRoot string
+	Debug         bool
+	Logger        *slog.Logger
+	MCPHandler    http.Handler
 	// UIHandler serves the embedded management console under /ui/ (optional).
-	UIHandler http.Handler
+	UIHandler      http.Handler
+	ProjectService *project.Service
 	// GitHubOAuth enables GitHub login when ClientID is set (optional).
 	GitHubOAuth *GitHubOAuth
 	// OIDCOAuth enables generic OIDC login (Keycloak et al.) when set (optional).
@@ -107,6 +114,24 @@ func New(st store.Store, hub *hubws.Hub, chat *chatrunner.Service, opts Options)
 		}
 	}
 	s.discussions = discussion.New(st, chat, discussion.Options{ValidateAgent: s.validateDiscussionAgent, AllowTurn: s.limiter.Allow, Logger: log})
+	workspaceRoot := opts.WorkspaceRoot
+	if strings.TrimSpace(workspaceRoot) == "" {
+		workspaceRoot = filepath.Join(os.TempDir(), "agent-registry-projects")
+	}
+	if opts.ProjectService != nil {
+		s.projects = opts.ProjectService
+	} else {
+		s.projects = project.New(st, chat, project.Options{
+			Git: project.NewCommandGit(workspaceRoot), Deploy: &project.WebhookDeploy{}, Logger: log,
+			ValidateAgent: func(ctx context.Context, userID, agentID string, allowTools bool) error {
+				return s.validateDiscussionAgent(ctx, userID, protocol.Agent{ID: agentID}, allowTools)
+			},
+			AllowTurn: s.limiter.Allow,
+		})
+	}
+	monitorCtx, monitorCancel := context.WithCancel(context.Background())
+	s.projectMonitorCancel = monitorCancel
+	go s.projects.RunMonitor(monitorCtx, time.Minute)
 	return s
 }
 
@@ -162,6 +187,28 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /api/v1/discussions/{id}/cancel", s.authUser(s.handleCancelDiscussion))
 	mux.Handle("POST /api/v1/discussions/{id}/resume", s.authUser(s.handleResumeDiscussion))
 	mux.Handle("POST /api/v1/discussions/{id}/executions/{executionId}/retry", s.authUser(s.handleRetryDiscussion))
+
+	// Project groups and requirements.
+	mux.Handle("POST /api/v1/project-groups", s.authUser(s.handleCreateProjectGroup))
+	mux.Handle("GET /api/v1/project-groups", s.authUser(s.handleListProjectGroups))
+	mux.Handle("GET /api/v1/project-groups/{id}", s.authUser(s.handleGetProjectGroup))
+	mux.Handle("PATCH /api/v1/project-groups/{id}", s.authUser(s.handlePatchProjectGroup))
+	mux.Handle("POST /api/v1/project-groups/{id}/archive", s.authUser(s.handleArchiveProjectGroup))
+	mux.Handle("DELETE /api/v1/project-groups/{id}", s.authUser(s.handleDeleteProjectGroup))
+	mux.Handle("GET /api/v1/project-groups/{id}/requirements", s.authUser(s.handleListProjectRequirements))
+	mux.Handle("POST /api/v1/project-groups/{id}/requirements", s.authUser(s.handleStartProjectRequirement))
+	mux.Handle("GET /api/v1/project-requirements/{id}", s.authUser(s.handleGetProjectRequirement))
+	mux.Handle("POST /api/v1/project-requirements/{id}/messages", s.authUser(s.handleProjectRequirementMessage))
+	mux.Handle("POST /api/v1/project-requirements/{id}/confirm-spec", s.authUser(s.handleConfirmProjectSpec))
+	mux.Handle("PUT /api/v1/project-requirements/{id}/plan", s.authUser(s.handleUpdateProjectPlan))
+	mux.Handle("POST /api/v1/project-requirements/{id}/confirm-plan", s.authUser(s.handleConfirmProjectPlan))
+	mux.Handle("POST /api/v1/project-requirements/{id}/disagreement", s.authUser(s.handleProjectDisagreement))
+	mux.Handle("POST /api/v1/project-requirements/{id}/verify", s.authUser(s.handleVerifyProjectRequirement))
+	mux.Handle("POST /api/v1/project-requirements/{id}/cancel", s.authUser(s.handleCancelProjectRequirement))
+	mux.Handle("POST /api/v1/project-requirements/{id}/tasks/{taskId}/cancel", s.authUser(s.handleCancelProjectTask))
+	mux.Handle("POST /api/v1/project-requirements/{id}/tasks/{taskId}/cancel-attempt", s.authUser(s.handleCancelProjectAttempt))
+	mux.Handle("POST /api/v1/project-requirements/{id}/tasks/{taskId}/retry", s.authUser(s.handleRetryProjectTask))
+	mux.Handle("POST /api/v1/project-requirements/{id}/conflict-fixer", s.authUser(s.handleAssignProjectConflictFixer))
 
 	// Sessions.
 	mux.Handle("POST /api/v1/sessions", s.authUser(s.handleCreateSession))

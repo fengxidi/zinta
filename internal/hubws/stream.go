@@ -84,6 +84,12 @@ type EndResult struct {
 	Message string
 }
 
+// ExecuteOptions controls optional per-turn behavior on the runner channel.
+type ExecuteOptions struct {
+	Discussion bool
+	Workdir    string
+}
+
 // Wait blocks until the turn terminates (runner end frame, runner loss or a
 // hub-side forced termination).
 func (s *Stream) Wait() EndResult {
@@ -117,7 +123,17 @@ func (s *Stream) Approve(approvalID string, decision protocol.ApprovalDecision, 
 // its event stream. Cancelling ctx sends a cancel frame; a hard deadline
 // force-finishes so the waiter can never leak.
 func (h *Hub) Execute(ctx context.Context, ag protocol.Agent, sessionID, prompt, nativeSession string, timeout time.Duration, mcp *protocol.MCPBinding, discussion ...bool) (*Stream, error) {
-	pure := len(discussion) > 0 && discussion[0]
+	opts := ExecuteOptions{}
+	if len(discussion) > 0 {
+		opts.Discussion = discussion[0]
+	}
+	return h.ExecuteWithOptions(ctx, ag, sessionID, prompt, nativeSession, timeout, mcp, opts)
+}
+
+// ExecuteWithOptions sends one turn and optionally requests a workdir override
+// on the runner host. Pure discussion turns never receive a workdir override.
+func (h *Hub) ExecuteWithOptions(ctx context.Context, ag protocol.Agent, sessionID, prompt, nativeSession string, timeout time.Duration, mcp *protocol.MCPBinding, opts ExecuteOptions) (*Stream, error) {
+	pure := opts.Discussion
 	c := h.connFor(ag.ID)
 	if c == nil {
 		return nil, fmt.Errorf("%w: agent %q has no runner connection", protocol.ErrOffline, ag.Name)
@@ -164,7 +180,11 @@ func (h *Hub) Execute(ctx context.Context, ag protocol.Agent, sessionID, prompt,
 		SessionID:       sessionID,
 		Prompt:          prompt,
 		NativeSessionID: nativeSession,
+		Workdir:         opts.Workdir,
 		DeadlineAt:      &deadline,
+	}
+	if pure {
+		f.Workdir = ""
 	}
 	if mcp != nil && mcp.URL != "" {
 		f.MCPURL = mcp.URL

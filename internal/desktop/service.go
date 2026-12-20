@@ -104,12 +104,17 @@ func runLocal(parent context.Context, cfg Config, out io.Writer, log *slog.Logge
 		MaxAgentsPerUser: 50,
 		RateLimiter:      rateLimiter,
 		Logger:           log,
+		WorkspaceRoot:    filepath.Join(cfg.DataDir, "projects"),
 		MCPHandler:       mcpHandler,
 	})
 	defer api.Close()
 	if err := api.RecoverDiscussions(ctx); err != nil {
 		_ = ln.Close()
 		return fmt.Errorf("recover discussions: %w", err)
+	}
+	if err := api.RecoverProjects(ctx); err != nil {
+		_ = ln.Close()
+		return fmt.Errorf("recover project groups: %w", err)
 	}
 
 	srv := &http.Server{Handler: api.Handler(), ReadHeaderTimeout: 10 * time.Second}

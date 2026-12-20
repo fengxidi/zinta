@@ -30,7 +30,7 @@ import {
 
 type Mode = 'local' | 'remote'
 export type HistoryStorage = 'sqlite' | 'memory'
-type PageName = 'groups' | 'chat' | 'compare' | 'workspace' | 'agents' | 'settings'
+type PageName = 'groups' | 'projects' | 'chat' | 'compare' | 'workspace' | 'agents' | 'settings'
 export type SettingsTab = 'general' | 'service' | 'remote' | 'keys' | 'logs'
 type ServiceState = 'idle' | 'starting' | 'ready' | 'error'
 

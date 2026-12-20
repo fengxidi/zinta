@@ -11,6 +11,7 @@ import { QuickStartDialog } from './components/QuickStartDialog'
 import { ConnectionDialog } from './components/ConnectionDialog'
 import { WorkspaceView } from './components/WorkspaceView'
 import { GroupChatView } from './components/GroupChatView'
+import { ProjectGroupsView } from './components/ProjectGroupsView'
 import { CompareView } from './components/CompareView'
 
 const SIDEBAR_COLLAPSED_KEY = 'agent-registry.desktop.sidebar.collapsed'
@@ -125,6 +126,7 @@ export function App() {
         <main className="page-content">
           {page === 'chat' && <ChatView onQuickStart={() => openQuickStart()} />}
           {page === 'groups' && <GroupChatView />}
+          {page === 'projects' && <ProjectGroupsView />}
           {page === 'compare' && (
             <CompareView
               onQuickStart={() => openQuickStart()}

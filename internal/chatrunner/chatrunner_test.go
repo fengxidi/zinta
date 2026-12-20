@@ -258,7 +258,8 @@ func TestDecideApprovalChecksTurnOwner(t *testing.T) {
 }
 
 type mcpCaptureDriver struct {
-	got chan *protocol.MCPBinding
+	got     chan *protocol.MCPBinding
+	workdir chan string
 }
 
 func (d *mcpCaptureDriver) Name() string                  { return "mcp-capture" }
@@ -269,8 +270,11 @@ func (d *mcpCaptureDriver) Detect(context.Context, adapter.Config) (adapter.Dete
 func (d *mcpCaptureDriver) Capabilities() adapter.Capabilities {
 	return adapter.Capabilities{Streaming: true}
 }
-func (d *mcpCaptureDriver) ChatStream(_ context.Context, _ adapter.Config, req adapter.ChatRequest) (iter.Seq[adapter.Event], error) {
+func (d *mcpCaptureDriver) ChatStream(_ context.Context, cfg adapter.Config, req adapter.ChatRequest) (iter.Seq[adapter.Event], error) {
 	d.got <- req.MCP
+	if d.workdir != nil {
+		d.workdir <- cfg.String("workdir", "")
+	}
 	return func(yield func(adapter.Event) bool) {
 		yield(adapter.Event{Type: protocol.EventResult, Text: "ok"})
 	}, nil
@@ -316,6 +320,64 @@ func TestHTTPDirectTurnReceivesMCPBinding(t *testing.T) {
 		}
 	default:
 		t.Fatal("adapter did not receive MCP binding")
+	}
+}
+
+func TestProjectWorkdirOverrideAndSessionIsolation(t *testing.T) {
+	t.Parallel()
+	typeName := protocol.NewID("project-http")
+	driver := &mcpCaptureDriver{got: make(chan *protocol.MCPBinding, 2), workdir: make(chan string, 2)}
+	adapter.Register(typeName, func(adapter.Config) (adapter.Driver, error) { return driver, nil })
+
+	ctx := context.Background()
+	st := store.NewMem()
+	svc := New(st, nil, nil)
+	now := protocol.Now()
+	user := protocol.User{ID: "u-project", Name: "project", CreatedAt: now}
+	agent := protocol.Agent{
+		ID: "ag-project", Name: "project-agent", OwnerID: user.ID, Type: typeName,
+		Conn:   protocol.Conn{Mode: protocol.ConnModeHTTP, Native: map[string]any{"workdir": "/configured"}},
+		Status: protocol.StatusOnline, CreatedAt: now, UpdatedAt: now,
+	}
+	if err := st.CreateUser(ctx, user); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CreateAgent(ctx, agent); err != nil {
+		t.Fatal(err)
+	}
+	group := protocol.ProjectGroup{ID: "pg1", OwnerUserID: user.ID, Name: "Project", Status: protocol.ProjectGroupStatusActive, Version: 1, CreatedAt: now, UpdatedAt: now}
+	if err := st.CreateProjectGroup(ctx, group); err != nil {
+		t.Fatal(err)
+	}
+	req := protocol.ProjectRequirement{ID: "pr1", GroupID: group.ID, OwnerUserID: user.ID, Title: "R", Status: protocol.RequirementStatusExecuting, Version: 1, CreatedAt: now, UpdatedAt: now}
+	if _, _, err := st.CreateProjectRequirement(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+	sess := protocol.Session{ID: "ps1", AgentID: agent.ID, UserID: user.ID, Status: protocol.SessionActive, CreatedAt: now, UpdatedAt: now}
+	if err := st.CreateSession(ctx, sess); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.LinkProjectSession(ctx, sess.ID, req.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, _, err := svc.Start(ctx, Request{User: user, Agent: agent, Prompt: "private", SessionID: sess.ID}); !errors.Is(err, protocol.ErrConflict) {
+		t.Fatalf("private turn into project session err=%v", err)
+	}
+	stream, _, err := svc.Start(ctx, Request{User: user, Agent: agent, Prompt: "task", SessionID: sess.ID, Project: true, AllowTools: true, Workdir: "/task/worktree"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state := stream.Wait(); state.Status != protocol.TurnDone {
+		t.Fatalf("project turn state=%+v", state)
+	}
+	select {
+	case got := <-driver.workdir:
+		if got != "/task/worktree" {
+			t.Fatalf("workdir=%q", got)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("adapter did not receive workdir override")
 	}
 }
 

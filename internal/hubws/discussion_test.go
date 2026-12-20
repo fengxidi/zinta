@@ -109,6 +109,42 @@ func TestDiscussionFrameJSONDefault(t *testing.T) {
 	}
 }
 
+func TestExecuteOptionsCarryWorkdir(t *testing.T) {
+	h := New(nil, nil, 1)
+	c := &conn{hub: h, runnerID: "runner", adapterCaps: map[string]protocol.Caps{"mock": {Streaming: true}}}
+	ag := protocol.Agent{ID: "agent", Name: "mock", Type: "mock"}
+	h.agentConn[ag.ID] = c
+	accepted := make(chan *websocket.Conn, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ws, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+		if err == nil {
+			accepted <- ws
+		}
+	}))
+	defer server.Close()
+	peer, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Close()
+	c.ws = <-accepted
+	defer c.ws.Close()
+	stream, err := h.ExecuteWithOptions(context.Background(), ag, "session", "prompt", "", time.Second, nil, ExecuteOptions{Workdir: "/work/task"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = peer.SetReadDeadline(time.Now().Add(time.Second))
+	var f protocol.Frame
+	if err := peer.ReadJSON(&f); err != nil {
+		t.Fatal(err)
+	}
+	if f.Workdir != "/work/task" {
+		t.Fatalf("workdir frame=%+v", f)
+	}
+	h.routeEnd(c, &protocol.Frame{RequestID: f.RequestID, Kind: protocol.EndKindTurn})
+	_ = stream.Wait()
+}
+
 func TestHubSupportsDiscussionReportsRunnerCapability(t *testing.T) {
 	agent := protocol.Agent{ID: "a", Name: "claude", Type: "claudecode"}
 	h := New(nil, nil, 1)

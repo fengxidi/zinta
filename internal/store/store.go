@@ -159,6 +159,24 @@ type Store interface {
 	ActiveDiscussions(ctx context.Context) ([]protocol.Discussion, error)
 	DiscussionSession(ctx context.Context, sessionID string) (bool, error)
 
+	// Project groups and requirements. The group row owns membership,
+	// repositories and environments; each requirement owns its tasks, messages,
+	// reviews and deployment records. Active requirements occupy the group's
+	// single active slot until accepted or canceled.
+	CreateProjectGroup(ctx context.Context, g protocol.ProjectGroup) error
+	ProjectGroupByID(ctx context.Context, id string) (protocol.ProjectGroup, error)
+	ListProjectGroups(ctx context.Context, userID string, limit int, cursor string) (protocol.Page[protocol.ProjectGroup], error)
+	SaveProjectGroup(ctx context.Context, g protocol.ProjectGroup, expectedVersion int) error
+	DeleteProjectGroup(ctx context.Context, id string) error
+	CreateProjectRequirement(ctx context.Context, r protocol.ProjectRequirement) (protocol.ProjectRequirement, bool, error)
+	ProjectRequirementByID(ctx context.Context, id string) (protocol.ProjectRequirement, error)
+	ProjectRequirementByIdempotency(ctx context.Context, ownerID, groupID, key string) (protocol.ProjectRequirement, error)
+	ListProjectRequirements(ctx context.Context, groupID string, limit int, cursor string) (protocol.Page[protocol.ProjectRequirement], error)
+	SaveProjectRequirement(ctx context.Context, r protocol.ProjectRequirement, expectedVersion int) error
+	ActiveProjectRequirements(ctx context.Context) ([]protocol.ProjectRequirement, error)
+	LinkProjectSession(ctx context.Context, sessionID, requirementID string) error
+	ProjectSession(ctx context.Context, sessionID string) (bool, error)
+
 	// Close releases the underlying resources.
 	Close() error
 }

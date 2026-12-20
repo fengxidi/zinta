@@ -168,8 +168,9 @@ The repository includes an independent Tauri 2 desktop client that does not reus
 - Local workspace: open multiple local Git projects, manage each project's worktrees, inspect file-tree changes and line-numbered diffs, browse project files with Git decorations, merge branches, open a real PTY terminal, and launch an agent directly in a worktree.
 - Parallel comparison: run the same prompt on multiple online agents, inspect independent streaming results, tool output, and approvals, then open each full session or worktree diff.
 - Group discussions: select 2–4 agents for independent analysis, cross-review, and a moderated conclusion with preserved disagreements and action items. Choose the default text-only isolation mode or an explicit tools-enabled mode; scheduling stays on the Hub and survives client reconnects.
+- Project groups: one long-lived project can own multiple remote or local Git repositories and may start with only a leader. The leader must be selected from existing agents or newly created by a human; non-leader agents can reuse existing agents or create a new reviewer/developer agent while creating the project group, with type, binary, model, workdir, approval policy, description, and an auto-generated editable name. After requirement clarification, the leader proposes a team plus task plan; only after human confirmation are proposed agents created, added to the group, and dispatched. A project-level unified workspace root is configured first and inherited by new developer agents with per-agent overrides; each developer assignment owns one repository, while a human can add multiple assignments for the same agent with separate project subpaths. The leader collects leader and independent-reviewer approval, merges through Hub-managed Git operations, deploys a verification branch, and leaves final functional acceptance to a human.
 
-See the [desktop README](desktop/README.md) for build prerequisites and limitations, the [desktop design](docs/superpowers/specs/2026-12-17-desktop-app-design.md) for the base architecture, and the [Desktop workbench design](docs/superpowers/specs/2026-12-18-desktop-workbench-design.md) for local worktrees and parallel comparison, and the [group discussion design](docs/superpowers/specs/2026-12-18-group-agent-discussion-design.md) for server-coordinated discussions.
+See the [desktop README](desktop/README.md) for build prerequisites and limitations, the [desktop design](docs/superpowers/specs/2026-12-17-desktop-app-design.md) for the base architecture, the [Desktop workbench design](docs/superpowers/specs/2026-12-18-desktop-workbench-design.md) for local worktrees and parallel comparison, the [group discussion design](docs/superpowers/specs/2026-12-18-group-agent-discussion-design.md) for server-coordinated discussions, and the [project group design](docs/superpowers/specs/2026-12-19-project-group-orchestration-design.md) for requirement orchestration.
 
 ## Build and Test
 
@@ -188,7 +189,7 @@ Run `make help` for Docker, Kubernetes image, frontend development, and other ta
 
 - [English user guide](docs/usage.en.md) — Complete CLI, MCP, web console, adapter, scripting, and troubleshooting instructions.
 - [中文使用文档](docs/usage.md)
-- [Desktop user guide (Chinese)](desktop/docs/usage.md) — Per-feature instructions for Chat, Groups, Parallel Compare, Workspace, Agents, and Settings/API Keys.
+- [Desktop user guide (Chinese)](desktop/docs/usage.md) — Per-feature instructions for Chat, Groups, Project Groups, Parallel Compare, Workspace, Agents, and Settings/API Keys.
 - [Deployment and operations](docs/deployment.md) — Hub, runner, Docker, Kubernetes, TLS, authentication, and backup configuration.
 - [Technical design](docs/technical-design.md) — Architecture, protocols, data model, adapters, and security.
 - [Web console design](docs/frontend-design.md)
@@ -197,3 +198,4 @@ Run `make help` for Docker, Kubernetes image, frontend development, and other ta
 - [Private-agent sharing design](docs/user-sharing-design.md)
 - [Desktop application design](docs/superpowers/specs/2026-12-17-desktop-app-design.md)
 - [Desktop local workbench and parallel comparison design](docs/superpowers/specs/2026-12-18-desktop-workbench-design.md)
+- [Project group and requirement orchestration design](docs/superpowers/specs/2026-12-19-project-group-orchestration-design.md)

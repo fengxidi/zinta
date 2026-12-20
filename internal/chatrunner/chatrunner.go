@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"sync"
 	"time"
 	"unicode/utf8"
@@ -65,8 +66,10 @@ func New(st store.Store, hub *hubws.Hub, log *slog.Logger) *Service {
 
 // Request describes one turn to start.
 type Request struct {
-	Discussion bool // group-owned discussion turn; keeps its session private to the discussion
-	AllowTools bool // discussion member may use the normal tool/MCP execution path
+	Discussion bool   // group-owned discussion turn; keeps its session private to the discussion
+	AllowTools bool   // discussion member may use the normal tool/MCP execution path
+	Project    bool   // project-group turn; its session is private to the project requirement
+	Workdir    string // optional per-turn working directory override (agent worktree)
 	User       protocol.User
 	Agent      protocol.Agent
 	Prompt     string
@@ -232,20 +235,27 @@ func (s *Stream) restoreApproval(approvalID string) {
 // A retried request carrying the same Idempotency-Key replays its original
 // turn (replayed=true) instead of starting a second one (design §7.1.6).
 func (s *Service) Start(ctx context.Context, req Request) (*Stream, bool, error) {
-	if req.SessionID != "" && !req.Discussion {
-		linked, err := s.st.DiscussionSession(ctx, req.SessionID)
-		if err != nil {
-			return nil, false, fmt.Errorf("store: discussion session lookup: %w", err)
-		}
-		if linked {
-			return nil, false, fmt.Errorf("%w: discussion sessions cannot accept private turns", protocol.ErrConflict)
-		}
-	}
 	if req.Discussion && !req.AllowTools {
 		if ok, reason := adapter.DiscussionSupport(req.Agent); !ok {
 			return nil, false, fmt.Errorf("%w: %s", protocol.ErrAdapter, reason)
 		}
 		req.MCP = nil
+	}
+	if req.SessionID != "" {
+		discussionLinked, err := s.st.DiscussionSession(ctx, req.SessionID)
+		if err != nil {
+			return nil, false, fmt.Errorf("store: discussion session lookup: %w", err)
+		}
+		if discussionLinked && (req.Project || (!req.Project && !req.Discussion)) {
+			return nil, false, fmt.Errorf("%w: scoped sessions cannot accept private turns", protocol.ErrConflict)
+		}
+		projectLinked, err := s.st.ProjectSession(ctx, req.SessionID)
+		if err != nil {
+			return nil, false, fmt.Errorf("store: project session lookup: %w", err)
+		}
+		if projectLinked && ((!req.Project && !req.Discussion) || (req.Discussion && !req.Project)) {
+			return nil, false, fmt.Errorf("%w: scoped sessions cannot accept private turns", protocol.ErrConflict)
+		}
 	}
 	keyHash := ""
 	if req.IdempotencyKey != "" {
@@ -507,7 +517,7 @@ func (s *Service) dispatch(ctx context.Context, req Request, session protocol.Se
 		events, err := s.dispatchHTTP(ctx, req, session)
 		return events, nil, err
 	}
-	stream, err := s.hub.Execute(ctx, req.Agent, session.ID, req.Prompt, session.NativeSessionID, agentTimeout(req.Agent), req.MCP, pure)
+	stream, err := s.hub.ExecuteWithOptions(ctx, req.Agent, session.ID, req.Prompt, session.NativeSessionID, agentTimeout(req.Agent), req.MCP, hubws.ExecuteOptions{Discussion: pure, Workdir: req.Workdir})
 	if err != nil {
 		return nil, nil, err
 	}
@@ -555,7 +565,14 @@ func mcpBindingForAgent(binding *protocol.MCPBinding, agent protocol.Agent) *pro
 
 // dispatchHTTP runs a http-direct agent in the hub process (design §6.5).
 func (s *Service) dispatchHTTP(ctx context.Context, req Request, session protocol.Session) (<-chan protocol.Event, error) {
-	cfg := adapter.Config{Raw: req.Agent.Conn.Native}
+	native := maps.Clone(req.Agent.Conn.Native)
+	if req.Workdir != "" {
+		if native == nil {
+			native = map[string]any{}
+		}
+		native["workdir"] = req.Workdir
+	}
+	cfg := adapter.Config{Raw: native}
 	drv, err := adapter.Open(req.Agent.Type, cfg)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", protocol.ErrAdapter, err)

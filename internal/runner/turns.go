@@ -3,6 +3,7 @@ package runner
 import (
 	"context"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"strings"
 	"time"
@@ -10,6 +11,18 @@ import (
 	"agentregistry/internal/adapter"
 	"agentregistry/internal/protocol"
 )
+
+func nativeForTurn(la localAgent, workdir string) map[string]any {
+	native := maps.Clone(la.Native)
+	if workdir == "" {
+		return native
+	}
+	if native == nil {
+		native = map[string]any{}
+	}
+	native["workdir"] = workdir
+	return native
+}
 
 // agentGate serializes invocations of one agent without blocking other
 // agents on the same Runner. refs includes both active and queued turns.
@@ -176,14 +189,15 @@ func (r *Runner) execTurn(ctx context.Context, c *wsConn, f protocol.Frame, gate
 		endError("agent is not claimed by this runner")
 		return
 	}
+	native := nativeForTurn(la, f.Workdir)
 	if f.Discussion {
-		ag := protocol.Agent{Type: la.Type, Conn: protocol.Conn{Mode: protocol.ConnModeWS, Native: la.Native}}
+		ag := protocol.Agent{Type: la.Type, Conn: protocol.Conn{Mode: protocol.ConnModeWS, Native: native}}
 		if ok, reason := adapter.DiscussionSupport(ag); !ok {
 			endError(reason)
 			return
 		}
 	}
-	cfg := adapter.Config{Raw: la.Native}
+	cfg := adapter.Config{Raw: native}
 	drv, err := r.driverFor(f.AgentName, la)
 	if err != nil {
 		endError(err.Error())

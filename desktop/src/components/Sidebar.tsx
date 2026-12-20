@@ -10,6 +10,7 @@ interface SidebarProps {
 const navItems = [
   { id: 'chat', label: '对话', icon: 'chat' },
   { id: 'groups', label: '群聊', icon: 'agents' },
+  { id: 'projects', label: '项目组', icon: 'workspace' },
   { id: 'compare', label: '并行对比', icon: 'compare' },
   { id: 'workspace', label: '工作区', icon: 'workspace' },
   { id: 'agents', label: 'Agents', icon: 'agents' },

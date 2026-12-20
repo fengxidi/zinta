@@ -14,11 +14,14 @@ import (
 // MemStore is an in-memory Store used by unit tests, the e2e suite and the
 // in-process hub. It mirrors mysql.go semantics, not performance.
 type MemStore struct {
-	mu                 sync.RWMutex
-	groups             map[string]protocol.GroupConversation
-	discussions        map[string]protocol.Discussion
-	discussionEvents   map[string][]protocol.DiscussionEvent
-	discussionSessions map[string]map[string]struct{}
+	mu                  sync.RWMutex
+	groups              map[string]protocol.GroupConversation
+	discussions         map[string]protocol.Discussion
+	discussionEvents    map[string][]protocol.DiscussionEvent
+	discussionSessions  map[string]map[string]struct{}
+	projectGroups       map[string]protocol.ProjectGroup
+	projectRequirements map[string]protocol.ProjectRequirement
+	projectSessions     map[string]string // sessionID -> requirementID
 
 	users    map[string]protocol.User
 	userName map[string]string // name -> id
@@ -48,21 +51,24 @@ type MemStore struct {
 // NewMem returns an empty in-memory store.
 func NewMem() *MemStore {
 	return &MemStore{
-		groups:             map[string]protocol.GroupConversation{},
-		discussions:        map[string]protocol.Discussion{},
-		discussionEvents:   map[string][]protocol.DiscussionEvent{},
-		discussionSessions: map[string]map[string]struct{}{},
-		users:              map[string]protocol.User{},
-		userName:           map[string]string{},
-		keys:               map[string]protocol.APIKey{},
-		keyHash:            map[string]string{},
-		agents:             map[string]protocol.Agent{},
-		agentName:          map[string]string{},
-		shares:             map[string]map[string]protocol.AgentShare{},
-		sessions:           map[string]protocol.Session{},
-		turns:              map[string]protocol.Turn{},
-		turnEvents:         map[string][]protocol.TurnEvent{},
-		idem:               map[string]protocol.IdempotencyRecord{},
+		groups:              map[string]protocol.GroupConversation{},
+		discussions:         map[string]protocol.Discussion{},
+		discussionEvents:    map[string][]protocol.DiscussionEvent{},
+		discussionSessions:  map[string]map[string]struct{}{},
+		projectGroups:       map[string]protocol.ProjectGroup{},
+		projectRequirements: map[string]protocol.ProjectRequirement{},
+		projectSessions:     map[string]string{},
+		users:               map[string]protocol.User{},
+		userName:            map[string]string{},
+		keys:                map[string]protocol.APIKey{},
+		keyHash:             map[string]string{},
+		agents:              map[string]protocol.Agent{},
+		agentName:           map[string]string{},
+		shares:              map[string]map[string]protocol.AgentShare{},
+		sessions:            map[string]protocol.Session{},
+		turns:               map[string]protocol.Turn{},
+		turnEvents:          map[string][]protocol.TurnEvent{},
+		idem:                map[string]protocol.IdempotencyRecord{},
 
 		oauthClients: map[string]protocol.OAuthClient{},
 		oauthCodes:   map[string]protocol.OAuthCode{},

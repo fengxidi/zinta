@@ -7,6 +7,7 @@ import { THEME_OPTIONS, themeOption } from '../lib/themes'
 const titles: Record<string, { title: string; subtitle: string }> = {
   chat: { title: '对话', subtitle: '与本机或远程 Agent 持续沟通' },
   groups: { title: '群聊', subtitle: '成员独立分析、分轮评议与主持人总结' },
+  projects: { title: '项目组', subtitle: '负责人拆解需求、多 Agent 实施、独立审查与人工验证' },
   compare: { title: '并行对比', subtitle: '让多个 Agent 同时处理同一提示并比较结果' },
   workspace: { title: '工作区', subtitle: '本地 Git Worktree、Diff、合并与真实 PTY 终端' },
   agents: { title: 'Agents', subtitle: '管理当前可见的 Agent 与本地快捷启动' },

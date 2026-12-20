@@ -146,6 +146,20 @@ func TestConnectionLossCancelsActiveAndQueuedTurns(t *testing.T) {
 	}
 }
 
+func TestWorkdirOverrideDoesNotMutateAgentConfig(t *testing.T) {
+	la := localAgent{Native: map[string]any{"workdir": "/configured", "model": "x"}}
+	effective := nativeForTurn(la, "/agent-worktree")
+	if effective["workdir"] != "/agent-worktree" || effective["model"] != "x" {
+		t.Fatalf("effective config=%v", effective)
+	}
+	if la.Native["workdir"] != "/configured" {
+		t.Fatalf("agent config mutated=%v", la.Native)
+	}
+	if got := nativeForTurn(la, ""); got["workdir"] != "/configured" {
+		t.Fatalf("empty override changed config=%v", got)
+	}
+}
+
 type approvalTestDriver struct {
 	mcp chan *protocol.MCPBinding
 }

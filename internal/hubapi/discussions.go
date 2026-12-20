@@ -16,8 +16,18 @@ import (
 // RecoverDiscussions must run after the store has settled interrupted turns.
 func (s *Server) RecoverDiscussions(ctx context.Context) error { return s.discussions.Recover(ctx) }
 
-// Close stops discussion scheduling before its backing store is closed.
-func (s *Server) Close() { s.discussions.Close() }
+// Close stops server-owned orchestration before its backing store is closed.
+func (s *Server) Close() {
+	if s.projectMonitorCancel != nil {
+		s.projectMonitorCancel()
+	}
+	if s.discussions != nil {
+		s.discussions.Close()
+	}
+	if s.projects != nil {
+		s.projects.Close()
+	}
+}
 
 func (s *Server) ownDiscussion(r *http.Request) (protocol.Discussion, error) {
 	d, err := s.st.DiscussionByID(r.Context(), r.PathValue("id"))

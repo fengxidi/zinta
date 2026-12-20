@@ -89,6 +89,9 @@ func Open(ctx context.Context, dsn string) (*MySQL, error) {
 		&protocol.GroupConversation{},
 		&protocol.Discussion{},
 		&protocol.DiscussionEvent{},
+		&protocol.ProjectGroup{},
+		&protocol.ProjectRequirement{},
+		&projectSessionReference{},
 	); err != nil {
 		sqlDB.Close()
 		return nil, fmt.Errorf("store: auto-migrate: %w", err)

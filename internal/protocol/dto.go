@@ -324,6 +324,7 @@ type RunnerClaims struct {
 // (design §7.1.8). A false field means "do not use this feature".
 type HubCapabilities struct {
 	GroupDiscussions bool `json:"groupDiscussions"` // durable server-coordinated group conversations
+	ProjectGroups    bool `json:"projectGroups"`    // persistent project-group orchestration
 	TurnEvents       bool `json:"turnEvents"`       // durable turns: replay/attach/cancel
 	Idempotency      bool `json:"idempotency"`      // Idempotency-Key on message endpoints
 	Cancellation     bool `json:"cancellation"`     // POST /turns/{id}/cancel
@@ -338,6 +339,7 @@ type HubCapabilities struct {
 func DefaultHubCapabilities() HubCapabilities {
 	return HubCapabilities{
 		GroupDiscussions: true,
+		ProjectGroups:    true,
 		TurnEvents:       true,
 		Idempotency:      true,
 		Cancellation:     true,

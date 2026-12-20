@@ -423,7 +423,20 @@ agentctl register my-opencode --type opencode --visibility public \
 
 更多交互说明见 [桌面端 README](../desktop/README.md#群聊与主题讨论)，数据模型与状态规则见 [群聊设计](superpowers/specs/2026-12-18-group-agent-discussion-design.md)。
 
-## 12. 相关文档
+## 12. 项目组与需求编排
+
+桌面端侧栏「项目组」用于长期迭代一个项目；一个项目可包含多个 Git 仓库：
+
+1. 由人创建项目组，为每个仓库选择远程地址或本地 Git 路径（本地路径可由桌面端选择目录）、配置默认/集成分支、负责人、开发负责项和独立审查 Agent；项目组还必须配置验证环境及部署 webhook。项目组可以先只配置负责人；负责人必须选择已有 Agent 或新建负责人；其他 Agent 既可选择已有 Agent，也可新建独立审查 Agent / 新建开发 Agent，填写类型、Binary、模型、工作目录、审批策略和描述，名称自动生成且可编辑，保存时通过 QuickStart / Runner 创建。项目组先配置统一工作目录，新增开发 Agent 时默认继承该目录但可单独修改；一条开发负责项只绑定一个 Agent 和一个仓库，同一 Agent 多仓库由人添加多条负责项；每条负责项配置项目子路径，Hub 按 Agent 工作目录与项目子路径计算最终长期 worktree 路径。
+2. 人创建需求并与负责人讨论。负责人只负责澄清、团队与任务提案、派发、审查和汇总，不写代码；人确认最终需求说明后，负责人生成“团队 + 任务计划”提案，仍必须由人确认后才会创建新 Agent 并派发。
+3. 开发 Agent 在自己的长期 `(Agent, Repository)` worktree（Agent 工作目录 + 项目子路径）中工作，按任务切出独立分支并推送到统一远程仓库；Hub 不使用共享目录，只操作远程分支并运行人配置的只读检查。
+4. 任务完成后由负责人和独立审查 Agent 依次审查；独立审查只与负责人沟通，可要求返工。双方意见不一致时由人裁决。合并冲突由人重新指定其他有仓库权限的开发 Agent 修复，负责人不会直接修改代码。
+5. 已批准任务合并到集成分支并创建验证分支，Hub 触发项目组部署 webhook。人访问验证环境完成功能验证；通过即验收，驳回后回到负责人返工规划。
+6. 运行中支持无进展预警/停滞处理、每个任务最多 2 次自动重试以及人工取消任务或需求；等待人工、审批或依赖不计入停滞。已推送分支保留用于审计。
+
+详细设计、API 与实施边界见 [项目组与需求编排设计](superpowers/specs/2026-12-19-project-group-orchestration-design.md)。
+
+## 13. 相关文档
 
 - 部署与运维:[deployment.md](deployment.md)
 - 登录认证设计:[github-auth-design.md](github-auth-design.md) / [oidc-auth-design.md](oidc-auth-design.md)

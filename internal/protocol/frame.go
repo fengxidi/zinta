@@ -78,6 +78,7 @@ type Frame struct {
 	SessionID       string     `json:"sessionId,omitempty"`
 	Prompt          string     `json:"prompt,omitempty"`
 	NativeSessionID string     `json:"nativeSessionId,omitempty"`
+	Workdir         string     `json:"workdir,omitempty"`
 	MCPURL          string     `json:"mcpUrl,omitempty"`
 	MCPToken        string     `json:"mcpToken,omitempty"`
 	MCPAgentID      string     `json:"mcpAgentId,omitempty"`

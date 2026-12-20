@@ -6,6 +6,7 @@ import { Markdown } from './Markdown'
 const DOC_ICONS: Record<FeatureDocId, IconName> = {
   chat: 'chat',
   groups: 'agents',
+  projects: 'workspace',
   compare: 'compare',
   workspace: 'workspace',
   agents: 'terminal',

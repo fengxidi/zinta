@@ -1,4 +1,5 @@
 import type { GroupConfig, GroupConversation, GroupCapability, Discussion, DiscussionInput, DiscussionEvent, DiscussionEnd } from './discussion'
+import type { ProjectAgentProposal, ProjectGroup, ProjectGroupConfig, ProjectRequirement, ProjectTask } from './projectGroups'
 import { NDJSONBuffer } from './ndjson'
 import type {
   Agent,
@@ -377,6 +378,67 @@ export class HubClient {
       }
       return end
     } finally { signal.removeEventListener('abort', abort); reader.releaseLock() }
+  }
+
+  async listProjectGroups(cursor = ''): Promise<Page<ProjectGroup>> {
+    return this.request(`/api/v1/project-groups?limit=100&cursor=${encodeURIComponent(cursor)}`)
+  }
+  async getProjectGroup(id: string): Promise<ProjectGroup> {
+    return this.request(`/api/v1/project-groups/${encodeURIComponent(id)}`)
+  }
+  async createProjectGroup(config: ProjectGroupConfig): Promise<ProjectGroup> {
+    return this.request('/api/v1/project-groups', { method: 'POST', body: JSON.stringify(config) })
+  }
+  async updateProjectGroup(group: ProjectGroup, config: ProjectGroupConfig): Promise<ProjectGroup> {
+    return this.request(`/api/v1/project-groups/${encodeURIComponent(group.id)}`, { method: 'PATCH', body: JSON.stringify({ ...config, version: group.version }) })
+  }
+  async archiveProjectGroup(group: ProjectGroup): Promise<ProjectGroup> {
+    return this.request(`/api/v1/project-groups/${encodeURIComponent(group.id)}/archive`, { method: 'POST', body: JSON.stringify({ version: group.version }) })
+  }
+  async deleteProjectGroup(id: string): Promise<void> {
+    await this.request(`/api/v1/project-groups/${encodeURIComponent(id)}`, { method: 'DELETE' })
+  }
+  async listProjectRequirements(groupId: string, cursor = ''): Promise<Page<ProjectRequirement>> {
+    return this.request(`/api/v1/project-groups/${encodeURIComponent(groupId)}/requirements?limit=100&cursor=${encodeURIComponent(cursor)}`)
+  }
+  async createProjectRequirement(groupId: string, prompt: string, idempotencyKey: string): Promise<ProjectRequirement> {
+    return this.request(`/api/v1/project-groups/${encodeURIComponent(groupId)}/requirements`, { method: 'POST', body: JSON.stringify({ prompt, idempotencyKey }) })
+  }
+  async getProjectRequirement(id: string): Promise<ProjectRequirement> {
+    return this.request(`/api/v1/project-requirements/${encodeURIComponent(id)}`)
+  }
+  async sendProjectRequirementMessage(id: string, content: string): Promise<ProjectRequirement> {
+    return this.request(`/api/v1/project-requirements/${encodeURIComponent(id)}/messages`, { method: 'POST', body: JSON.stringify({ content }) })
+  }
+  async confirmProjectSpec(id: string, spec: string, acceptanceCriteria: string[]): Promise<ProjectRequirement> {
+    return this.request(`/api/v1/project-requirements/${encodeURIComponent(id)}/confirm-spec`, { method: 'POST', body: JSON.stringify({ spec, acceptanceCriteria }) })
+  }
+  async updateProjectPlan(id: string, summary: string, tasks: ProjectTask[], agents: ProjectAgentProposal[] = []): Promise<ProjectRequirement> {
+    return this.request(`/api/v1/project-requirements/${encodeURIComponent(id)}/plan`, { method: 'PUT', body: JSON.stringify({ summary, tasks, agents }) })
+  }
+  async confirmProjectPlan(id: string): Promise<ProjectRequirement> {
+    return this.request(`/api/v1/project-requirements/${encodeURIComponent(id)}/confirm-plan`, { method: 'POST', body: '{}' })
+  }
+  async resolveProjectDisagreement(id: string, taskId: string, decision: string, notes: string): Promise<ProjectRequirement> {
+    return this.request(`/api/v1/project-requirements/${encodeURIComponent(id)}/disagreement`, { method: 'POST', body: JSON.stringify({ taskId, decision, notes }) })
+  }
+  async verifyProjectRequirement(id: string, passed: boolean, notes: string, failedItems: string[]): Promise<ProjectRequirement> {
+    return this.request(`/api/v1/project-requirements/${encodeURIComponent(id)}/verify`, { method: 'POST', body: JSON.stringify({ passed, notes, failedItems }) })
+  }
+  async cancelProjectRequirement(id: string): Promise<ProjectRequirement> {
+    return this.request(`/api/v1/project-requirements/${encodeURIComponent(id)}/cancel`, { method: 'POST', body: '{}' })
+  }
+  async cancelProjectTask(id: string, taskId: string): Promise<ProjectRequirement> {
+    return this.request(`/api/v1/project-requirements/${encodeURIComponent(id)}/tasks/${encodeURIComponent(taskId)}/cancel`, { method: 'POST', body: '{}' })
+  }
+  async cancelProjectAttempt(id: string, taskId: string): Promise<ProjectRequirement> {
+    return this.request(`/api/v1/project-requirements/${encodeURIComponent(id)}/tasks/${encodeURIComponent(taskId)}/cancel-attempt`, { method: 'POST', body: '{}' })
+  }
+  async retryProjectTask(id: string, taskId: string): Promise<ProjectRequirement> {
+    return this.request(`/api/v1/project-requirements/${encodeURIComponent(id)}/tasks/${encodeURIComponent(taskId)}/retry`, { method: 'POST', body: '{}' })
+  }
+  async assignProjectConflictFixer(id: string, agentId: string): Promise<ProjectRequirement> {
+    return this.request(`/api/v1/project-requirements/${encodeURIComponent(id)}/conflict-fixer`, { method: 'POST', body: JSON.stringify({ agentId }) })
   }
 
   async listKeys(): Promise<ApiKey[]> {

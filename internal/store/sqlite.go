@@ -84,6 +84,9 @@ func OpenSQLite(ctx context.Context, path string) (*SQLite, error) {
 		&protocol.GroupConversation{},
 		&protocol.Discussion{},
 		&protocol.DiscussionEvent{},
+		&protocol.ProjectGroup{},
+		&protocol.ProjectRequirement{},
+		&projectSessionReference{},
 	); err != nil {
 		_ = sqlDB.Close()
 		return nil, fmt.Errorf("store: sqlite auto-migrate: %w", err)

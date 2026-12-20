@@ -8,11 +8,11 @@ describe('DocsDialog', () => {
   it('opens directly on the current feature and lists all feature guides', () => {
     const html = renderToStaticMarkup(<DocsDialog page="workspace" onClose={() => undefined} />)
     expect(html).toContain('aria-label="功能文档目录"')
-    for (const title of ['对话', '群聊', '并行对比', '工作区', 'Agents', '设置与 API Keys']) {
+    for (const title of ['对话', '群聊', '项目组', '并行对比', '工作区', 'Agents', '设置与 API Keys']) {
       expect(html).toContain(title)
     }
     expect(html).toContain('aria-current="page"')
     expect(html).toContain('Worktree')
-    expect(html).toContain('4 / 6')
+    expect(html).toContain('5 / 7')
   })
 })

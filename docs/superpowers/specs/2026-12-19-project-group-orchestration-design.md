@@ -1,7 +1,7 @@
 # Agent 项目组与需求编排设计
 
 日期：2026-12-19  
-状态：设计确认稿，作为本轮实施依据。
+状态：首版已实现并通过自动化验证；真实 MySQL、真实模型/多主机 Runner、真实部署平台和原生 Tauri 人工联调待在对应环境执行。
 
 ## 1. 目标
 
@@ -17,11 +17,11 @@
 | 执行方式 | 固定轮次的讨论 Turn | 有依赖、重试、审查、返工和部署的工作流 |
 | 产物 | 结论文本 | Git 分支、提交、测试结果、部署版本和验收记录 |
 
-目标不是完全无人值守，而是让负责人承担拆分、派发、协调、审查和汇总，人保留需求确认、计划确认、冲突决策和功能验收权。
+目标不是完全无人值守，而是让负责人承担团队与任务提案、拆分、派发、协调、审查和汇总，人保留需求确认、团队与计划确认、冲突决策和功能验收权。
 
 ## 2. 非目标
 
-- 不允许负责人或开发 Agent 自行新增、移除项目成员，也不允许自行授予仓库权限。
+- 负责人只能提出新增开发 Agent 或独立审查 Agent 的团队提案；提案必须经人确认后才能创建并加入项目组。负责人不能创建第二个负责人、移除成员或自行授予仓库权限。
 - 不允许负责人写业务代码；负责人只能通过 Hub 的受控 Git 服务读取仓库、运行只读检查、创建任务分支和合并已批准分支。
 - 不自动创建远程 Git 仓库；远程仓库由人创建并配置访问权限。
 - 首版不自动部署生产环境；部署环境由人配置，默认只面向验证/预发环境。
@@ -35,7 +35,7 @@ ProjectGroup 1 ── 1 Project
 Project       1 ── N Repository
 Project       1 ── N Requirement（持续迭代）
 ProjectGroup  1 ── 1 Leader Agent
-ProjectGroup  1 ── N Developer Agent（每人绑定可用 Repository）
+ProjectGroup  1 ── N Developer Assignment（每条绑定 1 个 Agent + 1 个 Repository）
 ProjectGroup  1 ── 1 Independent Reviewer Agent
 Requirement   1 ── N Task
 Task          1 ── 1 Repository
@@ -45,17 +45,18 @@ Agent × Repository ── 1 个长期复用 worktree（位于 Agent 所在环�
 - **项目组**：一个长期团队，只对应一个项目。
 - **项目**：一个可持续迭代的交付容器，可以包含多个仓库/子项目/工作包；中途加需求时，可新增一个仓库作为当前项目的一部分。
 - **仓库**：必须有统一远程 Git remote；Hub 和所有 Agent 通过该 remote 交换代码。
-- **成员**：由人添加、移除和修改；每个成员必须关联一个 Agent、一个角色和（开发人员）仓库绑定。
+- **成员**：由人添加、移除和修改。一条开发负责项只关联一个 Agent 和一个仓库；同一 Agent 需要负责多个仓库时，由人再添加一条开发负责项。
 - **需求**：人提交的一次迭代目标；需求先形成确认单，再形成任务计划。
 - **任务**：只指向一个仓库、一个开发 Agent、一个任务分支；任务可以依赖其他任务。
-- **Worktree**：每个 `Agent × Repository` 一个长期复用目录；同一 Agent 在同一个仓库同一时刻只执行一个任务。
+- **Worktree**：每个 `Agent × Repository` 一个长期复用目录；同一 Agent 的多个仓库共用该 Agent 的工作目录，并按项目子路径隔离；新增开发 Agent 默认继承项目统一工作目录，但可覆盖；同一 Agent 在同一个仓库同一时刻只执行一个任务。
 
 ## 4. 角色与权限
 
 ### 4.1 人
 
 - 创建、编辑、归档、删除项目组。
-- 添加/移除负责人、开发 Agent、独立审查 Agent，配置其仓库访问和 worktree 路径。
+- 添加/移除负责人、开发 Agent、独立审查 Agent，配置其仓库访问和 worktree 路径。负责人必须选择已有 Agent 或新建负责人，不能由负责人提案自动创建；独立审查和开发 Agent 可以直接选择已有 Agent，也可以选择类型、模型、Binary、审批策略和工作目录后自动创建。同一 Agent 需要负责多个仓库时，由人分别添加多条开发负责项。
+- 项目组可以先只配置负责人；其余成员在需求规划阶段由负责人提出，人确认后再创建或加入。
 - 创建远程仓库，提供仓库远程 URL、默认分支和集成分支。
 - 与负责人讨论需求，确认最终需求说明。
 - 编辑并确认任务计划。
@@ -67,13 +68,13 @@ Agent × Repository ── 1 个长期复用 worktree（位于 Agent 所在环�
 ### 4.2 负责人 Agent
 
 - 与人类澄清需求，形成需求确认单。
-- 在确认需求后生成任务计划，按仓库、依赖和开发人员拆分任务。
+- 在确认需求后生成“团队 + 任务计划”提案：可以复用现有 Agent，也可以提议创建新的开发 Agent 或独立审查 Agent，但不能提议创建或替换负责人；负责人始终由人选择或创建。
 - 只能把任务派给当前有该仓库绑定的开发人员。
 - 通知开发人员开始、返工、处理冲突或接收消息。
 - 基于 Hub 提供的仓库证据、diff 和检查结果进行审查和汇总。
 - 通过受控 Git 服务创建任务分支、读取状态、运行只读检查、合并已批准分支。
 - 不能写业务代码；合并冲突需要改代码时必须停下并交给人重新指定其他 Agent。
-- 不能增加成员、修改仓库或授予权限；缺少能力时只能提出请求。
+- 新 Agent 只能写入团队提案；必须经人确认后，才由桌面端 QuickStart / Runner 真正创建并加入项目组。负责人不能修改仓库或授予权限。
 
 ### 4.3 开发 Agent
 
@@ -102,16 +103,23 @@ Agent × Repository ── 1 个长期复用 worktree（位于 Agent 所在环�
 
 每个仓库至少包含：
 
-- `id`、`name`、`remoteUrl`。
+- `id`、`name`，以及 `remoteUrl` 或 `localPath` 二选一。
 - `defaultBranch`（首次克隆使用）。
 - `integrationBranch`（任务分支基线和审查合并目标，默认 `main`）。
 - 可选 `checks`：由人配置的只读检查命令（可执行文件 + 参数数组），由 Hub 在集成分支/任务分支上运行。
-- 可选 `worktreeRoot`：仅作说明，不参与 Hub 文件访问；实际 worktree 路径保存在成员仓库绑定中。
+- 仓库本身不保存 Agent 工作区路径；工作区路径保存在每条开发负责项的仓库绑定中。
+
+`remoteUrl` 模式用于跨机器/远程 Agent：Hub 在自身工作区维护集成 clone，Agent 通过远程分支交付。`localPath` 模式用于 Hub 可直接访问的本机 Git 仓库：路径必须是已存在的 Git 仓库；Hub 直接操作本地分支引用和临时 detached worktree，不 clone 到 Hub 工作区。本地模式下，集成分支不能正被已有 worktree 检出，否则合并会被拒绝并提示切换 worktree 或改用远程地址。同一仓库不能同时填写两种来源。
 
 ### 5.2 Worktree 规则
 
 - Worktree 归属于 `(Agent, Repository)` 并长期复用。
-- 人添加开发成员时配置该成员对每个仓库的 worktree 路径；负责人/审查 Agent 不配置 worktree。
+- 一条开发负责项只绑定一个仓库。同一 Agent 需要负责多个仓库时，由人添加多条开发负责项；同一 `(Agent, Repository)` 不允许重复负责。
+- 项目组先配置一个统一工作目录 `ProjectGroup.workspaceRoot`。新增开发 Agent 时默认继承该目录，仍可针对 Agent 修改为独立的 `RepoBinding.workspaceRoot`。
+- 每条开发负责项配置一个项目子路径 `projectSubpath`，最终 `worktreePath = join(Agent 工作目录, projectSubpath)`。同一 Agent 的多条负责项必须使用同一个 Agent 工作目录，用不同 `projectSubpath` 区分项目/仓库。
+- `projectSubpath` 必须是相对路径，不允许绝对路径、空路径段或 `.`、`..` 路径穿越；同一项目组内最终 `worktreePath` 必须唯一，避免不同 Agent 或不同负责项共用目录。
+- 旧版只保存完整 `worktreePath` 的数据继续兼容读取；编辑保存时界面会拆分为 Agent 工作目录和项目子路径，服务端也可以根据 `workspaceRoot` 与 `projectSubpath` 重新计算 `worktreePath`。
+- 负责人/审查 Agent 不配置 worktree。
 - 开发 Agent 开始新任务前必须 `git fetch`，保证 worktree 干净，并从远端创建/切换任务分支。
 - 任务分支由 Hub 的 Git 服务创建并推送到 remote；开发 Agent 只需 fetch/checkout 同一分支、实现、提交、push。
 - 返工复用原任务分支并追加提交，不强制推送（禁止 force-push）。
@@ -186,20 +194,36 @@ clarifying
    - `acceptanceCriteria[]`
 5. 确认后需求进入 `planning`，Hub 启动负责人规划 Turn。
 
-### 6.2 计划生成与确认
+### 6.2 团队与计划生成、确认
 
-负责人规划 Turn 接收项目仓库、开发成员、仓库绑定和需求确认单，返回严格 JSON：
+负责人规划 Turn 接收项目仓库、统一工作目录、现有团队成员、仓库绑定和需求确认单，返回严格 JSON：
 
 ```json
 {
   "summary": "计划说明",
+  "agents": [
+    {
+      "id": "new-dev-1",
+      "role": "developer",
+      "existingAgentId": "",
+      "name": "obs-pdp-dev",
+      "type": "codex",
+      "model": "",
+      "binary": "",
+      "approvalPolicy": "ask",
+      "description": "负责 OBS PDP 后端开发",
+      "repositoryId": "repo-id",
+      "projectSubpath": "obs-pdp",
+      "workspaceRoot": ""
+    }
+  ],
   "tasks": [
     {
       "id": "T1",
       "title": "任务标题",
       "description": "实现内容",
       "repositoryId": "repo-id",
-      "assigneeAgentId": "agent-id",
+      "assigneeAgentId": "new-dev-1",
       "dependsOn": [],
       "acceptanceCriteria": ["验收项"]
     }
@@ -207,15 +231,24 @@ clarifying
 }
 ```
 
+`agents` 是团队提案，不是已创建成员：
+
+- `existingAgentId` 非空表示复用已有 Agent。
+- 为空表示提议创建新 Agent；必须填写 `name` 和 `type`，可填写 `model`、`binary`、`approvalPolicy` 和 `description`。`description` 保存为 Agent 介绍。
+- `role` 只允许 `developer` 或 `reviewer`；负责人不能创建第二个负责人，项目组最多一个独立审查 Agent。
+- 任务 `assigneeAgentId` 可以是现有开发 Agent ID，也可以是 `agents` 中的提案 ID。
+
 Hub 必须校验：
 
 - JSON 可解析，任务非空。
 - 每个仓库存在且已配置远程。
-- 每个开发 Agent 属于项目组并且有该仓库绑定。
+- 每个任务执行人是项目组开发 Agent，或指向开发团队提案。
 - 依赖只引用计划内任务且无环。
+- 新 Agent 提案必须明确角色、类型；开发提案必须绑定仓库和项目子路径。
 
-校验成功后需求进入 `plan_pending`。人可以查看、编辑 JSON 计划，再调用确认接口；确认后进入 `executing`。如果负责人返回无法解析的计划，需求仍停在 `plan_pending` 并展示错误，人可以手工编辑确认。
+校验成功后需求进入 `plan_pending`。人可以查看、编辑团队提案和任务计划。负责人选择已有 Agent 或新建负责人，不进入负责人自动创建流程。独立审查和开发 Agent 在项目组创建/编辑弹窗内提供“已有 Agent”或“新建 Agent”两种来源；自动创建时填写类型、Binary、Model、Agent 工作目录、审批策略和 Agent 介绍，默认名称自动生成且可编辑，Agent 工作目录默认继承项目统一工作目录，模型从 Runner 列表选择，列表不可用时允许手工输入。
 
+只有人点击“确认计划并创建 Agent”后，桌面端才通过现有 QuickStart / Runner 流程创建尚未存在的 Agent。创建完成后，Hub 把提案解析为真实 Agent ID、加入项目组、校验最终团队（1 个负责人、1 个独立审查、至少 1 个开发 Agent）并开始派发。未创建的新 Agent 提案不能直接确认执行。
 ## 7. 任务状态与调度
 
 任务状态：
@@ -338,24 +371,27 @@ Hub 每次收到 Turn 事件或状态变更更新 `lastProgressAt`；后台巡�
 
 ### 11.1 ProjectGroup
 
-- `id`, `ownerUserId`, `name`, `description`, `status`, `version`。
+- `id`, `ownerUserId`, `name`, `description`, `workspaceRoot`, `status`, `version`。`workspaceRoot` 是项目组统一工作目录，也是新增开发 Agent 时的默认值。
 - `repositories[]`：`id, name, remoteUrl, defaultBranch, integrationBranch, checks[]`。
-- `members[]`：`agentId, name, role(leader|developer|reviewer), repoBindings[{repositoryId, worktreePath}]`。
+- `members[]`：`agentId, name, role(leader|developer|reviewer), repositories[{repositoryId, workspaceRoot, projectSubpath, worktreePath}]`；一条 developer 记录对应一条单仓库负责项。
 - `environments[]`：`id, name, webhookUrl, verifyUrl`。
 - `activeRequirementId`, `createdAt`, `updatedAt`。
 
 约束：
 
-- 必须恰好 1 个 leader、1 个 reviewer、至少 1 个 developer。
-- 开发者必须绑定至少一个存在的仓库和 worktree 路径。
-- leader/reviewer 不能作为开发者；成员 Agent 不重复。
-- 有空的需求运行时不能删除/修改仓库绑定；成员变更只影响后续任务。
+- 项目组创建时必须有且仅有 1 个 leader；reviewer 最多 1 个，developer 负责项可以为 0。
+- 进入任务执行前必须补齐 1 个 reviewer 和至少 1 条 developer 负责项。
+- 每条 developer 负责项必须恰好绑定 1 个存在的仓库，并产生 1 个非空 worktree 路径。
+- 同一 Agent 可以有多条 developer 负责项，但必须对应不同仓库且由人添加；同一 `(agentId, repositoryId)` 不允许重复。
+- 同一 Agent 的多条负责项必须使用同一个 Agent 工作目录；不同 Agent 可以继承项目组 `workspaceRoot`，也可以各自覆盖。最终 `worktreePath` 在项目组内必须唯一。
+- leader/reviewer 不能作为开发者，也不能被重复添加；同一 Agent 不能同时承担多个角色。
+- 有活跃需求运行时不能删除/修改正在使用的仓库绑定；成员变更只影响后续任务。
 
 ### 11.2 ProjectRequirement
 
 - `id`, `groupId`, `ownerUserId`, `title`, `originalPrompt`。
 - `spec`, `acceptanceCriteria[]`, `status`, `phase`, `version`。
-- `planSummary`, `planError`, `tasks[]`, `messages[]`, `reviews[]`, `deployments[]`。
+- `planSummary`, `planError`, `teamProposals[]`, `tasks[]`, `messages[]`, `reviews[]`, `deployments[]`。
 - `leaderAgentId`, `leaderSessionId`, `leaderTurnId`。
 - `lastProgressAt`, `deadline?`, `createdAt`, `updatedAt`。
 
@@ -392,11 +428,12 @@ Task 字段：
 | GET | `/api/v1/project-requirements/{id}` | 读取需求、任务、消息、审查、部署 |
 | POST | `/api/v1/project-requirements/{id}/messages` | 人向负责人发消息并触发回复 |
 | POST | `/api/v1/project-requirements/{id}/confirm-spec` | 确认需求说明并生成计划 |
-| PUT | `/api/v1/project-requirements/{id}/plan` | 人工编辑任务计划（待确认状态） |
-| POST | `/api/v1/project-requirements/{id}/confirm-plan` | 确认计划并开始派发 |
+| PUT | `/api/v1/project-requirements/{id}/plan` | 人工编辑团队提案与任务计划（待确认状态） |
+| POST | `/api/v1/project-requirements/{id}/confirm-plan` | 确认团队与计划，创建提案中的新 Agent 并开始派发 |
 | POST | `/api/v1/project-requirements/{id}/disagreement` | 人裁决负责人/审查分歧 |
 | POST | `/api/v1/project-requirements/{id}/verify` | 提交人工功能验证结果 |
 | POST | `/api/v1/project-requirements/{id}/cancel` | 取消整个需求 |
+| POST | `/api/v1/project-requirements/{requirements}/tasks/{taskId}/cancel-attempt` | 停止当前尝试，保留任务和分支 |
 | POST | `/api/v1/project-requirements/{requirements}/tasks/{taskId}/cancel` | 取消任务 |
 | POST | `/api/v1/project-requirements/{requirements}/tasks/{taskId}/retry` | 人工继续/重试任务 |
 | POST | `/api/v1/project-requirements/{id}/conflict-fixer` | 人指定另一个 Agent 修复合并冲突 |
@@ -405,10 +442,10 @@ Task 字段：
 
 新增侧栏“项目组”入口，至少包含：
 
-- 项目组列表与创建/编辑弹窗：仓库、负责人、开发成员与 worktree 绑定、独立审查 Agent、部署环境。
+- 项目组列表与创建/编辑弹窗：仓库、统一工作目录、负责人、独立审查 Agent、部署环境，以及开发负责项列表。负责人只能由人选择已有 Agent，或在项目组创建弹窗内由人填写配置并创建；独立审查和开发 Agent 支持直接选择已有 Agent，或填写类型、Binary、Model、Agent 工作目录、审批策略和描述后自动创建；名称自动生成且可编辑。项目组可以先只保存负责人。统一工作目录应先配置；新增开发 Agent 时默认填入该目录，但可针对 Agent 修改。每条开发负责项只选择一个仓库，并配置项目子路径、实时预览最终 worktree 路径。
 - 需求创建与负责人对话区。
 - 需求确认单与“确认需求”按钮。
-- 任务计划表格/树：任务、仓库、开发 Agent、依赖、验收标准；可编辑并“确认并开始”。
+- 团队与任务计划：展示负责人提出的 Agent 提案（复用已有或新建），可编辑名称、类型、模型、Binary、审批策略、描述、仓库和子路径；人确认后才创建新 Agent，再确认并派发任务。
 - 实时任务状态：运行、检查、负责人审查、独立审查、返工、阻塞、冲突、停滞。
 - 消息时间线：人/负责人/开发/审查角色清晰区分。
 - 审查分歧裁决、合并冲突指定修复者、部署链接、人工验证通过/驳回、取消/重试。
@@ -438,6 +475,7 @@ Task 字段：
 
 - 新远程仓库由人创建；Hub 只负责 clone/fetch 和分支操作。
 - 部署通过可配置 webhook 触发，返回 URL 和部署 ID；不内嵌具体云平台 SDK。
-- 开发 Agent 的长期 worktree 路径由人在成员绑定中配置；Hub 通过执行 workdir 覆盖将任务 Turn 放到该目录，不跨机器创建目录。
+- 项目组统一工作目录和每个 Agent 的工作目录由人配置；新增开发 Agent 默认继承项目统一工作目录，但可以覆盖。Hub 按 Agent 工作目录和项目子路径计算最终 `worktreePath`，通过执行 workdir 覆盖将任务 Turn 放到该目录，不跨机器创建目录。
 - 负责人/审查 Agent 必须是服务端支持强隔离纯文本执行的类型；开发 Agent 使用正常工具执行链路。
+- 首版负责人提案中仅独立审查和开发 Agent 支持自动创建，且依赖本地桌面 QuickStart / Runner；负责人不能由 Agent 提案创建。远程 Hub 或无人值守场景仍由人预先创建 Agent，再通过 `existingAgentId` 复用。
 - 真实外部模型、远程 Runner、真实部署平台和多主机人工联调仍需在具备相应环境时验证；自动化测试使用确定性假 Turn、临时 Git 仓库和本地 HTTP webhook。
