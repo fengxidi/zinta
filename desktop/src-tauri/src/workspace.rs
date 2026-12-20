@@ -140,6 +140,16 @@ fn command_output(path: &Path, args: &[&str]) -> Result<Output, String> {
         .map_err(|e| format!("执行 git {} 失败: {e}", args.join(" ")))
 }
 
+async fn blocking<T, F>(operation: F) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, String> + Send + 'static,
+{
+    tauri::async_runtime::spawn_blocking(operation)
+        .await
+        .map_err(|error| format!("工作区后台任务执行失败: {error}"))?
+}
+
 fn ensure_success(output: Output, context: &str) -> Result<Output, String> {
     if output.status.success() {
         Ok(output)
@@ -589,15 +599,33 @@ fn worktree_info(
     }
 }
 
-#[tauri::command]
-pub fn git_workspace_open(repo_path: String) -> Result<GitWorkspace, String> {
+fn git_workspace_open_impl(repo_path: String) -> Result<GitWorkspace, String> {
     let root = canonical_repo(&repo_path)?;
-    let (current_branch, current_head) = current_branch_and_head(&root)?;
     let list = ensure_success(
         command_output(&root, &["worktree", "list", "--porcelain"])?,
         "读取 Worktree 列表",
     )?;
     let entries = parse_worktree_porcelain(&String::from_utf8_lossy(&list.stdout));
+    let current_entry = entries
+        .iter()
+        .find(|entry| {
+            fs::canonicalize(&entry.path)
+                .map(|path| path == root)
+                .unwrap_or(false)
+        })
+        .or_else(|| entries.first());
+    let current_head = current_entry
+        .map(|entry| entry.head.clone())
+        .unwrap_or_default();
+    let current_branch = current_entry
+        .map(|entry| {
+            if entry.detached {
+                "HEAD".to_string()
+            } else {
+                entry.branch.clone()
+            }
+        })
+        .unwrap_or_else(|| "HEAD".to_string());
     let worktrees = std::thread::scope(|scope| {
         let root_ref = &root;
         let handles: Vec<_> = entries
@@ -638,6 +666,11 @@ pub fn git_workspace_open(repo_path: String) -> Result<GitWorkspace, String> {
 }
 
 #[tauri::command]
+pub async fn git_workspace_open(repo_path: String) -> Result<GitWorkspace, String> {
+    blocking(move || git_workspace_open_impl(repo_path)).await
+}
+
+#[tauri::command]
 pub fn git_worktree_create(
     app: AppHandle,
     repo_path: String,
@@ -673,7 +706,7 @@ pub fn git_worktree_create(
         )?,
         "创建 Worktree",
     )?;
-    let workspace = git_workspace_open(dest_text.clone())?;
+    let workspace = git_workspace_open_impl(dest_text.clone())?;
     workspace
         .worktrees
         .into_iter()
@@ -706,8 +739,7 @@ pub fn git_worktree_remove(path: String, force: bool) -> Result<(), String> {
     Ok(())
 }
 
-#[tauri::command]
-pub fn git_diff_snapshot(path: String) -> Result<GitDiffSnapshot, String> {
+fn git_diff_snapshot_impl(path: String) -> Result<GitDiffSnapshot, String> {
     let root = canonical_repo(&path)?;
     let (branch, head) = current_branch_and_head(&root)?;
     let status = ensure_success(
@@ -756,7 +788,11 @@ pub fn git_diff_snapshot(path: String) -> Result<GitDiffSnapshot, String> {
 }
 
 #[tauri::command]
-pub fn git_combined_diff(path: String) -> Result<GitFileDiff, String> {
+pub async fn git_diff_snapshot(path: String) -> Result<GitDiffSnapshot, String> {
+    blocking(move || git_diff_snapshot_impl(path)).await
+}
+
+fn git_combined_diff_impl(path: String) -> Result<GitFileDiff, String> {
     let root = canonical_repo(&path)?;
     let status = ensure_success(
         command_output(&root, &["status", "--porcelain=v1"])?,
@@ -819,7 +855,11 @@ pub fn git_combined_diff(path: String) -> Result<GitFileDiff, String> {
 }
 
 #[tauri::command]
-pub fn git_file_diff(
+pub async fn git_combined_diff(path: String) -> Result<GitFileDiff, String> {
+    blocking(move || git_combined_diff_impl(path)).await
+}
+
+fn git_file_diff_impl(
     path: String,
     file_path: String,
     untracked: bool,
@@ -893,7 +933,15 @@ pub fn git_file_diff(
 }
 
 #[tauri::command]
-pub fn project_list_directory(
+pub async fn git_file_diff(
+    path: String,
+    file_path: String,
+    untracked: bool,
+) -> Result<GitFileDiff, String> {
+    blocking(move || git_file_diff_impl(path, file_path, untracked)).await
+}
+
+fn project_list_directory_impl(
     worktree_path: String,
     relative_path: String,
 ) -> Result<ProjectDirectory, String> {
@@ -963,7 +1011,14 @@ pub fn project_list_directory(
 }
 
 #[tauri::command]
-pub fn project_read_file(
+pub async fn project_list_directory(
+    worktree_path: String,
+    relative_path: String,
+) -> Result<ProjectDirectory, String> {
+    blocking(move || project_list_directory_impl(worktree_path, relative_path)).await
+}
+
+fn project_read_file_impl(
     worktree_path: String,
     relative_path: String,
 ) -> Result<ProjectFile, String> {
@@ -991,6 +1046,14 @@ pub fn project_read_file(
         truncated,
         size: metadata.len(),
     })
+}
+
+#[tauri::command]
+pub async fn project_read_file(
+    worktree_path: String,
+    relative_path: String,
+) -> Result<ProjectFile, String> {
+    blocking(move || project_read_file_impl(worktree_path, relative_path)).await
 }
 
 #[tauri::command]
@@ -1163,7 +1226,7 @@ mod tests {
                 "HEAD",
             ],
         );
-        let workspace = git_workspace_open(linked_text.clone()).unwrap();
+        let workspace = git_workspace_open_impl(linked_text.clone()).unwrap();
         assert_eq!(workspace.worktrees.len(), 2);
         assert!(workspace
             .worktrees
@@ -1175,22 +1238,23 @@ mod tests {
         std::fs::write(linked.join("notes.md"), "untracked\n").unwrap();
         std::fs::write(linked.join("src/2.txt"), "two\n").unwrap();
         std::fs::write(linked.join("src/10.txt"), "ten\n").unwrap();
-        let diff = git_diff_snapshot(linked_text.clone()).unwrap();
+        let diff = git_diff_snapshot_impl(linked_text.clone()).unwrap();
         assert!(!diff.clean);
-        let combined = git_combined_diff(linked_text.clone()).unwrap();
+        let combined = git_combined_diff_impl(linked_text.clone()).unwrap();
         assert!(combined.patch.contains("+feature"));
         assert!(combined.patch.contains("+untracked"));
-        let untracked_diff = git_file_diff(linked_text.clone(), "notes.md".into(), true).unwrap();
+        let untracked_diff =
+            git_file_diff_impl(linked_text.clone(), "notes.md".into(), true).unwrap();
         assert_eq!(untracked_diff.additions, 1);
         assert!(untracked_diff.patch.contains("+untracked"));
-        let root_listing = project_list_directory(linked_text.clone(), String::new()).unwrap();
+        let root_listing = project_list_directory_impl(linked_text.clone(), String::new()).unwrap();
         assert_eq!(root_listing.entries[0].kind, "directory");
-        let src_listing = project_list_directory(linked_text.clone(), "src".into()).unwrap();
+        let src_listing = project_list_directory_impl(linked_text.clone(), "src".into()).unwrap();
         assert_eq!(src_listing.entries[0].name, "2.txt");
         assert_eq!(src_listing.entries[1].name, "10.txt");
-        let notes = project_read_file(linked_text.clone(), "notes.md".into()).unwrap();
+        let notes = project_read_file_impl(linked_text.clone(), "notes.md".into()).unwrap();
         assert_eq!(notes.content, "untracked\n");
-        assert!(project_read_file(linked_text.clone(), "../README.md".into()).is_err());
+        assert!(project_read_file_impl(linked_text.clone(), "../README.md".into()).is_err());
         git(&linked, &["add", "README.md"]);
         git(&linked, &["commit", "-m", "feature change"]);
 

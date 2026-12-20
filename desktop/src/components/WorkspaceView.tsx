@@ -27,6 +27,8 @@ const RIGHT_PANEL_WIDTH_KEY = 'agent-registry.desktop.workspace.right-width'
 const RIGHT_PANEL_OPEN_KEY = 'agent-registry.desktop.workspace.right-open'
 const workspaceCache = new Map<string, GitWorkspace>()
 const workspaceDiffCache = new Map<string, GitDiffSnapshot>()
+const workspaceLoadedAt = new Map<string, number>()
+const WORKSPACE_CACHE_TTL_MS = 30_000
 const LEFT_PANEL_OPEN_KEY = 'agent-registry.desktop.workspace.left-open'
 const TURN_CHANGES_STORAGE_KEY = 'agent-registry.desktop.workspace.turn-changes'
 
@@ -189,6 +191,7 @@ export function WorkspaceView({ onQuickStart, requestPath, requestToken }: Works
     try {
       const next = await openGitWorkspace(trimmed)
       workspaceCache.set(next.repoPath, next)
+      workspaceLoadedAt.set(next.repoPath, Date.now())
       const selected = chooseWorktree(next, preferredPath)
       setProjects((current) => {
         const exists = current.some((item) => item.repoPath === next.repoPath)
@@ -251,6 +254,7 @@ export function WorkspaceView({ onQuickStart, requestPath, requestToken }: Works
       try {
         const first = await openGitWorkspace(activePath)
         workspaceCache.set(first.repoPath, first)
+        workspaceLoadedAt.set(first.repoPath, Date.now())
         loadedByPath.set(first.repoPath, first)
         const selected = chooseWorktree(first)
         setProjects([first])
@@ -268,9 +272,16 @@ export function WorkspaceView({ onQuickStart, requestPath, requestToken }: Works
     }
 
     try {
-      const refreshPaths = cached.length > 0
-        ? paths
-        : paths.filter((path) => !loadedByPath.has(path))
+      const activeRepo = cached.length > 0
+        ? (cached.find((item) => item.repoPath === preferredActive) ?? cached[0]).repoPath
+        : ''
+      const now = Date.now()
+      const refreshPaths = paths.filter((path) => {
+        const known = workspaceCache.get(path)
+        if (!known) return !loadedByPath.has(path)
+        if (cached.length > 0 && known.repoPath !== activeRepo) return false
+        return now - (workspaceLoadedAt.get(known.repoPath) ?? 0) > WORKSPACE_CACHE_TTL_MS
+      })
       let failed = 0
       if (refreshPaths.length > 0) {
         const results = await Promise.allSettled(refreshPaths.map((path) => openGitWorkspace(path)))
@@ -278,6 +289,7 @@ export function WorkspaceView({ onQuickStart, requestPath, requestToken }: Works
           if (result.status === 'fulfilled') {
             loadedByPath.set(result.value.repoPath, result.value)
             workspaceCache.set(result.value.repoPath, result.value)
+            workspaceLoadedAt.set(result.value.repoPath, Date.now())
           } else {
             failed += 1
           }
@@ -400,6 +412,13 @@ export function WorkspaceView({ onQuickStart, requestPath, requestToken }: Works
     setChangeRequest(null)
     setMergeResult(null)
     void loadDiff(selected?.path ?? '')
+    if (Date.now() - (workspaceLoadedAt.get(project.repoPath) ?? 0) > WORKSPACE_CACHE_TTL_MS) {
+      void openGitWorkspace(project.repoPath).then((next) => {
+        workspaceCache.set(next.repoPath, next)
+        workspaceLoadedAt.set(next.repoPath, Date.now())
+        setProjects((current) => current.map((item) => item.repoPath === next.repoPath ? next : item))
+      }).catch(() => undefined)
+    }
   }
 
   const selectWorktree = (worktree: GitWorktree) => {

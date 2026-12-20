@@ -20,7 +20,7 @@ func TestNativeCodexSessions(t *testing.T) {
 	id := "01a28d8e-7baa-77b1-a76a-3d74096573c5"
 	path := filepath.Join(dir, "rollout-2026-12-19T10-00-00-"+id+".jsonl")
 	lines := "" +
-		`{"timestamp":"2026-12-19T10:00:00Z","type":"session_meta","payload":{"id":"` + id + `","cwd":"` + workdir + `"}}` + "\n" +
+		`{"timestamp":"2026-12-19T10:00:00Z","type":"session_meta","payload":{"id":"` + id + `","cwd":"` + workdir + `","thread_source":"user","source":"vscode"}}` + "\n" +
 		`{"timestamp":"2026-12-19T10:00:01Z","type":"response_item","payload":{"type":"message","id":"u1","role":"user","content":[{"type":"input_text","text":"fix it"}]}}` + "\n" +
 		`{"timestamp":"2026-12-19T10:00:02Z","type":"response_item","payload":{"type":"reasoning","summary":[{"type":"summary_text","text":"think"}]}}` + "\n" +
 		`{"timestamp":"2026-12-19T10:00:03Z","type":"response_item","payload":{"type":"custom_tool_call","call_id":"call-1","name":"exec","input":"ls"}}` + "\n" +
@@ -43,6 +43,75 @@ func TestNativeCodexSessions(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(events) != 5 || events[0].Type != protocol.EventUserMessage || events[1].Type != protocol.EventThinking || events[2].Type != protocol.EventToolCall || events[4].Type != protocol.EventText {
+		t.Fatalf("events = %+v", events)
+	}
+}
+
+func TestNativeCodexSessionsSkipInternalThreads(t *testing.T) {
+	root := t.TempDir()
+	workdir := t.TempDir()
+	dir := filepath.Join(root, "sessions", "2026", "12", "20")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	userID := "01a2920d-5bb1-7680-a5a6-82b6ceb35d58"
+	guardianID := "01a29214-0f5a-7361-b7c3-740c7ab2bd22"
+	subagentID := "01a28794-3122-77e0-9cfd-3a601e39db14"
+	files := map[string]string{
+		filepath.Join(dir, "rollout-user-"+userID+".jsonl"): `{"type":"session_meta","payload":{"id":"` + userID + `","cwd":"` + workdir + `","thread_source":"user","source":"vscode"}}` + "\n" +
+			`{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"real conversation"}]}}` + "\n",
+		filepath.Join(dir, "rollout-guardian-"+guardianID+".jsonl"): `{"type":"session_meta","payload":{"id":"` + guardianID + `","cwd":"` + workdir + `","thread_source":"guardian_review","source":{"subagent":{"other":"guardian"}},"parent_thread_id":"` + userID + `"}}` + "\n" +
+			`{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"The following is the Codex agent history"}]}}` + "\n",
+		filepath.Join(dir, "rollout-subagent-"+subagentID+".jsonl"): `{"type":"session_meta","payload":{"id":"` + subagentID + `","cwd":"` + workdir + `","thread_source":"subagent","source":{"subagent":{"thread_spawn":{"agent_nickname":"Hypatia"}}}}` + "\n" +
+			`{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"implement internal task"}]}}` + "\n",
+	}
+	for path, body := range files {
+		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg := adapter.Config{Raw: map[string]any{"workdir": workdir, "env": map[string]any{"CODEX_HOME": root}}}
+	sessions, err := (&driver{}).Sessions(context.Background(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sessions) != 1 || sessions[0].ID != userID || sessions[0].Title != "real conversation" {
+		t.Fatalf("sessions = %+v", sessions)
+	}
+}
+
+func TestNativeCodexHistoryIgnoresInjectedUserMessages(t *testing.T) {
+	root := t.TempDir()
+	workdir := t.TempDir()
+	dir := filepath.Join(root, "sessions", "2026", "12", "20")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	id := "01a2920d-5bb1-7680-a5a6-82b6ceb35d59"
+	path := filepath.Join(dir, "rollout-injected-"+id+".jsonl")
+	lines := "" +
+		`{"type":"session_meta","payload":{"id":"` + id + `","cwd":"` + workdir + `","thread_source":"user","source":"vscode"}}` + "\n" +
+		`{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<turn_aborted>interrupted</turn_aborted>"}]}}` + "\n" +
+		`{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<subagent_notification>done</subagent_notification>"}]}}` + "\n" +
+		`{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"actual question"}]}}` + "\n" +
+		`{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"actual answer"}]}}` + "\n"
+	if err := os.WriteFile(path, []byte(lines), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg := adapter.Config{Raw: map[string]any{"workdir": workdir, "env": map[string]any{"CODEX_HOME": root}}}
+	d := &driver{}
+	sessions, err := d.Sessions(context.Background(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sessions) != 1 || sessions[0].Title != "actual question" {
+		t.Fatalf("sessions = %+v", sessions)
+	}
+	events, err := d.SessionHistory(context.Background(), cfg, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != 2 || events[0].Type != protocol.EventUserMessage || events[0].Text != "actual question" || events[1].Type != protocol.EventText || events[1].Text != "actual answer" {
 		t.Fatalf("events = %+v", events)
 	}
 }

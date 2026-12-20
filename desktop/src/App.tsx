@@ -36,6 +36,7 @@ export function App() {
   const [quickKeepPage, setQuickKeepPage] = useState(false)
   const [workspaceRequest, setWorkspaceRequest] = useState<{ path: string; token: number } | null>(null)
   const [connectOpen, setConnectOpen] = useState(false)
+  const [workspaceMounted, setWorkspaceMounted] = useState(page === 'workspace')
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => window.localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === '1')
   const bootStarted = useRef(false)
 
@@ -58,6 +59,10 @@ export function App() {
     bootStarted.current = true
     void boot()
   }, [boot])
+
+  useEffect(() => {
+    if (page === 'workspace') setWorkspaceMounted(true)
+  }, [page])
 
   useEffect(() => {
     if (!isDesktopRuntime()) return
@@ -139,12 +144,17 @@ export function App() {
               }}
             />
           )}
-          {page === 'workspace' && (
-            <WorkspaceView
-              onQuickStart={(workdir) => openQuickStart(workdir, { keepPage: true })}
-              requestPath={workspaceRequest?.path}
-              requestToken={workspaceRequest?.token}
-            />
+          {workspaceMounted && (
+            <div
+              className={`workspace-page-keepalive${page === 'workspace' ? '' : ' is-hidden'}`}
+              aria-hidden={page !== 'workspace'}
+            >
+              <WorkspaceView
+                onQuickStart={(workdir) => openQuickStart(workdir, { keepPage: true })}
+                requestPath={workspaceRequest?.path}
+                requestToken={workspaceRequest?.token}
+              />
+            </div>
           )}
           {page === 'agents' && <AgentsView onQuickStart={() => openQuickStart()} />}
           {page === 'settings' && <SettingsView onConnectRemote={() => setConnectOpen(true)} />}

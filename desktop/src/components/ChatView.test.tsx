@@ -42,7 +42,6 @@ vi.mock('../store/useAppStore', () => {
       cancelTurn: vi.fn(),
       decideApproval: vi.fn(),
       updateAgentModel: vi.fn(),
-      setPage: vi.fn(),
     }),
   }
 })
@@ -72,6 +71,15 @@ describe('ChatView', () => {
     expect(html).toContain('工具操作')
     expect(html).toContain('1 项')
     expect(html).toContain('执行中')
+  })
+
+  it('keeps history in the right rail and only uses a session selector as narrow fallback', () => {
+    const html = renderToStaticMarkup(<ChatView onQuickStart={() => undefined} />)
+    expect(html).toContain('class="chat-side panel"')
+    expect(html).toContain('最近会话')
+    expect(html).toContain('class="chat-session-fallback"')
+    expect(html).not.toContain('class="chat-toolbar-controls"')
+    expect(html.match(/aria-label="切换会话"/g)).toHaveLength(1)
   })
 
   it('renders per-file and bulk review actions for workspace changes', () => {

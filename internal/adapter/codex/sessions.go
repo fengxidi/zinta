@@ -36,8 +36,8 @@ func (d *driver) Sessions(_ context.Context, cfg adapter.Config) ([]adapter.Sess
 		if !strings.HasPrefix(strings.ToLower(filepath.Base(file.Path)), "rollout-") {
 			continue
 		}
-		info, err := codexSessionMetadata(file.Path)
-		if err != nil || info.ID == "" || !nativehistory.SameWorkdir(info.Cwd, workdir) || seen[info.ID] {
+		info, internal, err := codexSessionMetadata(file.Path)
+		if err != nil || internal || info.ID == "" || !nativehistory.SameWorkdir(info.Cwd, workdir) || seen[info.ID] {
 			continue
 		}
 		// Only parse the full listing metadata for sessions that belong to this
@@ -59,8 +59,9 @@ func (d *driver) Sessions(_ context.Context, cfg adapter.Config) ([]adapter.Sess
 	return out, nil
 }
 
-func codexSessionMetadata(path string) (adapter.SessionInfo, error) {
+func codexSessionMetadata(path string) (adapter.SessionInfo, bool, error) {
 	info := adapter.SessionInfo{}
+	internal := false
 	if stat, err := os.Stat(path); err == nil {
 		info.UpdatedAt = stat.ModTime()
 	}
@@ -72,18 +73,27 @@ func codexSessionMetadata(path string) (adapter.SessionInfo, error) {
 		payload := nativehistory.AsMap(record["payload"])
 		info.ID = nativehistory.FieldString(payload, "id")
 		info.Cwd = nativehistory.FieldString(payload, "cwd")
+		internal = isCodexInternalSession(payload)
 		if ts := nativehistory.TimeValue(payload["timestamp"]); !ts.IsZero() {
 			info.UpdatedAt = nativehistory.Later(info.UpdatedAt, ts)
 		}
 		return errCodexScanComplete
 	})
 	if err != nil && !errors.Is(err, errCodexScanComplete) {
-		return adapter.SessionInfo{}, err
+		return adapter.SessionInfo{}, false, err
 	}
 	if info.ID == "" {
 		info.ID = codexFileSessionID(path)
 	}
-	return info, nil
+	return info, internal, nil
+}
+
+func isCodexInternalSession(payload map[string]any) bool {
+	if threadSource := nativehistory.FieldString(payload, "thread_source"); threadSource != "" && !strings.EqualFold(threadSource, "user") {
+		return true
+	}
+	_, structuredSource := payload["source"].(map[string]any)
+	return structuredSource
 }
 
 func (d *driver) SessionHistory(_ context.Context, cfg adapter.Config, sessionID string) ([]protocol.Event, error) {
@@ -321,7 +331,9 @@ func isCodexInjectedUserText(text string) bool {
 	return strings.HasPrefix(trimmed, "<environment_context>") ||
 		strings.HasPrefix(trimmed, "<app-context>") ||
 		strings.HasPrefix(trimmed, "<permissions instructions>") ||
-		strings.HasPrefix(trimmed, "<skills_instructions>")
+		strings.HasPrefix(trimmed, "<skills_instructions>") ||
+		strings.HasPrefix(trimmed, "<turn_aborted>") ||
+		strings.HasPrefix(trimmed, "<subagent_notification>")
 }
 
 func codexFileSessionID(path string) string {

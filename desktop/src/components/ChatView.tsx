@@ -60,7 +60,6 @@ export function ChatView({
     cancelTurn,
     decideApproval,
     updateAgentModel,
-    setPage,
   } = useAppStore()
   const [prompt, setPrompt] = useState('')
   const [modelUpdating, setModelUpdating] = useState(false)
@@ -273,24 +272,12 @@ export function ChatView({
         <div className="chat-toolbar">
           <div className="chat-agent-summary">
             <span className={`chat-agent-mark ${selectedAgent?.type || 'none'}`}>
-              <Icon name="agents" size={18} />
+              <Icon name="agents" size={17} />
             </span>
-            <div className="chat-agent-copy">
+            <label className="chat-agent-picker">
               <span className="chat-toolbar-kicker">当前 Agent</span>
-              <strong>{selectedAgent ? `${selectedAgent.owner ? `${selectedAgent.owner}/` : ''}${selectedAgent.name}` : '选择一个 Agent'}</strong>
-              <small>{selectedAgent ? `${selectedAgent.type} · ${selectedAgent.description || '尚未填写描述'}` : '从右侧选择器切换当前对话对象'}</small>
-            </div>
-            {selectedAgent && (
-              <span className={`agent-status ${selectedAgent.status}`}>
-                <span className={`status-dot ${selectedAgent.status === 'online' ? 'online' : selectedAgent.status === 'disabled' ? 'disabled' : ''}`} />
-                {agentStatusLabel(selectedAgent.status)}
-              </span>
-            )}
-          </div>
-          <div className="chat-toolbar-controls">
-            <label className="field-inline">
-              <span>切换 Agent</span>
               <select
+                className="chat-agent-select"
                 aria-label="切换 Agent"
                 value={selectedAgentId ?? ''}
                 onChange={(event) => {
@@ -305,8 +292,16 @@ export function ChatView({
                 ))}
               </select>
             </label>
+            {selectedAgent && (
+              <span className={`agent-status ${selectedAgent.status}`}>
+                <span className={`status-dot ${selectedAgent.status === 'online' ? 'online' : selectedAgent.status === 'disabled' ? 'disabled' : ''}`} />
+                {agentStatusLabel(selectedAgent.status)}
+              </span>
+            )}
+          </div>
+          <div className="chat-session-fallback">
             <label className="field-inline">
-              <span>当前会话</span>
+              <span>会话</span>
               <select
                 aria-label="切换会话"
                 value={activeSessionId ?? ''}
@@ -334,11 +329,8 @@ export function ChatView({
                 )}
               </select>
             </label>
-            <button className="secondary-button chat-new-session" onClick={newSession} disabled={!selectedAgentId}>
+            <button className="secondary-button chat-new-session" type="button" onClick={newSession} disabled={!selectedAgentId}>
               <Icon name="plus" size={14} />新会话
-            </button>
-            <button className="secondary-button chat-compare-button" onClick={() => setPage('compare')} title="用同一提示并行运行多个 Agent">
-              <Icon name="compare" size={14} />并行对比
             </button>
           </div>
         </div>
@@ -647,50 +639,57 @@ export function ChatView({
       </div>
 
       {!workspaceMode && (
-      <aside className="chat-side panel">
-        <div className="panel-heading">
-          <div>
-            <h3>最近会话</h3>
-            <p>{sessions.length + nativeSessions.length} 个会话</p>
+        <aside className="chat-side panel">
+          <div className="panel-heading">
+            <div>
+              <h3>最近会话</h3>
+              <p>{sessions.length + nativeSessions.length} 个会话</p>
+            </div>
           </div>
-          <button className="text-button" onClick={() => setPage('agents')}>管理 Agents</button>
-        </div>
-        {selectedAgent ? (
-          <div className="session-list">
-            <button className={`new-session-button${!activeSessionId ? ' active' : ''}`} onClick={newSession}>
-              <Icon name="plus" size={15} /><span>新建会话</span>
-            </button>
-            {sessions.map((session) => (
+          {selectedAgent ? (
+            <div className="session-list">
               <button
-                key={session.id}
-                className={activeSessionId === session.id ? 'active' : ''}
-                onClick={() => openSession(session.id)}
+                className={`new-session-button${!activeSessionId ? ' active' : ''}`}
+                type="button"
+                onClick={newSession}
               >
-                <span className={`session-state ${session.status}`} />
-                <span className="session-copy">
-                  <strong>{session.title || '未命名会话'}</strong>
-                  <small>{session.turns} 轮 · {sessionStatusLabel(session.status)}</small>
-                </span>
+                <Icon name="plus" size={15} /><span>新建会话</span>
               </button>
-            ))}
-            {nativeSessions.map((session) => (
-              <button
-                key={`native-${session.id}`}
-                onClick={() => void openNativeSession(session)}
-              >
-                <span className="session-state active" />
-                <span className="session-copy">
-                  <strong>{session.title || session.id}</strong>
-                  <small>Agent 本地对话</small>
-                </span>
-              </button>
-            ))}
-            {sessions.length === 0 && nativeSessions.length === 0 && <p className="muted">发送第一条消息后会创建会话。</p>}
-          </div>
-        ) : (
-          <p className="muted">选择 Agent 后显示会话记录。</p>
-        )}
-      </aside>
+              {sessions.map((session) => (
+                <button
+                  key={session.id}
+                  className={activeSessionId === session.id ? 'active' : ''}
+                  type="button"
+                  onClick={() => void openSession(session.id)}
+                >
+                  <span className={`session-state ${session.status}`} />
+                  <span className="session-copy">
+                    <strong>{session.title || '未命名会话'}</strong>
+                    <small>{session.turns} 轮 · {sessionStatusLabel(session.status)}</small>
+                  </span>
+                </button>
+              ))}
+              {nativeSessions.map((session) => (
+                <button
+                  key={`native-${session.id}`}
+                  type="button"
+                  onClick={() => void openNativeSession(session)}
+                >
+                  <span className="session-state active" />
+                  <span className="session-copy">
+                    <strong>{session.title || session.id}</strong>
+                    <small>Agent 本地对话</small>
+                  </span>
+                </button>
+              ))}
+              {sessions.length === 0 && nativeSessions.length === 0 && (
+                <p className="muted">发送第一条消息后会创建会话。</p>
+              )}
+            </div>
+          ) : (
+            <p className="muted">选择 Agent 后显示会话记录。</p>
+          )}
+        </aside>
       )}
     </div>
     </>

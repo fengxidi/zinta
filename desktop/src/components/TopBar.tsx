@@ -4,6 +4,8 @@ import { DocsDialog } from './DocsDialog'
 import { Icon } from './Icon'
 import { THEME_OPTIONS, customThemeKey, themeOption } from '../lib/themes'
 
+const QUICK_START_PAGES = new Set(['chat', 'groups', 'projects'])
+
 const titles: Record<string, { title: string; subtitle: string }> = {
   chat: { title: '对话', subtitle: '与本机或远程 Agent 持续沟通' },
   groups: { title: '群聊', subtitle: '成员独立分析、分轮评议与主持人总结' },
@@ -75,7 +77,7 @@ export function TopBar({ onQuickStart, onConnectRemote }: TopBarProps) {
               <Icon name="globe" size={15} />连接配置
             </button>
           )}
-          {page !== 'agents' && (
+          {QUICK_START_PAGES.has(page) && (
             <button className="primary-button" onClick={onQuickStart}>
               <Icon name="plus" size={15} />快捷启动 Agent
             </button>
