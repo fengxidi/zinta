@@ -209,7 +209,7 @@ func (r *Runner) execTurn(ctx context.Context, c *wsConn, f protocol.Frame, gate
 	}
 	seq, err := drv.ChatStream(ctx, cfg, adapter.ChatRequest{
 		Discussion: f.Discussion,
-		Prompt:     f.Prompt, NativeSessionID: f.NativeSessionID,
+		Prompt:     f.Prompt, Attachments: f.Attachments, NativeSessionID: f.NativeSessionID,
 		MCP: mcpBinding(f),
 		Approve: func(authCtx context.Context, approval protocol.Approval) (protocol.ApprovalDecision, error) {
 			if f.Discussion {

@@ -149,6 +149,7 @@ type SessionHistoryLoader interface {
 type ChatRequest struct {
 	Discussion      bool // enforce pure text: no tools, hooks or MCP
 	Prompt          string
+	Attachments     []protocol.Attachment
 	NativeSessionID string // empty = new session; else continue
 	// MCP is a request-scoped Agent Registry MCP connection. It is additional
 	// to any MCP servers configured by the user and is never persisted in the

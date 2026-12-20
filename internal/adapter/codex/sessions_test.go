@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"agentregistry/internal/adapter"
@@ -113,5 +114,50 @@ func TestNativeCodexHistoryIgnoresInjectedUserMessages(t *testing.T) {
 	}
 	if len(events) != 2 || events[0].Type != protocol.EventUserMessage || events[0].Text != "actual question" || events[1].Type != protocol.EventText || events[1].Text != "actual answer" {
 		t.Fatalf("events = %+v", events)
+	}
+}
+
+func TestNativeCodexHistoryPreservesImagesAndRequestTitle(t *testing.T) {
+	root := t.TempDir()
+	workdir := t.TempDir()
+	dir := filepath.Join(root, "sessions", "2026", "12", "20")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	id := "01a2920d-5bb1-7680-a5a6-82b6ceb35d60"
+	path := filepath.Join(dir, "rollout-images-"+id+".jsonl")
+	lines := "" +
+		`{"type":"session_meta","payload":{"id":"` + id + `","cwd":"` + workdir + `","thread_source":"user","source":"vscode"}}` + "\n" +
+		`{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"# Files mentioned by the user:\n\n## shot.png: /tmp/shot.png\nImage attachment: true\n\n## My request:\n解释这张图"},{"type":"input_image","image_url":"data:image/png;base64,AAAA"}]}}` + "\n" +
+		`{"type":"response_item","payload":{"type":"custom_tool_call","call_id":"call-image","name":"view_image","input":"{}"}}` + "\n" +
+		`{"type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"call-image","output":[{"type":"input_image","image_url":"data:image/png;base64,BBBB"}]}}` + "\n" +
+		`{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"结果如下："},{"type":"output_image","image_url":"https://example.com/result.png"}]}}` + "\n"
+	if err := os.WriteFile(path, []byte(lines), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg := adapter.Config{Raw: map[string]any{"workdir": workdir, "env": map[string]any{"CODEX_HOME": root}}}
+	d := &driver{}
+	sessions, err := d.Sessions(context.Background(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sessions) != 1 || sessions[0].Title != "解释这张图" {
+		t.Fatalf("sessions = %+v", sessions)
+	}
+	events, err := d.SessionHistory(context.Background(), cfg, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != 4 {
+		t.Fatalf("events = %+v", events)
+	}
+	if events[0].Type != protocol.EventUserMessage || !strings.Contains(events[0].Text, "![image](<data:image/png;base64,AAAA>)") {
+		t.Fatalf("user image event = %+v", events[0])
+	}
+	if events[2].Type != protocol.EventToolResult || !strings.Contains(events[2].Text, "![image](<data:image/png;base64,BBBB>)") {
+		t.Fatalf("tool image event = %+v", events[2])
+	}
+	if events[3].Type != protocol.EventText || !strings.Contains(events[3].Text, "![image](<https://example.com/result.png>)") {
+		t.Fatalf("assistant image event = %+v", events[3])
 	}
 }

@@ -178,6 +178,82 @@ func JSONText(value any) string {
 	return string(raw)
 }
 
+// ImageURL extracts an image URL from a content block in the common Codex,
+// Claude and OpenAI content shapes.
+func ImageURL(value map[string]any) string {
+	if value == nil {
+		return ""
+	}
+	switch image := value["image_url"].(type) {
+	case string:
+		if image != "" {
+			return image
+		}
+	case map[string]any:
+		if url := StringValue(image["url"]); url != "" {
+			return url
+		}
+	}
+	if url := StringValue(value["url"]); strings.HasPrefix(url, "data:image/") {
+		return url
+	}
+	if mime := strings.ToLower(StringValue(value["mime"])); strings.HasPrefix(mime, "image/") {
+		if url := StringValue(value["url"]); url != "" {
+			return url
+		}
+		if path := StringValue(value["path"]); path != "" {
+			return path
+		}
+	}
+	if source := AsMap(value["source"]); source != nil {
+		if url := StringValue(source["url"]); url != "" {
+			return url
+		}
+		if StringValue(source["type"]) == "base64" {
+			media := StringValue(source["media_type"])
+			data := StringValue(source["data"])
+			if media != "" && data != "" {
+				return "data:" + media + ";base64," + data
+			}
+		}
+	}
+	return ""
+}
+
+// MarkdownFromContent extracts visible text plus Markdown image blocks. Titles
+// should continue to use TextFromContent so data URLs never become titles.
+func MarkdownFromContent(value any) string {
+	switch v := value.(type) {
+	case string:
+		return v
+	case []any:
+		parts := make([]string, 0, len(v))
+		for _, item := range v {
+			if text := MarkdownFromContent(item); text != "" {
+				parts = append(parts, text)
+			}
+		}
+		return strings.Join(parts, "\n")
+	case map[string]any:
+		if image := ImageURL(v); image != "" {
+			return fmt.Sprintf("![image](<%s>)", image)
+		}
+		if text := StringValue(v["text"]); text != "" {
+			return text
+		}
+		if text := StringValue(v["thinking"]); text != "" {
+			return text
+		}
+		if content, ok := v["content"]; ok {
+			return MarkdownFromContent(content)
+		}
+		if output, ok := v["output"]; ok {
+			return MarkdownFromContent(output)
+		}
+	}
+	return ""
+}
+
 // TextFromContent extracts visible text from the common content shapes used by
 // Claude, Codex, Pi, OMP and OpenCode.
 func TextFromContent(value any) string {

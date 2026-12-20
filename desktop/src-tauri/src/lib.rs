@@ -258,6 +258,110 @@ async fn pick_directory(app: AppHandle) -> Result<Option<String>, String> {
     rx.await.map_err(|_| "目录选择窗口已关闭".to_string())?
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PickedAttachment {
+    name: String,
+    path: String,
+    kind: String,
+    mime_type: String,
+    size: u64,
+}
+
+fn attachment_media(path: &Path) -> (&'static str, String) {
+    let ext = path
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let image = match ext.as_str() {
+        "png" => Some("image/png"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "gif" => Some("image/gif"),
+        "webp" => Some("image/webp"),
+        "bmp" => Some("image/bmp"),
+        "svg" => Some("image/svg+xml"),
+        "heic" => Some("image/heic"),
+        _ => None,
+    };
+    if let Some(mime) = image {
+        return ("image", mime.to_string());
+    }
+    let mime = match ext.as_str() {
+        "txt" | "log" => "text/plain",
+        "md" | "markdown" => "text/markdown",
+        "json" => "application/json",
+        "yaml" | "yml" => "application/yaml",
+        "toml" => "application/toml",
+        "xml" => "application/xml",
+        "csv" => "text/csv",
+        "html" => "text/html",
+        "css" => "text/css",
+        "js" | "jsx" | "ts" | "tsx" => "text/javascript",
+        "py" => "text/x-python",
+        "go" => "text/x-go",
+        "rs" => "text/x-rust",
+        "java" => "text/x-java-source",
+        "c" | "h" | "cpp" | "hpp" => "text/x-c",
+        "sh" => "text/x-shellscript",
+        "sql" => "application/sql",
+        _ => "application/octet-stream",
+    };
+    ("file", mime.to_string())
+}
+
+#[tauri::command]
+async fn pick_attachments(app: AppHandle) -> Result<Vec<PickedAttachment>, String> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app.dialog().file().pick_files(move |picked| {
+        let result = match picked {
+            None => Ok(Vec::new()),
+            Some(files) => {
+                let mut attachments = Vec::with_capacity(files.len());
+                let mut error = None;
+                for file in files {
+                    let path = match file.into_path() {
+                        Ok(path) => path,
+                        Err(e) => {
+                            error = Some(format!("无法读取所选文件: {e}"));
+                            break;
+                        }
+                    };
+                    let metadata = match fs::metadata(&path) {
+                        Ok(metadata) => metadata,
+                        Err(e) => {
+                            error = Some(format!("读取文件信息失败 {}: {e}", path.display()));
+                            break;
+                        }
+                    };
+                    if !metadata.is_file() {
+                        continue;
+                    }
+                    let name = path
+                        .file_name()
+                        .and_then(|value| value.to_str())
+                        .unwrap_or("file")
+                        .to_string();
+                    let (kind, mime_type) = attachment_media(&path);
+                    attachments.push(PickedAttachment {
+                        name,
+                        path: path.to_string_lossy().into_owned(),
+                        kind: kind.to_string(),
+                        mime_type,
+                        size: metadata.len(),
+                    });
+                }
+                match error {
+                    Some(error) => Err(error),
+                    None => Ok(attachments),
+                }
+            }
+        };
+        let _ = tx.send(result);
+    });
+    rx.await.map_err(|_| "文件选择窗口已关闭".to_string())?
+}
+
 fn spawn_sidecar(
     app: &AppHandle,
     manager: &ServiceManager,
@@ -504,6 +608,7 @@ pub fn run() {
             load_profiles,
             save_profiles,
             pick_directory,
+            pick_attachments,
             workspace::git_workspace_open,
             workspace::git_worktree_create,
             workspace::git_worktree_remove,

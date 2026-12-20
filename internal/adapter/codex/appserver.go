@@ -293,11 +293,17 @@ func (d *driver) appServerStream(ctx context.Context, cfg adapter.Config, req ad
 		}
 		s.client.beginTurn(ctx)
 
+		input := []any{map[string]any{
+			"type": "text", "text": req.Prompt, "text_elements": []any{},
+		}}
+		for _, attachment := range req.Attachments {
+			if attachment.Kind == "image" && strings.TrimSpace(attachment.Path) != "" {
+				input = append(input, map[string]any{"type": "localImage", "path": attachment.Path})
+			}
+		}
 		raw, err := s.client.call(ctx, "turn/start", map[string]any{
 			"threadId": s.nativeID,
-			"input": []any{map[string]any{
-				"type": "text", "text": req.Prompt, "text_elements": []any{},
-			}},
+			"input":    input,
 		})
 		if err != nil {
 			msg := "codex app-server turn/start: " + withAppServerStderr(err, s.stderr)
@@ -709,7 +715,7 @@ func (c *appServerClient) handleNotification(m appServerMessage) {
 			if m.Method == "item/completed" && !c.sawThinkingValue() {
 				text := strings.Join(p.Item.Summary, "\n")
 				if text == "" {
-					text = strings.Join(p.Item.Content, "\n")
+					text = codexContentText(p.Item.Content)
 				}
 				if text == "" {
 					text = p.Item.Text

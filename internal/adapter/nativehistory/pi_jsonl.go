@@ -1,6 +1,7 @@
 package nativehistory
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
@@ -75,6 +76,7 @@ func parsePiStyleFile(path string, includeEvents bool) (adapter.SessionInfo, []p
 	events := make([]protocol.Event, 0)
 	toolMessages := map[string]string{}
 	firstUser := ""
+	messageSeq := 0
 	var latest time.Time
 	if stat, statErr := os.Stat(path); statErr == nil {
 		info.UpdatedAt = stat.ModTime()
@@ -108,6 +110,7 @@ func parsePiStyleFile(path string, includeEvents bool) (adapter.SessionInfo, []p
 				info.Title = title
 			}
 		case "message":
+			messageSeq++
 			message := AsMap(record["message"])
 			if message == nil {
 				return nil
@@ -118,7 +121,7 @@ func parsePiStyleFile(path string, includeEvents bool) (adapter.SessionInfo, []p
 				messageID = FieldString(message, "id")
 			}
 			if messageID == "" {
-				messageID = fallbackID + "-" + recordType
+				messageID = fmt.Sprintf("%s-%s-%d", fallbackID, recordType, messageSeq)
 			}
 			messageAt := TimeValue(message["timestamp"])
 			if messageAt.IsZero() {
@@ -129,19 +132,23 @@ func parsePiStyleFile(path string, includeEvents bool) (adapter.SessionInfo, []p
 			switch role {
 			case "user":
 				text := TextFromContent(message["content"])
-				if strings.TrimSpace(text) == "" {
+				markdown := MarkdownFromContent(message["content"])
+				if strings.TrimSpace(markdown) == "" {
 					return nil
 				}
 				if firstUser == "" {
 					firstUser = TitleFromText(text)
+					if firstUser == "" {
+						firstUser = "图片"
+					}
 				}
 				if includeEvents {
-					events = append(events, protocol.Event{Type: protocol.EventUserMessage, Text: text, MessageID: messageID, At: messageAt})
+					events = append(events, protocol.Event{Type: protocol.EventUserMessage, Text: markdown, MessageID: messageID, At: messageAt})
 				}
 			case "assistant":
 				blocks := AsSlice(message["content"])
 				if blocks == nil {
-					if text := TextFromContent(message["content"]); text != "" && includeEvents {
+					if text := MarkdownFromContent(message["content"]); text != "" && includeEvents {
 						events = append(events, protocol.Event{Type: protocol.EventText, Text: text, MessageID: messageID, At: messageAt})
 					}
 				} else {
@@ -152,9 +159,9 @@ func parsePiStyleFile(path string, includeEvents bool) (adapter.SessionInfo, []p
 						}
 						kind := FieldString(block, "type")
 						switch kind {
-						case "text", "input_text", "output_text":
+						case "text", "input_text", "output_text", "image", "input_image", "output_image":
 							if includeEvents {
-								if text := TextFromContent(block); text != "" {
+								if text := MarkdownFromContent(block); text != "" {
 									events = append(events, protocol.Event{Type: protocol.EventText, Text: text, MessageID: messageID, At: messageAt})
 								}
 							}
@@ -210,7 +217,7 @@ func parsePiStyleFile(path string, includeEvents bool) (adapter.SessionInfo, []p
 				}
 				if includeEvents {
 					events = append(events, protocol.Event{
-						Type: protocol.EventToolResult, Text: TextFromContent(message["content"]), ToolCallID: toolID,
+						Type: protocol.EventToolResult, Text: MarkdownFromContent(message["content"]), ToolCallID: toolID,
 						ToolName: FieldString(message, "toolName"), ToolStatus: status, MessageID: messageForTool, At: messageAt,
 					})
 				}

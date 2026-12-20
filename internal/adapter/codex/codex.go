@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"agentregistry/internal/adapter"
+	"agentregistry/internal/adapter/nativehistory"
 	"agentregistry/internal/protocol"
 )
 
@@ -193,6 +194,11 @@ func (d *driver) buildArgs(cfg adapter.Config, req adapter.ChatRequest) []string
 		args = append(args, "--model", model)
 	}
 	args = append(args, cfg.StringSlice("args")...)
+	for _, attachment := range req.Attachments {
+		if attachment.Kind == "image" && strings.TrimSpace(attachment.Path) != "" {
+			args = append(args, "--image", attachment.Path)
+		}
+	}
 	if req.NativeSessionID != "" {
 		args = append(args, req.NativeSessionID)
 	}
@@ -296,7 +302,7 @@ type codexItem struct {
 		Message string `json:"message"`
 	} `json:"error"`
 	Summary []string          `json:"summary"`
-	Content []string          `json:"content"`
+	Content json.RawMessage   `json:"content"`
 	Changes []json.RawMessage `json:"changes"`
 }
 
@@ -381,6 +387,22 @@ func codexToolInput(item codexItem) string {
 	return ""
 }
 
+func codexContentText(raw json.RawMessage) string {
+	var content any
+	if json.Unmarshal(raw, &content) != nil {
+		return ""
+	}
+	return nativehistory.TextFromContent(content)
+}
+
+func codexContentMarkdown(raw json.RawMessage) string {
+	var content any
+	if json.Unmarshal(raw, &content) != nil {
+		return ""
+	}
+	return nativehistory.MarkdownFromContent(content)
+}
+
 func codexToolOutput(item codexItem) string {
 	output := item.AppAggregatedOutput
 	if output == "" {
@@ -390,10 +412,16 @@ func codexToolOutput(item codexItem) string {
 		output = item.Output
 	}
 	if output == "" && len(item.Result) > 0 {
-		output = adapter.JSONText(item.Result)
+		output = codexContentMarkdown(item.Result)
+		if output == "" {
+			output = adapter.JSONText(item.Result)
+		}
 	}
 	if output == "" && len(item.ContentItems) > 0 {
-		output = adapter.JSONText(item.ContentItems)
+		output = codexContentMarkdown(item.ContentItems)
+		if output == "" {
+			output = adapter.JSONText(item.ContentItems)
+		}
 	}
 	if output == "" && item.Error != nil {
 		output = item.Error.Message
@@ -411,6 +439,9 @@ func codexToolOutput(item codexItem) string {
 			output += "\n\n"
 		}
 		output += fmt.Sprintf("[exit code: %d]", *exitCode)
+	}
+	if strings.Contains(output, "![image](") {
+		return output
 	}
 	return adapter.Truncate(output, adapter.MaxToolOutputBytes)
 }

@@ -12,7 +12,7 @@ import {
   removeGitWorktree,
   restoreGitCheckpoint,
 } from '../lib/tauri'
-import { changeSummary, displayBranch, shortHead } from '../lib/workspace'
+import { agentMatchesWorkdir, changeSummary, displayBranch, shortHead } from '../lib/workspace'
 import { ConfirmDialog } from './ConfirmDialog'
 import { Icon } from './Icon'
 import { Modal } from './Modal'
@@ -128,8 +128,14 @@ export function WorkspaceView({ onQuickStart, requestPath, requestToken }: Works
   const [conversationChangedPaths, setConversationChangedPaths] = useState<Set<string>>(new Set())
   const [turnChanges, setTurnChanges] = useState<Record<string, TurnChange>>(loadTurnChanges)
   const [reviewBusy, setReviewBusy] = useState(false)
+  const agents = useAppStore((state) => state.agents)
   const selectedAgentId = useAppStore((state) => state.selectedAgentId)
+  const sessions = useAppStore((state) => state.sessions)
+  const nativeSessions = useAppStore((state) => state.nativeSessions)
   const activeSessionId = useAppStore((state) => state.activeSessionId)
+  const newSession = useAppStore((state) => state.newSession)
+  const openSession = useAppStore((state) => state.openSession)
+  const openNativeSession = useAppStore((state) => state.openNativeSession)
   const [leftPanelOpen, setLeftPanelOpen] = useState(() => window.localStorage.getItem(LEFT_PANEL_OPEN_KEY) !== '0')
   const [rightPanelOpen, setRightPanelOpen] = useState(() => window.localStorage.getItem(RIGHT_PANEL_OPEN_KEY) !== '0')
   const [rightPanelWidth, setRightPanelWidth] = useState(() => {
@@ -150,6 +156,12 @@ export function WorkspaceView({ onQuickStart, requestPath, requestToken }: Works
   const repoPath = activeRepoPath
   const selectedWorktree = workspace?.worktrees.find((item) => item.path === selectedPath) ?? null
   const mainWorktree = workspace?.worktrees.find((item) => item.isMain) ?? null
+  const selectedAgent = agents.find((agent) => agent.id === selectedAgentId)
+  const hubSessions = useMemo(() => sessions.filter((session) => !session.nativeHistory), [sessions])
+  const activeNativeSessionId = useMemo(
+    () => sessions.find((session) => session.id === activeSessionId && session.nativeHistory)?.nativeSessionId,
+    [activeSessionId, sessions],
+  )
 
   const loadDiff = useCallback(async (path: string) => {
     const request = diffRequest.current + 1
@@ -749,7 +761,7 @@ export function WorkspaceView({ onQuickStart, requestPath, requestToken }: Works
                       <strong>{project.repoName}</strong>
                       <code>{project.repoPath}</code>
                     </span>
-                    <small>{project.worktrees.length}</small>
+                    <small title={`${project.worktrees.length} 个 Worktree`}>{project.worktrees.length}</small>
                   </button>
                   <button
                     className="workspace-project-remove"
@@ -767,32 +779,90 @@ export function WorkspaceView({ onQuickStart, requestPath, requestToken }: Works
             <div className="panel-heading workspace-worktrees-heading">
               <div>
                 <h3>Worktrees</h3>
-                <p>{workspace ? `${workspace.repoName} 的工作区` : '选择一个项目'}</p>
+                <p>{workspace ? `${workspace.repoName} · ${workspace.worktrees.length} 个` : '选择一个项目'}</p>
               </div>
               <button className="mini-button" type="button" onClick={openCreate} disabled={!workspace}>
                 <Icon name="plus" size={13} />新建
               </button>
             </div>
             <div className="worktree-list">
-              {workspace?.worktrees.map((worktree) => (
-                <button
-                  key={worktree.path}
-                  type="button"
-                  className={`worktree-item${worktree.path === selectedPath ? ' active' : ''}`}
-                  onClick={() => selectWorktree(worktree)}
-                >
-                  <span className={`status-dot ${worktree.dirty ? '' : 'online'}`} />
-                  <span className="worktree-copy">
-                    <span className="worktree-title">
-                      <strong>{displayBranch(worktree)}</strong>
-                      {worktree.isMain && <em>主</em>}
-                      {worktree.isCurrent && <em>当前</em>}
-                    </span>
-                    <small>{changeSummary(worktree)} · {shortHead(worktree.head)}</small>
-                    <code>{worktree.path}</code>
-                  </span>
-                </button>
-              ))}
+              {workspace?.worktrees.map((worktree) => {
+                const active = worktree.path === selectedPath
+                const ownsSessions = Boolean(selectedAgent && agentMatchesWorkdir(selectedAgent, worktree.path))
+                return (
+                  <div key={worktree.path} className={`workspace-worktree-group${active ? ' active' : ''}`}>
+                    <div className="workspace-worktree-head">
+                      <button
+                        type="button"
+                        className="worktree-item"
+                        onClick={() => selectWorktree(worktree)}
+                      >
+                        <span className={`status-dot ${worktree.dirty ? '' : 'online'}`} />
+                        <span className="worktree-copy">
+                          <span className="worktree-title">
+                            <strong>{displayBranch(worktree)}</strong>
+                            {worktree.isMain && <em>主</em>}
+                            {worktree.isCurrent && <em>当前</em>}
+                          </span>
+                          <small className={worktree.dirty ? 'dirty' : 'clean'}>
+                            {changeSummary(worktree)} <b>{shortHead(worktree.head)}</b>
+                          </small>
+                          <code title={worktree.path}>{worktree.path}</code>
+                        </span>
+                      </button>
+                      {ownsSessions && (
+                        <button
+                          className={`worktree-new-chat${!activeSessionId ? ' active' : ''}`}
+                          type="button"
+                          onClick={() => {
+                            if (!active) selectWorktree(worktree)
+                            newSession()
+                          }}
+                          disabled={!ownsSessions}
+                          title="新建对话"
+                          aria-label={`在 ${displayBranch(worktree)} 新建对话`}
+                        >
+                          <Icon name="plus" size={14} />
+                        </button>
+                      )}
+                    </div>
+                    {ownsSessions && (
+                      <div className="worktree-sessions" aria-label="当前分支会话">
+                        {hubSessions.map((session) => (
+                          <button
+                            key={session.id}
+                            type="button"
+                            className={`worktree-session${activeSessionId === session.id ? ' active' : ''}`}
+                            onClick={() => {
+                              if (!active) selectWorktree(worktree)
+                              void openSession(session.id)
+                            }}
+                            title={session.title || '未命名会话'}
+                          >
+                            <span className="worktree-session-dot" />
+                            <span className="worktree-session-title">{session.title || '未命名会话'}</span>
+                          </button>
+                        ))}
+                        {nativeSessions.map((session) => (
+                          <button
+                            key={`native-${session.id}`}
+                            type="button"
+                            className={`worktree-session${activeNativeSessionId === session.id ? ' active' : ''}`}
+                            onClick={() => {
+                              if (!active) selectWorktree(worktree)
+                              void openNativeSession(session)
+                            }}
+                            title={session.title || session.id}
+                          >
+                            <span className="worktree-session-dot native" />
+                            <span className="worktree-session-title">{session.title || session.id}</span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )
+              })}
               {!workspace && <div className="workspace-project-empty">选择项目查看 Worktree</div>}
             </div>
           </aside>

@@ -86,8 +86,9 @@ type EndResult struct {
 
 // ExecuteOptions controls optional per-turn behavior on the runner channel.
 type ExecuteOptions struct {
-	Discussion bool
-	Workdir    string
+	Discussion  bool
+	Workdir     string
+	Attachments []protocol.Attachment
 }
 
 // Wait blocks until the turn terminates (runner end frame, runner loss or a
@@ -179,6 +180,7 @@ func (h *Hub) ExecuteWithOptions(ctx context.Context, ag protocol.Agent, session
 		AgentName:       ag.Name,
 		SessionID:       sessionID,
 		Prompt:          prompt,
+		Attachments:     opts.Attachments,
 		NativeSessionID: nativeSession,
 		Workdir:         opts.Workdir,
 		DeadlineAt:      &deadline,

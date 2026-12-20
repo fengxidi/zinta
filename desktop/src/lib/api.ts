@@ -5,6 +5,7 @@ import type {
   Agent,
   ApiKey,
   ApprovalDecision,
+  ChatAttachment,
   ChatEvent,
   CreatedKey,
   EndFrame,
@@ -250,9 +251,11 @@ export class HubClient {
     sessionId: string | null,
     handlers: StreamHandlers,
     signal?: AbortSignal,
+    attachments: ChatAttachment[] = [],
   ): Promise<StreamResult> {
-    const body: Record<string, string> = { prompt }
+    const body: Record<string, unknown> = { prompt }
     if (sessionId) body.sessionId = sessionId
+    if (attachments.length > 0) body.attachments = attachments
     return this.stream(
       `/api/v1/agents/${encodeURIComponent(agentId)}/messages`,
       body,
@@ -266,10 +269,13 @@ export class HubClient {
     prompt: string,
     handlers: StreamHandlers,
     signal?: AbortSignal,
+    attachments: ChatAttachment[] = [],
   ): Promise<StreamResult> {
+    const body: Record<string, unknown> = { prompt }
+    if (attachments.length > 0) body.attachments = attachments
     return this.stream(
       `/api/v1/sessions/${encodeURIComponent(sessionId)}/messages`,
-      { prompt },
+      body,
       handlers,
       signal,
     )
@@ -277,7 +283,7 @@ export class HubClient {
 
   private async stream(
     path: string,
-    body: Record<string, string>,
+    body: Record<string, unknown>,
     handlers: StreamHandlers,
     signal?: AbortSignal,
   ): Promise<StreamResult> {

@@ -15,7 +15,10 @@ import (
 	"agentregistry/internal/protocol"
 )
 
-var codexUUIDPattern = regexp.MustCompile(`[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}`)
+var (
+	codexUUIDPattern     = regexp.MustCompile(`[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}`)
+	codexImageTagPattern = regexp.MustCompile(`(?s)<image\b[^>]*>`)
+)
 
 // Sessions reads Codex's native rollout files and filters them by the agent's
 // workdir. Plain JSONL and Codex's optional .jsonl.zst archives are supported.
@@ -205,18 +208,25 @@ func parseCodexFile(path string, includeEvents bool) (adapter.SessionInfo, []pro
 				if text == "" {
 					text = nativehistory.FieldString(payload, "message")
 				}
-				if text != "" && !isCodexInjectedUserText(text) {
+				markdown := nativehistory.MarkdownFromContent(payload["message"])
+				if markdown == "" {
+					markdown = text
+				}
+				if markdown != "" && !isCodexInjectedUserText(text) {
 					turnNumber++
 					turnBucket = fallbackID + "-turn-" + itoa(turnNumber)
 					if firstUser == "" {
-						firstUser = nativehistory.TitleFromText(text)
+						firstUser = codexTitleFromText(text)
+						if firstUser == "" {
+							firstUser = "图片"
+						}
 					}
 					if includeEvents {
-						events = append(events, protocol.Event{Type: protocol.EventUserMessage, Text: text, MessageID: turnBucket + "-user", At: at})
+						events = append(events, protocol.Event{Type: protocol.EventUserMessage, Text: markdown, MessageID: turnBucket + "-user", At: at})
 					}
 				}
 			case "agent_message":
-				if text := nativehistory.TextFromContent(payload["message"]); text != "" && includeEvents {
+				if text := nativehistory.MarkdownFromContent(payload["message"]); text != "" && includeEvents {
 					events = append(events, protocol.Event{Type: protocol.EventText, Text: text, MessageID: turnBucket, At: at})
 				}
 			}
@@ -230,7 +240,8 @@ func parseCodexFile(path string, includeEvents bool) (adapter.SessionInfo, []pro
 					return nil
 				}
 				text := nativehistory.TextFromContent(payload["content"])
-				if text == "" {
+				markdown := nativehistory.MarkdownFromContent(payload["content"])
+				if markdown == "" {
 					return nil
 				}
 				if role == "user" {
@@ -240,17 +251,20 @@ func parseCodexFile(path string, includeEvents bool) (adapter.SessionInfo, []pro
 					turnNumber++
 					turnBucket = fallbackID + "-turn-" + itoa(turnNumber)
 					if firstUser == "" {
-						firstUser = nativehistory.TitleFromText(text)
+						firstUser = codexTitleFromText(text)
+						if firstUser == "" {
+							firstUser = "图片"
+						}
 					}
 					if includeEvents {
 						messageID := nativehistory.FieldString(payload, "id")
 						if messageID == "" {
 							messageID = turnBucket + "-user"
 						}
-						events = append(events, protocol.Event{Type: protocol.EventUserMessage, Text: text, MessageID: messageID, At: at})
+						events = append(events, protocol.Event{Type: protocol.EventUserMessage, Text: markdown, MessageID: messageID, At: at})
 					}
 				} else if includeEvents {
-					events = append(events, protocol.Event{Type: protocol.EventText, Text: text, MessageID: turnBucket, At: at})
+					events = append(events, protocol.Event{Type: protocol.EventText, Text: markdown, MessageID: turnBucket, At: at})
 				}
 			case "reasoning":
 				if includeEvents {
@@ -270,7 +284,7 @@ func parseCodexFile(path string, includeEvents bool) (adapter.SessionInfo, []pro
 					}
 					if includeEvents {
 						events = append(events, protocol.Event{
-							Type: protocol.EventToolResult, Text: nativehistory.TextFromContent(payload["output"]),
+							Type: protocol.EventToolResult, Text: nativehistory.MarkdownFromContent(payload["output"]),
 							ToolCallID: toolID, ToolStatus: "completed", MessageID: messageID, At: at,
 						})
 					}
@@ -324,6 +338,34 @@ func codexReasoningText(payload map[string]any) string {
 		return strings.Join(parts, "\n")
 	}
 	return nativehistory.TextFromContent(payload["content"])
+}
+
+func codexTitleFromText(text string) string {
+	for _, marker := range []string{"## My request:", "## Request:", "## 我的请求:"} {
+		if index := strings.Index(text, marker); index >= 0 {
+			if title := nativehistory.TitleFromText(text[index+len(marker):]); title != "" {
+				return title
+			}
+		}
+	}
+	text = codexImageTagPattern.ReplaceAllString(text, " ")
+	if strings.HasPrefix(strings.TrimSpace(text), "# Files mentioned by the user:") {
+		lines := strings.Split(text, "\n")
+		kept := make([]string, 0, len(lines))
+		for _, line := range lines {
+			trimmed := strings.TrimSpace(line)
+			if trimmed == "" || strings.HasPrefix(trimmed, "# Files mentioned by the user:") ||
+				(strings.HasPrefix(trimmed, "## ") && strings.Contains(trimmed, ": /")) ||
+				strings.HasPrefix(trimmed, "Image attachment:") || strings.HasPrefix(trimmed, "Distinguish instructions") {
+				continue
+			}
+			kept = append(kept, trimmed)
+		}
+		if len(kept) > 0 {
+			return nativehistory.TitleFromText(strings.Join(kept, " "))
+		}
+	}
+	return nativehistory.TitleFromText(text)
 }
 
 func isCodexInjectedUserText(text string) bool {

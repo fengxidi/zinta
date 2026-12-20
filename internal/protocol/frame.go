@@ -72,17 +72,18 @@ type Frame struct {
 	Caps          *HubCapabilities `json:"caps,omitempty"`
 
 	// execute / check / cancel
-	Discussion      bool       `json:"discussion,omitempty"`
-	RequestID       string     `json:"requestId,omitempty"`
-	AgentName       string     `json:"agentName,omitempty"`
-	SessionID       string     `json:"sessionId,omitempty"`
-	Prompt          string     `json:"prompt,omitempty"`
-	NativeSessionID string     `json:"nativeSessionId,omitempty"`
-	Workdir         string     `json:"workdir,omitempty"`
-	MCPURL          string     `json:"mcpUrl,omitempty"`
-	MCPToken        string     `json:"mcpToken,omitempty"`
-	MCPAgentID      string     `json:"mcpAgentId,omitempty"`
-	DeadlineAt      *time.Time `json:"deadlineAt,omitempty"`
+	Discussion      bool         `json:"discussion,omitempty"`
+	RequestID       string       `json:"requestId,omitempty"`
+	AgentName       string       `json:"agentName,omitempty"`
+	SessionID       string       `json:"sessionId,omitempty"`
+	Prompt          string       `json:"prompt,omitempty"`
+	Attachments     []Attachment `json:"attachments,omitempty"`
+	NativeSessionID string       `json:"nativeSessionId,omitempty"`
+	Workdir         string       `json:"workdir,omitempty"`
+	MCPURL          string       `json:"mcpUrl,omitempty"`
+	MCPToken        string       `json:"mcpToken,omitempty"`
+	MCPAgentID      string       `json:"mcpAgentId,omitempty"`
+	DeadlineAt      *time.Time   `json:"deadlineAt,omitempty"`
 
 	// event
 	Event *Event `json:"event,omitempty"`

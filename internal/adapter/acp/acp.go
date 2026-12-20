@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"agentregistry/internal/adapter"
+	"agentregistry/internal/adapter/nativehistory"
 	"agentregistry/internal/protocol"
 )
 
@@ -929,15 +930,15 @@ func (c *conn) handleNotification(m wireMessage) {
 	}
 	switch p.Update.SessionUpdate {
 	case "user_message_chunk":
-		if text := adapter.JSONText(p.Update.Content); text != "" {
+		if text := acpContentText(p.Update.Content); text != "" {
 			c.push(adapter.Event{Type: protocol.EventUserMessage, Text: text, MessageID: p.Update.MessageID})
 		}
 	case "agent_message_chunk":
-		if text := adapter.JSONText(p.Update.Content); text != "" {
+		if text := acpContentText(p.Update.Content); text != "" {
 			c.push(adapter.Event{Type: protocol.EventText, Text: text, MessageID: p.Update.MessageID})
 		}
 	case "agent_thought_chunk":
-		if text := adapter.JSONText(p.Update.Content); text != "" {
+		if text := acpContentText(p.Update.Content); text != "" {
 			c.push(adapter.Event{Type: protocol.EventThinking, Text: text, MessageID: p.Update.MessageID})
 		}
 	case "tool_call":
@@ -964,15 +965,33 @@ func (c *conn) handleNotification(m wireMessage) {
 		if name == "" {
 			name = p.Update.Kind
 		}
+		text := acpContentText(output)
+		if text == "" {
+			text = adapter.JSONText(output)
+		}
 		c.push(adapter.Event{
 			Type:       protocol.EventToolResult,
 			ToolCallID: p.Update.ToolCallID,
 			ToolName:   adapter.Truncate(name, 200),
-			Text:       adapter.Truncate(adapter.JSONText(output), adapter.MaxToolOutputBytes),
+			Text:       adapter.Truncate(text, adapter.MaxToolOutputBytes),
 			ToolStatus: acpToolStatus(p.Update.Status),
 			MessageID:  p.Update.MessageID,
 		})
 	}
+}
+
+func acpContentText(raw json.RawMessage) string {
+	if len(raw) == 0 || string(raw) == "null" {
+		return ""
+	}
+	var value any
+	if json.Unmarshal(raw, &value) != nil {
+		return ""
+	}
+	if text := nativehistory.MarkdownFromContent(value); text != "" {
+		return text
+	}
+	return ""
 }
 
 func acpToolStatus(status string) string {

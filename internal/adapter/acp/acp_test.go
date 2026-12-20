@@ -2,6 +2,7 @@ package acp
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -563,5 +564,33 @@ func TestPermissionAskCancellationUnblocks(t *testing.T) {
 	case <-done:
 	case <-time.After(3 * time.Second):
 		t.Fatal("cancelling the turn did not release the approval wait")
+	}
+}
+
+func TestHandleNotificationExtractsTextAndImages(t *testing.T) {
+	c := &conn{events: make(chan adapter.Event, 8), done: make(chan struct{})}
+	c.handleNotification(wireMessage{
+		Method: "session/update",
+		Params: json.RawMessage(`{"sessionId":"s1","update":{"sessionUpdate":"agent_message_chunk","messageId":"a1","content":{"type":"text","text":"hello"}}}`),
+	})
+	c.handleNotification(wireMessage{
+		Method: "session/update",
+		Params: json.RawMessage(`{"sessionId":"s1","update":{"sessionUpdate":"agent_message_chunk","messageId":"a1","content":{"type":"image","source":{"type":"base64","media_type":"image/png","data":"AAAA"}}}}`),
+	})
+	c.handleNotification(wireMessage{
+		Method: "session/update",
+		Params: json.RawMessage(`{"sessionId":"s1","update":{"sessionUpdate":"tool_call_update","toolCallId":"t1","status":"completed","rawOutput":[{"type":"input_image","image_url":"data:image/png;base64,BBBB"}]}}`),
+	})
+	first := <-c.events
+	if first.Type != protocol.EventText || first.Text != "hello" {
+		t.Fatalf("first event = %+v", first)
+	}
+	second := <-c.events
+	if second.Type != protocol.EventText || second.Text != "![image](<data:image/png;base64,AAAA>)" {
+		t.Fatalf("second event = %+v", second)
+	}
+	third := <-c.events
+	if third.Type != protocol.EventToolResult || third.Text != "![image](<data:image/png;base64,BBBB>)" {
+		t.Fatalf("third event = %+v", third)
 	}
 }

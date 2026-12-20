@@ -3,12 +3,26 @@ import { useAppStore } from '../store/useAppStore'
 import { Markdown } from './Markdown'
 import { ActivityDetails } from './ActivityDetails'
 import { ApprovalDialog } from './ApprovalDialog'
-import { Icon } from './Icon'
+import { Icon, type IconName } from './Icon'
 import { TurnChangeCard } from './TurnChangeCard'
 import { useAgentModels, withCurrentModel } from '../lib/agentModels'
 import { formatDuration, toolSummary } from '../lib/chatTiming'
 import { agentMatchesWorkdir } from '../lib/workspace'
-import type { GitDiffFile, TurnChange } from '../types'
+import { localFileUrl, pickAttachments } from '../lib/tauri'
+import { loadQuickPrompts, saveQuickPrompts } from '../lib/quickPrompts'
+import type { ApprovalPolicy, ChatAttachment, GitDiffFile, TurnChange } from '../types'
+
+interface PermissionOption {
+  value: ApprovalPolicy
+  label: string
+  icon: IconName
+}
+
+const PERMISSION_OPTIONS: PermissionOption[] = [
+  { value: 'ask', label: '请求批准', icon: 'shield' },
+  { value: 'ai', label: '替我批准', icon: 'check' },
+  { value: 'never', label: '完全访问', icon: 'play' },
+]
 
 interface ChatViewProps {
   onQuickStart: () => void
@@ -59,11 +73,21 @@ export function ChatView({
     sendMessage,
     cancelTurn,
     decideApproval,
+    updateAgent,
     updateAgentModel,
   } = useAppStore()
   const [prompt, setPrompt] = useState('')
+  const [attachments, setAttachments] = useState<ChatAttachment[]>([])
+  const [attachmentError, setAttachmentError] = useState('')
   const [modelUpdating, setModelUpdating] = useState(false)
   const [modelError, setModelError] = useState('')
+  const [permissionOpen, setPermissionOpen] = useState(false)
+  const [permissionUpdating, setPermissionUpdating] = useState(false)
+  const [permissionError, setPermissionError] = useState('')
+  const [quickPrompts, setQuickPrompts] = useState<string[]>(() => loadQuickPrompts(typeof window === 'undefined' ? undefined : window.localStorage))
+  const [editingQuickPrompts, setEditingQuickPrompts] = useState(false)
+  const [quickPromptDraft, setQuickPromptDraft] = useState<string[]>(['', '', ''])
+  const permissionRef = useRef<HTMLDivElement>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
   const followOutputRef = useRef(true)
   const availableAgents = useMemo(
@@ -73,7 +97,17 @@ export function ChatView({
     [agents, workspaceMode, workdir],
   )
   const selectedAgent = availableAgents.find((agent) => agent.id === selectedAgentId)
-  const suggestions = ['梳理当前项目结构', '检查最近的改动', '运行测试并修复失败']
+  const hubSessions = useMemo(() => sessions.filter((session) => !session.nativeHistory), [sessions])
+  const activeNativeSessionId = useMemo(
+    () => sessions.find((session) => session.id === activeSessionId && session.nativeHistory)?.nativeSessionId,
+    [activeSessionId, sessions],
+  )
+  const sessionSelectValue = activeNativeSessionId ? `native:${activeNativeSessionId}` : (activeSessionId ?? '')
+  const selectedAgentWorkdir = workdir || (selectedAgent ? String(selectedAgent.conn.native?.workdir ?? '') : '')
+  const workspaceLabel = selectedAgentWorkdir.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || ''
+  const currentPermission = (selectedAgent?.conn.native?.approvalPolicy as ApprovalPolicy | undefined)
+    ?? (selectedAgent?.type === 'pi' ? 'never' : 'ask')
+  const activePermission = PERMISSION_OPTIONS.find((option) => option.value === currentPermission) ?? PERMISSION_OPTIONS[0]
   const currentModel = selectedAgent ? String(selectedAgent.conn.native?.model ?? '') : ''
   const {
     models,
@@ -102,6 +136,22 @@ export function ChatView({
   }, [activeSessionId])
 
   useEffect(() => {
+    if (!permissionOpen) return
+    const close = (event: PointerEvent) => {
+      if (!permissionRef.current?.contains(event.target as Node)) setPermissionOpen(false)
+    }
+    const key = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setPermissionOpen(false)
+    }
+    document.addEventListener('pointerdown', close)
+    document.addEventListener('keydown', key)
+    return () => {
+      document.removeEventListener('pointerdown', close)
+      document.removeEventListener('keydown', key)
+    }
+  }, [permissionOpen])
+
+  useEffect(() => {
     if (!workspaceMode || !workdir || availableAgents.length === 0) return
     if (selectedAgentId && availableAgents.some((agent) => agent.id === selectedAgentId)) return
     void selectAgent(availableAgents[0].id, { keepPage: true })
@@ -113,18 +163,39 @@ export function ChatView({
     followOutputRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48
   }
 
+  const addAttachments = async () => {
+    if (!selectedAgent || streaming) return
+    setAttachmentError('')
+    try {
+      const picked = await pickAttachments()
+      setAttachments((current) => {
+        const existing = new Set(current.map((attachment) => attachment.path))
+        return [...current, ...picked.filter((attachment) => !existing.has(attachment.path))]
+      })
+    } catch (error) {
+      setAttachmentError(error instanceof Error ? error.message : String(error))
+    }
+  }
+
+  const removeAttachment = (path: string) => {
+    setAttachments((current) => current.filter((attachment) => attachment.path !== path))
+  }
+
   const submit = async () => {
-    if (!prompt.trim() || streaming) return
+    if ((!prompt.trim() && attachments.length === 0) || streaming) return
     const current = prompt
+    const currentAttachments = attachments
     followOutputRef.current = true
     setPrompt('')
+    setAttachments([])
+    setAttachmentError('')
     try {
       await onBeforeSend?.()
     } catch {
       // A failed baseline refresh should not prevent sending the message.
     }
     try {
-      await sendMessage(current)
+      await sendMessage(current, currentAttachments)
     } finally {
       try {
         await onAfterSend?.()
@@ -145,6 +216,52 @@ export function ChatView({
     } finally {
       setModelUpdating(false)
     }
+  }
+
+  const permissionOptionDisabled = (value: ApprovalPolicy) => {
+    if (!selectedAgent || streaming || permissionUpdating) return true
+    if (selectedAgent.type === 'pi') return value !== 'never'
+    if (value === 'ai' && selectedAgent.type !== 'codex' && selectedAgent.type !== 'claudecode') return true
+    return false
+  }
+
+  const changePermission = async (value: ApprovalPolicy) => {
+    if (!selectedAgent || streaming || permissionUpdating || value === currentPermission) {
+      setPermissionOpen(false)
+      return
+    }
+    setPermissionOpen(false)
+    setPermissionUpdating(true)
+    setPermissionError('')
+    try {
+      const native = { ...selectedAgent.conn.native, approvalPolicy: value }
+      await updateAgent(selectedAgent.id, {
+        conn: {
+          mode: selectedAgent.conn.mode,
+          endpoint: selectedAgent.conn.endpoint,
+          native,
+        },
+      })
+    } catch (error) {
+      setPermissionError(error instanceof Error ? error.message : String(error))
+    } finally {
+      setPermissionUpdating(false)
+    }
+  }
+
+  const openQuickPromptEditor = () => {
+    setQuickPromptDraft([0, 1, 2].map((index) => quickPrompts[index] ?? ''))
+    setEditingQuickPrompts(true)
+  }
+
+  const updateQuickPromptDraft = (index: number, value: string) => {
+    setQuickPromptDraft((current) => current.map((item, itemIndex) => itemIndex === index ? value : item))
+  }
+
+  const commitQuickPrompts = () => {
+    const next = saveQuickPrompts(typeof window === 'undefined' ? undefined : window.localStorage, quickPromptDraft)
+    setQuickPrompts(next)
+    setEditingQuickPrompts(false)
   }
 
   const selectSessionValue = (value: string) => {
@@ -193,11 +310,24 @@ export function ChatView({
               <span className={`chat-agent-mark ${selectedAgent?.type || 'none'}`}>
                 <Icon name="agents" size={17} />
               </span>
-              <div className="chat-agent-copy">
+              <label className="chat-agent-picker workspace-agent-picker">
                 <span className="chat-toolbar-kicker">当前 Agent</span>
-                <strong>{selectedAgent ? `${selectedAgent.owner ? `${selectedAgent.owner}/` : ''}${selectedAgent.name}` : '选择一个 Agent'}</strong>
-                <small>{selectedAgent ? selectedAgent.type : '从右侧选择器切换对话对象'}</small>
-              </div>
+                <select
+                  className="chat-agent-select"
+                  aria-label="切换 Agent"
+                  value={selectedAgentId ?? ''}
+                  onChange={(event) => {
+                    if (event.target.value) void selectAgent(event.target.value, { keepPage: true })
+                  }}
+                >
+                  <option value="">选择 Agent</option>
+                  {availableAgents.map((agent) => (
+                    <option key={agent.id} value={agent.id}>
+                      {agent.owner ? `${agent.owner}/` : ''}{agent.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
               {selectedAgent && (
                 <span className={`agent-status ${selectedAgent.status}`}>
                   <span className={`status-dot ${selectedAgent.status === 'online' ? 'online' : selectedAgent.status === 'disabled' ? 'disabled' : ''}`} />
@@ -217,55 +347,6 @@ export function ChatView({
                   {changedFiles.length} 个变更
                 </button>
               )}
-              <label className="workspace-chat-select">
-                <span>当前工作区 Agent</span>
-                <select
-                  aria-label="切换 Agent"
-                  value={selectedAgent?.id ?? ''}
-                  onChange={(event) => {
-                    if (event.target.value) void selectAgent(event.target.value, { keepPage: true })
-                  }}
-                >
-                  <option value="">选择 Agent</option>
-                  {availableAgents.map((agent) => (
-                    <option key={agent.id} value={agent.id}>
-                      {agent.owner ? `${agent.owner}/` : ''}{agent.name}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label className="workspace-chat-select">
-                <span>会话</span>
-                <select
-                  aria-label="切换会话"
-                  value={activeSessionId ?? ''}
-                  onChange={(event) => selectSessionValue(event.target.value)}
-                  disabled={!selectedAgentId}
-                >
-                  <option value="">新会话</option>
-                  {sessions.length > 0 && (
-                    <optgroup label="Agent Registry 会话">
-                      {sessions.map((session) => (
-                        <option key={session.id} value={session.id}>
-                          {session.title || session.id} · {session.turns} 轮
-                        </option>
-                      ))}
-                    </optgroup>
-                  )}
-                  {nativeSessions.length > 0 && (
-                    <optgroup label="Agent 本地对话">
-                      {nativeSessions.map((session) => (
-                        <option key={`native-${session.id}`} value={`native:${session.id}`}>
-                          {session.title || session.id}
-                        </option>
-                      ))}
-                    </optgroup>
-                  )}
-                </select>
-              </label>
-              <button className="icon-button workspace-chat-new" type="button" onClick={newSession} disabled={!selectedAgentId} title="新建会话" aria-label="新建会话">
-                <Icon name="plus" size={14} />
-              </button>
             </div>
           </div>
         ) : (
@@ -304,14 +385,14 @@ export function ChatView({
               <span>会话</span>
               <select
                 aria-label="切换会话"
-                value={activeSessionId ?? ''}
+                value={sessionSelectValue}
                 onChange={(event) => selectSessionValue(event.target.value)}
                 disabled={!selectedAgentId}
               >
                 <option value="">新会话</option>
-                {sessions.length > 0 && (
+                {hubSessions.length > 0 && (
                   <optgroup label="Agent Registry 会话">
-                    {sessions.map((session) => (
+                    {hubSessions.map((session) => (
                       <option key={session.id} value={session.id}>
                         {session.title || session.id} · {session.turns} 轮
                       </option>
@@ -354,23 +435,50 @@ export function ChatView({
           {selectedAgent && messages.length === 0 && (
             <div className="chat-empty">
               <span className="empty-agent-icon"><Icon name="chat" size={26} /></span>
-              <strong>开始与 {selectedAgent.name} 对话</strong>
-              <span>输入内容后，回复会实时显示并自动保存。也可以从下面的建议开始：</span>
-              <div className="prompt-suggestions">
-                {suggestions.map((suggestion) => (
-                  <button key={suggestion} type="button" onClick={() => setPrompt(suggestion)}>
-                    {suggestion}
+              <strong>开始对话</strong>
+              <span>输入内容，或选择一个快捷开始：</span>
+              {editingQuickPrompts ? (
+                <div className="quick-prompt-editor">
+                  <div className="quick-prompt-editor-head">
+                    <strong>自定义快捷</strong>
+                    <span>最多 3 个</span>
+                  </div>
+                  {quickPromptDraft.map((value, index) => (
+                    <input
+                      key={index}
+                      value={value}
+                      maxLength={80}
+                      placeholder={`快捷 ${index + 1}`}
+                      aria-label={`快捷 ${index + 1}`}
+                      onChange={(event) => updateQuickPromptDraft(index, event.target.value)}
+                    />
+                  ))}
+                  <div className="quick-prompt-editor-actions">
+                    <button className="text-button" type="button" onClick={() => setEditingQuickPrompts(false)}>
+                      取消
+                    </button>
+                    <button className="secondary-button compact" type="button" onClick={commitQuickPrompts}>
+                      保存
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="prompt-suggestions">
+                  {quickPrompts.map((suggestion, index) => (
+                    <button key={`${suggestion}-${index}`} type="button" onClick={() => setPrompt(suggestion)}>
+                      {suggestion}
+                    </button>
+                  ))}
+                  <button
+                    className="prompt-suggestions-edit"
+                    type="button"
+                    onClick={openQuickPromptEditor}
+                    title="自定义快捷"
+                    aria-label="自定义快捷"
+                  >
+                    <Icon name="edit" size={14} />
                   </button>
-                ))}
-              </div>
-              {nativeSessions.length > 0 && (
-                <button
-                  className="secondary-button"
-                  type="button"
-                  onClick={() => void openNativeSession(nativeSessions[0])}
-                >
-                  加载最近本地对话 · {nativeSessions[0].title || nativeSessions[0].id}
-                </button>
+                </div>
               )}
             </div>
           )}
@@ -475,7 +583,9 @@ export function ChatView({
                                   {tool.output !== undefined && tool.output !== '' ? (
                                     <div className="tool-operation-row output">
                                       <span>输出</span>
-                                      <pre>{tool.output}</pre>
+                                      {containsImageMarkdown(tool.output)
+                                        ? <div className="tool-operation-markdown"><Markdown content={tool.output} baseDir={selectedAgentWorkdir} /></div>
+                                        : <pre>{tool.output}</pre>}
                                     </div>
                                   ) : status === 'running' ? (
                                     <div className="tool-operation-empty">等待工具输出…</div>
@@ -491,6 +601,7 @@ export function ChatView({
                     )}
                     <Markdown
                       content={message.content || (message.status === 'streaming' && !message.statusText && !message.thinking && !message.toolCalls?.length ? '正在思考…' : '')}
+                      baseDir={selectedAgentWorkdir}
                     />
                     {message.turnId && turnChanges[message.turnId] && (
                       <TurnChangeCard
@@ -510,7 +621,7 @@ export function ChatView({
                     )}
                   </>
                 ) : (
-                  <div className="plain-message">{message.content}</div>
+                  <Markdown content={message.content} baseDir={selectedAgentWorkdir} />
                 )}
               </div>
             </article>
@@ -583,57 +694,155 @@ export function ChatView({
         )}
 
         <div className="composer">
-          <textarea
-            value={prompt}
-            onChange={(event) => setPrompt(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === 'Enter' && !event.shiftKey) {
-                event.preventDefault()
-                void submit()
-              }
-            }}
-            placeholder={selectedAgent ? `向 ${selectedAgent.name} 发送消息…` : '请先选择 Agent'}
-            disabled={!selectedAgent || streaming}
-            rows={3}
-          />
-          <div className="composer-actions">
-            <label
-              className="composer-model-select"
-              title={modelError || modelsError || '选择当前 Agent 使用的模型'}
-            >
-              <span>模型</span>
-              <select
-                aria-label="选择模型"
-                value={currentModel}
-                onChange={(event) => void changeModel(event.target.value)}
-                disabled={!selectedAgent || streaming || modelUpdating || modelsLoading}
-              >
-                {!currentModel && (
-                  <option value="">{modelsLoading ? '读取模型…' : '默认模型'}</option>
-                )}
-                {modelChoices.map((model) => (
-                  <option key={model.value} value={model.value}>
-                    {model.label || model.value}
-                  </option>
+          <div className="composer-card">
+            {attachments.length > 0 && (
+              <div className="composer-attachments">
+                {attachments.map((attachment) => (
+                  <div key={attachment.path} className={`composer-attachment ${attachment.kind}`} title={attachment.path}>
+                    {attachment.kind === 'image'
+                      ? <img src={localFileUrl(attachment.path)} alt="" />
+                      : <span className="composer-attachment-icon"><Icon name="file" size={14} /></span>}
+                    <span className="composer-attachment-name">{attachment.name}</span>
+                    <button
+                      type="button"
+                      onClick={() => removeAttachment(attachment.path)}
+                      disabled={streaming}
+                      aria-label={`移除 ${attachment.name}`}
+                      title={`移除 ${attachment.name}`}
+                    >
+                      <Icon name="close" size={12} />
+                    </button>
+                  </div>
                 ))}
-              </select>
-            </label>
+              </div>
+            )}
+            <textarea
+              value={prompt}
+              onChange={(event) => setPrompt(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' && !event.shiftKey) {
+                  event.preventDefault()
+                  void submit()
+                }
+              }}
+              placeholder={selectedAgent ? `有问题，尽管问 ${selectedAgent.name}…` : '请先选择 Agent'}
+              title="Enter 发送，Shift+Enter 换行"
+              disabled={!selectedAgent || streaming}
+              rows={2}
+            />
+            <div className="composer-actions">
+              <div className="composer-left">
+                <button
+                  className="composer-tool-button composer-attach-button"
+                  type="button"
+                  onClick={() => void addAttachments()}
+                  disabled={!selectedAgent || streaming}
+                  title="添加图片或文件"
+                  aria-label="添加图片或文件"
+                >
+                  <Icon name="plus" size={18} />
+                </button>
+                <div className="composer-permission" ref={permissionRef}>
+                  <button
+                    className={`composer-tool-button composer-permission-button${permissionOpen ? ' active' : ''}`}
+                    type="button"
+                    onClick={() => setPermissionOpen((open) => !open)}
+                    disabled={!selectedAgent || streaming || permissionUpdating}
+                    aria-haspopup="menu"
+                    aria-expanded={permissionOpen}
+                    aria-label={`权限模式：${activePermission.label}`}
+                    title={permissionUpdating ? '正在保存权限模式…' : `权限模式：${activePermission.label}`}
+                  >
+                    <Icon name="shield" size={16} />
+                  </button>
+                  {permissionOpen && (
+                    <div className="composer-permission-menu" role="menu" aria-label="权限模式">
+                      <div className="composer-permission-menu-title">权限模式</div>
+                      {PERMISSION_OPTIONS.map((option) => {
+                        const selected = option.value === currentPermission
+                        const disabled = permissionOptionDisabled(option.value)
+                        return (
+                          <button
+                            key={option.value}
+                            className={selected ? 'active' : ''}
+                            type="button"
+                            role="menuitemradio"
+                            aria-checked={selected}
+                            disabled={disabled}
+                            title={disabled && !selected ? '当前 Agent 不支持该模式' : option.label}
+                            onClick={() => void changePermission(option.value)}
+                          >
+                            <span className={`composer-permission-dot${selected ? ' active' : ''}`} />
+                            <Icon name={option.icon} size={15} />
+                            <span>{option.label}</span>
+                          </button>
+                        )
+                      })}
+                    </div>
+                  )}
+                </div>
+              </div>
+              <div className="composer-right">
+                <label
+                  className="composer-model-select"
+                  title={modelError || modelsError || '选择当前 Agent 使用的模型'}
+                >
+                  <Icon name="sun" size={15} />
+                  <span>模型</span>
+                  <select
+                    aria-label="选择模型"
+                    value={currentModel}
+                    onChange={(event) => void changeModel(event.target.value)}
+                    disabled={!selectedAgent || streaming || modelUpdating || modelsLoading}
+                  >
+                    {!currentModel && (
+                      <option value="">{modelsLoading ? '读取模型…' : '默认模型'}</option>
+                    )}
+                    {modelChoices.map((model) => (
+                      <option key={model.value} value={model.value}>
+                        {model.label || model.value}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                {streaming ? (
+                  <button
+                    className="composer-send-button is-stop"
+                    type="button"
+                    onClick={() => void cancelTurn()}
+                    disabled={!activeTurnId}
+                    title="停止"
+                    aria-label="停止"
+                  >
+                    <span className="stop-mark" />
+                  </button>
+                ) : (
+                  <button
+                    className="composer-send-button"
+                    type="button"
+                    onClick={() => void submit()}
+                    disabled={!selectedAgent || (!prompt.trim() && attachments.length === 0)}
+                    title="发送"
+                    aria-label="发送"
+                  >
+                    <Icon name="arrow-up" size={18} />
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+          <div className="composer-context">
+            {selectedAgent && <span><Icon name="agents" size={12} />{selectedAgent.name}</span>}
+            {workspaceLabel && <span><Icon name="folder" size={12} />{workspaceLabel}</span>}
+            <span className="composer-context-spacer" />
             {modelsError && (
               <button className="text-button composer-model-retry" type="button" onClick={refreshModels}>
-                重试
+                重试模型
               </button>
             )}
-            {modelError && <span className="composer-model-error" title={modelError} role="status">模型保存失败</span>}
-            <span className="composer-spacer" />
-            <span className="composer-hint">Enter 发送 · Shift+Enter 换行</span>
-            {streaming && (
-              <button className="danger-button" onClick={() => cancelTurn()} disabled={!activeTurnId}>
-                <span className="stop-mark" />停止
-              </button>
-            )}
-            <button className="primary-button" onClick={() => void submit()} disabled={!selectedAgent || !prompt.trim() || streaming}>
-              {streaming ? '生成中…' : <><Icon name="send" size={15} />发送</>}
-            </button>
+            {permissionError && <span className="composer-context-error" title={permissionError}>权限更新失败</span>}
+            {modelError && <span className="composer-context-error" title={modelError}>模型保存失败</span>}
+            {attachmentError && <span className="composer-context-error" title={attachmentError}>附件添加失败</span>}
           </div>
         </div>
       </div>
@@ -643,7 +852,7 @@ export function ChatView({
           <div className="panel-heading">
             <div>
               <h3>最近会话</h3>
-              <p>{sessions.length + nativeSessions.length} 个会话</p>
+              <p>{hubSessions.length + nativeSessions.length} 个会话</p>
             </div>
           </div>
           {selectedAgent ? (
@@ -655,7 +864,7 @@ export function ChatView({
               >
                 <Icon name="plus" size={15} /><span>新建会话</span>
               </button>
-              {sessions.map((session) => (
+              {hubSessions.map((session) => (
                 <button
                   key={session.id}
                   className={activeSessionId === session.id ? 'active' : ''}
@@ -672,6 +881,7 @@ export function ChatView({
               {nativeSessions.map((session) => (
                 <button
                   key={`native-${session.id}`}
+                  className={activeNativeSessionId === session.id ? 'active' : ''}
                   type="button"
                   onClick={() => void openNativeSession(session)}
                 >
@@ -682,7 +892,7 @@ export function ChatView({
                   </span>
                 </button>
               ))}
-              {sessions.length === 0 && nativeSessions.length === 0 && (
+              {hubSessions.length === 0 && nativeSessions.length === 0 && (
                 <p className="muted">发送第一条消息后会创建会话。</p>
               )}
             </div>
@@ -716,6 +926,10 @@ function messageStatusLabel(status: string): string {
     case 'done': return '已完成'
     default: return status
   }
+}
+
+function containsImageMarkdown(value: string): boolean {
+  return /!\[[^\]]*\]\([^)]+\)|<img\b/i.test(value)
 }
 
 function changeStatusCode(file: GitDiffFile): string {

@@ -1,6 +1,13 @@
 import { renderToStaticMarkup } from 'react-dom/server'
-import { describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { ChatView } from './ChatView'
+
+const store = vi.hoisted(() => ({
+  sessions: [] as Array<Record<string, unknown>>,
+  nativeSessions: [] as Array<Record<string, unknown>>,
+  activeSessionId: null as string | null,
+  messages: null as Array<Record<string, unknown>> | null,
+}))
 
 vi.mock('../store/useAppStore', () => {
   const agent = {
@@ -20,10 +27,10 @@ vi.mock('../store/useAppStore', () => {
     useAppStore: () => ({
       agents: [agent],
       selectedAgentId: agent.id,
-      sessions: [],
-      nativeSessions: [],
-      activeSessionId: null,
-      messages: [{
+      sessions: store.sessions,
+      nativeSessions: store.nativeSessions,
+      activeSessionId: store.activeSessionId,
+      messages: store.messages ?? [{
         id: 'm-1',
         role: 'assistant',
         content: '',
@@ -41,6 +48,7 @@ vi.mock('../store/useAppStore', () => {
       sendMessage: vi.fn(),
       cancelTurn: vi.fn(),
       decideApproval: vi.fn(),
+      updateAgent: vi.fn(),
       updateAgentModel: vi.fn(),
     }),
   }
@@ -54,6 +62,13 @@ vi.mock('../lib/agentModels', () => ({
 vi.mock('./Markdown', () => ({ Markdown: ({ content }: { content: string }) => <div>{content}</div> }))
 
 describe('ChatView', () => {
+  beforeEach(() => {
+    store.sessions = []
+    store.nativeSessions = []
+    store.activeSessionId = null
+    store.messages = null
+  })
+
   it('keeps streaming thinking and tool execution collapsed by default', () => {
     const html = renderToStaticMarkup(<ChatView onQuickStart={() => undefined} />)
     expect(html).toContain('class="thinking-block"')
@@ -80,6 +95,34 @@ describe('ChatView', () => {
     expect(html).toContain('class="chat-session-fallback"')
     expect(html).not.toContain('class="chat-toolbar-controls"')
     expect(html.match(/aria-label="切换会话"/g)).toHaveLength(1)
+    expect(html).toContain('aria-label="添加图片或文件"')
+    expect(html).toContain('class="composer-card"')
+    expect(html).toContain('aria-label="权限模式：请求批准"')
+    expect(html).toContain('class="composer-send-button')
+  })
+
+  it('shows the start-conversation state with editable quick prompts and no load-session button', () => {
+    store.messages = []
+    const html = renderToStaticMarkup(<ChatView onQuickStart={() => undefined} />)
+    expect(html).toContain('<strong>开始对话</strong>')
+    expect(html).toContain('梳理当前项目结构')
+    expect(html).toContain('aria-label="自定义快捷"')
+    expect(html).not.toContain('加载最近本地对话')
+  })
+
+  it('deduplicates persisted native-history sessions against the native session list', () => {
+    store.sessions = [
+      { id: 'hub-native', nativeHistory: true, nativeSessionId: 'native-1', title: '旧记录', turns: 0, status: 'active' },
+      { id: 'hub-1', title: '普通会话', turns: 2, status: 'active' },
+    ]
+    store.nativeSessions = [{ id: 'native-1', title: '真实本地会话' }]
+    store.activeSessionId = 'hub-native'
+    const html = renderToStaticMarkup(<ChatView onQuickStart={() => undefined} />)
+    expect(html).toContain('2 个会话')
+    expect(html).toContain('普通会话')
+    expect(html).toContain('真实本地会话')
+    expect(html).not.toContain('旧记录')
+    expect(html).toMatch(/<button class="active" type="button"[^>]*>.*真实本地会话/s)
   })
 
   it('renders per-file and bulk review actions for workspace changes', () => {
@@ -96,6 +139,8 @@ describe('ChatView', () => {
     )
     expect(html).toContain('应用全部')
     expect(html).toContain('拒绝全部')
+    expect(html).not.toContain('aria-label="切换会话"')
+    expect(html.match(/aria-label="切换 Agent"/g)).toHaveLength(1)
     expect(html).toContain('>应用<')
     expect(html).toContain('>拒绝<')
   })

@@ -1,10 +1,19 @@
-import { Channel, invoke } from '@tauri-apps/api/core'
+import { Channel, convertFileSrc, invoke } from '@tauri-apps/api/core'
 import { fetch as tauriFetch } from '@tauri-apps/plugin-http'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
-import type { Profile, ReadyInfo, TerminalExitEvent, TerminalOutputEvent } from '../types'
+import type { ChatAttachment, Profile, ReadyInfo, TerminalExitEvent, TerminalOutputEvent } from '../types'
 
 export function isDesktopRuntime(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
+}
+
+export function localFileUrl(path: string): string {
+  if (!isDesktopRuntime()) return path
+  try {
+    return convertFileSrc(path)
+  } catch {
+    return ''
+  }
 }
 
 function requireDesktop(): void {
@@ -55,6 +64,11 @@ export async function saveProfiles(profiles: Profile[]): Promise<void> {
 export async function pickDirectory(): Promise<string | null> {
   requireDesktop()
   return invoke<string | null>('pick_directory')
+}
+
+export async function pickAttachments(): Promise<ChatAttachment[]> {
+  requireDesktop()
+  return invoke<ChatAttachment[]>('pick_attachments')
 }
 
 export async function onServiceEvent(

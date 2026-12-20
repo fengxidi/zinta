@@ -3,6 +3,7 @@ package nativehistory
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"agentregistry/internal/protocol"
@@ -47,5 +48,52 @@ func TestPiStyleSessionListAndHistory(t *testing.T) {
 		if kinds[i] != want[i] {
 			t.Fatalf("event[%d] = %s, want %s (all=%v)", i, kinds[i], want[i], kinds)
 		}
+	}
+}
+
+func TestPiStyleHistoryPreservesImagesAndUniqueFallbackIDs(t *testing.T) {
+	root := t.TempDir()
+	workdir := t.TempDir()
+	dir := filepath.Join(root, "project")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "2026-12-19T10-00-00-000Z_ses-img.jsonl")
+	lines := "" +
+		`{"type":"session","id":"ses-img","timestamp":"2026-12-19T10:00:00Z","cwd":"` + workdir + `"}` + "\n" +
+		`{"type":"message","id":"u1","timestamp":"2026-12-19T10:00:01Z","message":{"role":"user","content":[{"type":"text","text":"看图"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"AAAA"}}]}}` + "\n" +
+		`{"type":"message","timestamp":"2026-12-19T10:00:02Z","message":{"role":"assistant","content":[{"type":"text","text":"第一段"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"BBBB"}}]}}` + "\n" +
+		`{"type":"message","timestamp":"2026-12-19T10:00:03Z","message":{"role":"assistant","content":[{"type":"text","text":"第二段"}]}}` + "\n" +
+		`{"type":"message","timestamp":"2026-12-19T10:00:04Z","message":{"role":"toolResult","toolCallId":"t1","toolName":"view_image","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"CCCC"}}]}}` + "\n"
+	if err := os.WriteFile(path, []byte(lines), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	info, events, err := parsePiStyleFile(path, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Title != "看图" {
+		t.Fatalf("title = %q", info.Title)
+	}
+	var all strings.Builder
+	assistantIDs := map[string]bool{}
+	for _, event := range events {
+		all.WriteString(event.Text)
+		all.WriteByte('\n')
+		if event.Type == protocol.EventText && strings.TrimSpace(event.Text) != "" {
+			assistantIDs[event.MessageID] = true
+		}
+	}
+	for _, want := range []string{
+		"![image](<data:image/png;base64,AAAA>)",
+		"![image](<data:image/png;base64,BBBB>)",
+		"![image](<data:image/png;base64,CCCC>)",
+	} {
+		if !strings.Contains(all.String(), want) {
+			t.Fatalf("events = %+v, missing %q", events, want)
+		}
+	}
+	if len(assistantIDs) != 2 {
+		t.Fatalf("assistant message ids = %v, events = %+v", assistantIDs, events)
 	}
 }

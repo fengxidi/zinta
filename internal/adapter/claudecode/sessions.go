@@ -152,6 +152,9 @@ func parseClaudeFile(path string, includeEvents bool) (adapter.SessionInfo, []pr
 				messageID = fallbackID + "-user-" + at.Format(time.RFC3339Nano)
 			}
 			meta := nativehistory.FieldBool(record, "isMeta")
+			if meta {
+				return nil
+			}
 			content := message["content"]
 			if text, ok := content.(string); ok {
 				if !meta && strings.TrimSpace(text) != "" {
@@ -181,6 +184,17 @@ func parseClaudeFile(path string, includeEvents bool) (adapter.SessionInfo, []pr
 					if includeEvents {
 						events = append(events, protocol.Event{Type: protocol.EventUserMessage, Text: text, MessageID: messageID, At: at})
 					}
+				case "image":
+					markdown := nativehistory.MarkdownFromContent(block)
+					if markdown == "" || meta {
+						continue
+					}
+					if firstUser == "" {
+						firstUser = "图片"
+					}
+					if includeEvents {
+						events = append(events, protocol.Event{Type: protocol.EventUserMessage, Text: markdown, MessageID: messageID, At: at})
+					}
 				case "tool_result":
 					toolID := nativehistory.FieldString(block, "tool_use_id")
 					status := "completed"
@@ -193,7 +207,7 @@ func parseClaudeFile(path string, includeEvents bool) (adapter.SessionInfo, []pr
 					}
 					if includeEvents {
 						events = append(events, protocol.Event{
-							Type: protocol.EventToolResult, Text: nativehistory.TextFromContent(block["content"]),
+							Type: protocol.EventToolResult, Text: nativehistory.MarkdownFromContent(block["content"]),
 							ToolCallID: toolID, ToolStatus: status, MessageID: messageForTool, At: at,
 						})
 					}
@@ -226,7 +240,11 @@ func parseClaudeFile(path string, includeEvents bool) (adapter.SessionInfo, []pr
 				}
 				switch nativehistory.FieldString(block, "type") {
 				case "text":
-					if text := nativehistory.TextFromContent(block); text != "" && includeEvents {
+					if text := nativehistory.MarkdownFromContent(block); text != "" && includeEvents {
+						events = append(events, protocol.Event{Type: protocol.EventText, Text: text, MessageID: messageID, At: at})
+					}
+				case "image":
+					if text := nativehistory.MarkdownFromContent(block); text != "" && includeEvents {
 						events = append(events, protocol.Event{Type: protocol.EventText, Text: text, MessageID: messageID, At: at})
 					}
 				case "thinking":

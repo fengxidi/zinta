@@ -72,6 +72,14 @@ export interface Turn {
   finishedAt?: string
 }
 
+export interface ChatAttachment {
+  name: string
+  path: string
+  kind: 'image' | 'file' | string
+  mimeType?: string
+  size?: number
+}
+
 export interface ChatEvent {
   type: 'text' | 'thinking' | 'user_message' | 'tool_call' | 'tool_result' | 'approval_request' | 'approval_resolved' | 'result' | 'error' | 'status' | string
   text: string

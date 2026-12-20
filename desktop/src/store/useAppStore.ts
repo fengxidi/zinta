@@ -4,6 +4,7 @@ import type {
   ApiKey,
   ApprovalDecision,
   ApprovalEntry,
+  ChatAttachment,
   ChatMessage,
   LocalSessionInfo,
   Profile,
@@ -108,7 +109,7 @@ interface AppState {
   openSession: (id: string) => Promise<void>
   openAgentSession: (agentId: string, sessionId: string) => Promise<void>
   openNativeSession: (session: LocalSessionInfo) => Promise<void>
-  sendMessage: (prompt: string) => Promise<void>
+  sendMessage: (prompt: string, attachments?: ChatAttachment[]) => Promise<void>
   cancelTurn: () => Promise<void>
   decideApproval: (turnId: string, approvalId: string, decision: ApprovalDecision, scope?: 'once' | 'session') => Promise<void>
   quickStart: (input: QuickAgentInput, options?: { keepPage?: boolean }) => Promise<Agent>
@@ -644,7 +645,7 @@ export const useAppStore = create<AppState>((set, get) => {
       await get().openSession(session.id)
     },
 
-    sendMessage: async (prompt) => {
+    sendMessage: async (prompt, attachments = []) => {
       const state = get()
       if (state.streaming) return
       const agentId = state.selectedAgentId
@@ -653,11 +654,19 @@ export const useAppStore = create<AppState>((set, get) => {
         return
       }
       const text = prompt.trim()
-      if (!text) return
+      if (!text && attachments.length === 0) return
       const client = requireClient()
       const currentConversation = conversationFor(state, agentId)
       const activeSessionId = currentConversation.activeSessionId
-      const userMessage: ChatMessage = { id: newId('u'), role: 'user', content: text, status: 'done' }
+      const attachmentContent = attachments.map((attachment) => attachment.kind === 'image'
+        ? `![${attachment.name}](<${attachment.path}>)`
+        : `- 文件：${attachment.name} — ${attachment.path}`).join('\n')
+      const userMessage: ChatMessage = {
+        id: newId('u'),
+        role: 'user',
+        content: [text, attachmentContent].filter(Boolean).join('\n\n'),
+        status: 'done',
+      }
       const assistantId = newId('a')
       const assistantMessage: ChatMessage = {
         id: assistantId,
@@ -694,8 +703,8 @@ export const useAppStore = create<AppState>((set, get) => {
           },
         }
         const result = activeSessionId
-          ? await client.streamSessionMessage(activeSessionId, text, handlers)
-          : await client.streamAgentMessage(agentId, text, null, handlers)
+          ? await client.streamSessionMessage(activeSessionId, text, handlers, undefined, attachments)
+          : await client.streamAgentMessage(agentId, text, null, handlers, undefined, attachments)
         updateMessage(set, assistantId, (message) => finishTiming({
           ...message,
           status: statusFromEnd(result.end.status),

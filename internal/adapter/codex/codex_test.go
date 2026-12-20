@@ -145,6 +145,16 @@ func TestParseLine(t *testing.T) {
 				}
 			},
 		},
+		{
+			name:  "completed image result",
+			line:  `{"type":"item.completed","item":{"id":"item_image","type":"mcp_tool_call","contentItems":[{"type":"input_image","image_url":"data:image/png;base64,AAAA"}]}}`,
+			kinds: []protocol.EventKind{protocol.EventToolResult},
+			check: func(t *testing.T, evs []protocol.Event) {
+				if evs[0].Text != "![image](<data:image/png;base64,AAAA>)" {
+					t.Fatalf("image result = %q", evs[0].Text)
+				}
+			},
+		},
 		{name: "garbage input", line: `not json at all`, kinds: nil},
 	}
 	for _, tc := range tests {
@@ -207,6 +217,14 @@ func TestBuildArgs(t *testing.T) {
 			name: "resume session",
 			req:  adapter.ChatRequest{Prompt: "continue", NativeSessionID: "0199a213-81c0"},
 			want: []string{"exec", "resume", "--json", "--model", "gpt-5.4", "--skip-git-repo-check", "0199a213-81c0", "-"},
+		},
+		{
+			name: "with image attachment",
+			req: adapter.ChatRequest{
+				Prompt:      "look",
+				Attachments: []protocol.Attachment{{Name: "shot.png", Path: "/tmp/shot.png", Kind: "image"}},
+			},
+			want: []string{"exec", "--json", "--model", "gpt-5.4", "--skip-git-repo-check", "--image", "/tmp/shot.png", "-"},
 		},
 		{
 			name: "with registry MCP",

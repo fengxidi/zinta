@@ -13,10 +13,12 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
+	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
@@ -66,15 +68,16 @@ func New(st store.Store, hub *hubws.Hub, log *slog.Logger) *Service {
 
 // Request describes one turn to start.
 type Request struct {
-	Discussion bool   // group-owned discussion turn; keeps its session private to the discussion
-	AllowTools bool   // discussion member may use the normal tool/MCP execution path
-	Project    bool   // project-group turn; its session is private to the project requirement
-	Workdir    string // optional per-turn working directory override (agent worktree)
-	User       protocol.User
-	Agent      protocol.Agent
-	Prompt     string
-	SessionID  string // empty = create a new session
-	IP         string // for audit
+	Discussion  bool   // group-owned discussion turn; keeps its session private to the discussion
+	AllowTools  bool   // discussion member may use the normal tool/MCP execution path
+	Project     bool   // project-group turn; its session is private to the project requirement
+	Workdir     string // optional per-turn working directory override (agent worktree)
+	User        protocol.User
+	Agent       protocol.Agent
+	Prompt      string
+	Attachments []protocol.Attachment
+	SessionID   string // empty = create a new session
+	IP          string // for audit
 	// IdempotencyKey replays the turn an earlier request with the same key
 	// started, instead of starting a second one (design §7.1.6).
 	IdempotencyKey string
@@ -235,6 +238,9 @@ func (s *Stream) restoreApproval(approvalID string) {
 // A retried request carrying the same Idempotency-Key replays its original
 // turn (replayed=true) instead of starting a second one (design §7.1.6).
 func (s *Service) Start(ctx context.Context, req Request) (*Stream, bool, error) {
+	if strings.TrimSpace(req.Prompt) == "" && len(req.Attachments) > 0 {
+		req.Prompt = adapter.AttachmentFallbackPrompt(req.Attachments)
+	}
 	if req.Discussion && !req.AllowTools {
 		if ok, reason := adapter.DiscussionSupport(req.Agent); !ok {
 			return nil, false, fmt.Errorf("%w: %s", protocol.ErrAdapter, reason)
@@ -310,7 +316,7 @@ func (s *Service) Start(ctx context.Context, req Request) (*Stream, bool, error)
 			Key:         req.IdempotencyKey,
 			TurnID:      turn.ID,
 			SessionID:   session.ID,
-			RequestHash: idemRequestHash(session.ID, req.Prompt, req.Discussion, req.AllowTools),
+			RequestHash: idemRequestHash(session.ID, idempotencyPrompt(req.Prompt, req.Attachments), req.Discussion, req.AllowTools),
 			CreatedAt:   protocol.Now(),
 		}
 		stored, replay, err := s.st.CreateTurnIdempotent(ctx, turn, rec)
@@ -417,7 +423,7 @@ func TurnEndState(turn protocol.Turn) EndState {
 
 // replay serves the turn an idempotency key already started (design §7.1.6).
 func (s *Service) replay(ctx context.Context, req Request, rec protocol.IdempotencyRecord) (*Stream, bool, error) {
-	if (req.SessionID != "" && req.SessionID != rec.SessionID) || rec.RequestHash != idemRequestHash(rec.SessionID, req.Prompt, req.Discussion, req.AllowTools) {
+	if (req.SessionID != "" && req.SessionID != rec.SessionID) || rec.RequestHash != idemRequestHash(rec.SessionID, idempotencyPrompt(req.Prompt, req.Attachments), req.Discussion, req.AllowTools) {
 		return nil, false, fmt.Errorf("%w: idempotency key %q was already used for a different request", protocol.ErrConflict, rec.Key)
 	}
 	if st, ok := s.Attach(rec.TurnID); ok {
@@ -438,6 +444,14 @@ func (s *Service) replay(ctx context.Context, req Request, rec protocol.Idempote
 func idemKeyHash(key string) string {
 	sum := sha256.Sum256([]byte(key))
 	return hex.EncodeToString(sum[:])
+}
+
+func idempotencyPrompt(prompt string, attachments []protocol.Attachment) string {
+	if len(attachments) == 0 {
+		return prompt
+	}
+	raw, _ := json.Marshal(attachments)
+	return prompt + "\x00attachments:" + string(raw)
 }
 
 // idemRequestHash fingerprints the logical request behind a key, so reusing a
@@ -517,7 +531,7 @@ func (s *Service) dispatch(ctx context.Context, req Request, session protocol.Se
 		events, err := s.dispatchHTTP(ctx, req, session)
 		return events, nil, err
 	}
-	stream, err := s.hub.ExecuteWithOptions(ctx, req.Agent, session.ID, req.Prompt, session.NativeSessionID, agentTimeout(req.Agent), req.MCP, hubws.ExecuteOptions{Discussion: pure, Workdir: req.Workdir})
+	stream, err := s.hub.ExecuteWithOptions(ctx, req.Agent, session.ID, adapter.PromptWithAttachments(req.Prompt, req.Attachments), session.NativeSessionID, agentTimeout(req.Agent), req.MCP, hubws.ExecuteOptions{Discussion: pure, Workdir: req.Workdir, Attachments: req.Attachments})
 	if err != nil {
 		return nil, nil, err
 	}
@@ -579,7 +593,8 @@ func (s *Service) dispatchHTTP(ctx context.Context, req Request, session protoco
 	}
 	seq, err := drv.ChatStream(ctx, cfg, adapter.ChatRequest{
 		Discussion:      req.Discussion && !req.AllowTools,
-		Prompt:          req.Prompt,
+		Prompt:          adapter.PromptWithAttachments(req.Prompt, req.Attachments),
+		Attachments:     req.Attachments,
 		NativeSessionID: session.NativeSessionID,
 		MCP:             req.MCP,
 	})

@@ -29,26 +29,43 @@ func (d *driver) Sessions(_ context.Context, cfg adapter.Config) ([]adapter.Sess
 		if err != nil {
 			continue
 		}
-		rows, err := db.Query(`SELECT id, title, directory, time_updated, COALESCE(parent_id, '') FROM session ORDER BY time_updated DESC LIMIT 500`)
+		rows, err := db.Query(`SELECT id, title, directory, time_updated, COALESCE(parent_id, '') FROM session WHERE COALESCE(parent_id, '') = '' ORDER BY time_updated DESC`)
 		if err != nil {
 			_ = db.Close()
 			continue
 		}
+		type sessionRow struct {
+			id, title, directory, parentID string
+			updated                        int64
+		}
+		candidates := make([]sessionRow, 0, 128)
 		for rows.Next() {
-			var id, title, directory, parentID string
-			var updated int64
-			if err := rows.Scan(&id, &title, &directory, &updated, &parentID); err != nil || id == "" || parentID != "" {
+			var row sessionRow
+			if err := rows.Scan(&row.id, &row.title, &row.directory, &row.updated, &row.parentID); err == nil && row.id != "" && row.parentID == "" {
+				candidates = append(candidates, row)
+			}
+		}
+		rowErr := rows.Err()
+		_ = rows.Close()
+		if rowErr != nil {
+			_ = db.Close()
+			continue
+		}
+		for _, row := range candidates {
+			if !nativehistory.SameWorkdir(row.directory, workdir) {
 				continue
 			}
-			if !nativehistory.SameWorkdir(directory, workdir) {
-				continue
+			title := strings.TrimSpace(row.title)
+			if title == "" || strings.HasPrefix(title, "New session - ") {
+				if fallback := openCodeFallbackTitle(db, row.id); fallback != "" {
+					title = fallback
+				}
 			}
-			seen[id] = adapter.SessionInfo{ID: id, Title: strings.TrimSpace(title), Cwd: directory, UpdatedAt: nativehistory.UnixMillis(updated)}
+			seen[row.id] = adapter.SessionInfo{ID: row.id, Title: title, Cwd: row.directory, UpdatedAt: nativehistory.UnixMillis(row.updated)}
 			if len(seen) >= 100 {
 				break
 			}
 		}
-		_ = rows.Close()
 		_ = db.Close()
 		if len(seen) >= 100 {
 			break
@@ -60,6 +77,29 @@ func (d *driver) Sessions(_ context.Context, cfg adapter.Config) ([]adapter.Sess
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].UpdatedAt.After(out[j].UpdatedAt) })
 	return out, nil
+}
+
+func openCodeFallbackTitle(db *sql.DB, sessionID string) string {
+	var data string
+	err := db.QueryRow(`
+		SELECT p.data
+		FROM part p
+		JOIN message m ON m.id = p.message_id
+		WHERE p.session_id = ?
+		  AND json_extract(m.data, '$.role') = 'user'
+		  AND json_extract(p.data, '$.type') = 'text'
+		  AND COALESCE(json_extract(p.data, '$.synthetic'), 0) = 0
+		ORDER BY p.time_created, p.id
+		LIMIT 1
+	`, sessionID).Scan(&data)
+	if err != nil {
+		return ""
+	}
+	var payload map[string]any
+	if json.Unmarshal([]byte(data), &payload) != nil {
+		return ""
+	}
+	return nativehistory.TitleFromText(nativehistory.TextFromContent(payload))
 }
 
 func (d *driver) SessionHistory(_ context.Context, cfg adapter.Config, sessionID string) ([]protocol.Event, error) {
@@ -201,9 +241,12 @@ func readOpenCodeHistory(db *sql.DB, sessionID string) ([]protocol.Event, error)
 			if partAt.IsZero() {
 				partAt = at
 			}
+			if nativehistory.FieldBool(payload, "synthetic") || (role != "user" && role != "assistant") {
+				continue
+			}
 			switch partType {
 			case "text":
-				text := nativehistory.TextFromContent(payload)
+				text := nativehistory.MarkdownFromContent(payload)
 				if text == "" {
 					continue
 				}
@@ -214,10 +257,35 @@ func readOpenCodeHistory(db *sql.DB, sessionID string) ([]protocol.Event, error)
 				events = append(events, protocol.Event{Type: eventType, Text: text, MessageID: messageID, At: partAt})
 			case "reasoning":
 				if role == "assistant" {
-					if text := nativehistory.TextFromContent(payload); text != "" {
+					if text := nativehistory.MarkdownFromContent(payload); text != "" {
 						events = append(events, protocol.Event{Type: protocol.EventThinking, Text: text, MessageID: messageID, At: partAt})
 					}
 				}
+			case "file":
+				if role != "user" && role != "assistant" {
+					continue
+				}
+				text := nativehistory.MarkdownFromContent(payload)
+				if text == "" {
+					continue
+				}
+				eventType := protocol.EventText
+				if role == "user" {
+					eventType = protocol.EventUserMessage
+				}
+				events = append(events, protocol.Event{Type: eventType, Text: text, MessageID: messageID, At: partAt})
+			case "patch":
+				if role != "assistant" {
+					continue
+				}
+				callID := nativehistory.FieldString(payload, "hash")
+				if callID == "" {
+					callID = messageID + "-patch-" + partAt.Format(time.RFC3339Nano)
+				}
+				events = append(events, protocol.Event{
+					Type: protocol.EventToolCall, Text: nativehistory.JSONText(payload["files"]),
+					ToolCallID: callID, ToolName: "patch", ToolStatus: "completed", MessageID: messageID, At: partAt,
+				})
 			case "tool":
 				if role != "assistant" {
 					continue
@@ -238,7 +306,7 @@ func readOpenCodeHistory(db *sql.DB, sessionID string) ([]protocol.Event, error)
 					output = state["error"]
 				}
 				events = append(events, protocol.Event{
-					Type: protocol.EventToolResult, Text: nativehistory.TextFromContent(output),
+					Type: protocol.EventToolResult, Text: nativehistory.MarkdownFromContent(output),
 					ToolCallID: toolID, ToolName: toolName, ToolStatus: status, MessageID: messageID, At: partAt,
 				})
 			}

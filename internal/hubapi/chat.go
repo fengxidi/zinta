@@ -16,13 +16,20 @@ import (
 const maxPromptBytes = 1 << 20
 
 type messageRequest struct {
-	Prompt    string `json:"prompt"`
-	SessionID string `json:"sessionId,omitempty"`
+	Prompt      string                `json:"prompt"`
+	SessionID   string                `json:"sessionId,omitempty"`
+	Attachments []protocol.Attachment `json:"attachments,omitempty"`
 }
+
+const maxAttachments = 12
 
 // validatePrompt enforces the §9.1 rules.
 func validatePrompt(p string) error {
-	if strings.TrimSpace(p) == "" {
+	return validatePromptText(p, true)
+}
+
+func validatePromptText(p string, required bool) error {
+	if required && strings.TrimSpace(p) == "" {
 		return fmt.Errorf("%w: prompt is required", protocol.ErrBadRequest)
 	}
 	if len(p) > maxPromptBytes {
@@ -33,6 +40,35 @@ func validatePrompt(p string) error {
 	}
 	if strings.ContainsRune(p, 0) {
 		return fmt.Errorf("%w: prompt contains NUL bytes", protocol.ErrBadRequest)
+	}
+	return nil
+}
+
+func validateMessage(prompt string, attachments []protocol.Attachment) error {
+	if err := validatePromptText(prompt, len(attachments) == 0); err != nil {
+		return err
+	}
+	if len(attachments) > maxAttachments {
+		return fmt.Errorf("%w: at most %d attachments are allowed", protocol.ErrBadRequest, maxAttachments)
+	}
+	for i, attachment := range attachments {
+		name := strings.TrimSpace(attachment.Name)
+		path := strings.TrimSpace(attachment.Path)
+		if path == "" {
+			return fmt.Errorf("%w: attachment %d path is required", protocol.ErrBadRequest, i+1)
+		}
+		if len(name) > 255 || len(path) > 4096 || len(attachment.MimeType) > 128 {
+			return fmt.Errorf("%w: attachment %d metadata is too long", protocol.ErrBadRequest, i+1)
+		}
+		if strings.ContainsRune(name, 0) || strings.ContainsRune(path, 0) || strings.ContainsRune(attachment.MimeType, 0) {
+			return fmt.Errorf("%w: attachment %d contains NUL bytes", protocol.ErrBadRequest, i+1)
+		}
+		if attachment.Kind != "" && attachment.Kind != "image" && attachment.Kind != "file" {
+			return fmt.Errorf("%w: attachment %d kind must be image or file", protocol.ErrBadRequest, i+1)
+		}
+		if attachment.Size < 0 {
+			return fmt.Errorf("%w: attachment %d size is invalid", protocol.ErrBadRequest, i+1)
+		}
 	}
 	return nil
 }
@@ -76,7 +112,7 @@ func (s *Server) handleAgentMessages(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, r, err)
 		return
 	}
-	if err := validatePrompt(req.Prompt); err != nil {
+	if err := validateMessage(req.Prompt, req.Attachments); err != nil {
 		s.writeErr(w, r, err)
 		return
 	}
@@ -88,7 +124,7 @@ func (s *Server) handleAgentMessages(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.startTurn(w, r, chatrunner.Request{
-		User: u, Agent: agent, Prompt: req.Prompt, SessionID: req.SessionID, IP: clientIP(r),
+		User: u, Agent: agent, Prompt: req.Prompt, Attachments: req.Attachments, SessionID: req.SessionID, IP: clientIP(r),
 		MCP: requestMCPBinding(r),
 	})
 }
@@ -121,7 +157,7 @@ func (s *Server) handleSessionMessages(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, r, err)
 		return
 	}
-	if err := validatePrompt(req.Prompt); err != nil {
+	if err := validateMessage(req.Prompt, req.Attachments); err != nil {
 		s.writeErr(w, r, err)
 		return
 	}
@@ -133,7 +169,7 @@ func (s *Server) handleSessionMessages(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.startTurn(w, r, chatrunner.Request{
-		User: u, Agent: agent, Prompt: req.Prompt, SessionID: session.ID, IP: clientIP(r),
+		User: u, Agent: agent, Prompt: req.Prompt, Attachments: req.Attachments, SessionID: session.ID, IP: clientIP(r),
 		MCP: requestMCPBinding(r),
 	})
 }
