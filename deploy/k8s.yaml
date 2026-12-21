@@ -2,7 +2,6 @@
 #
 # 说明:
 #   * 独立部署在 hub-test namespace,与既有 zinta namespace(旧版系统)互不影响。
-#   * 集群已禁用 NGINX Ingress,统一使用 APISIX(ApisixRoute)。
 #   * 复用已有 MySQL(不在本清单内);地址/库名/密码见 Secret zinta-hub-secrets 的 mysql-dsn。
 #
 # 部署步骤:
@@ -17,8 +16,8 @@
 #      如实例不在集群内,用任意 mysql 客户端执行同样的 CREATE DATABASE 即可。
 #   3. 构建并推送镜像(仓库前缀见 Makefile REGISTRY):
 #        make docker-push VERSION=v0.1.0
-#   4. 确认三处 TODO:mysql-dsn 密码(Secret zinta-hub-secrets)、admin-token 占位值、对外域名(ApisixRoute)。
-#   5. 应用本清单(面板工作负载/路由在 deploy/k8s-web.yaml,一并应用):
+#   4. 确认 TODO:mysql-dsn 密码(Secret zinta-hub-secrets)、admin-token 占位值。
+#   5. 应用本清单(面板工作负载在 deploy/k8s-web.yaml,一并应用):
 #        kubectl apply -f deploy/k8s.yaml -f deploy/k8s-web.yaml
 #
 # 关键约束(勿改):
@@ -27,10 +26,9 @@
 #   * strategy=Recreate —— 滚动更新期间新旧 Pod 并存会触发同样的顶替震荡。
 #
 # 连通性:
-#   * 集群外 runner / 用户 → https://zinta-hub.corp.pony.ai(需先确认内网 DNS 解析)
-#     本清单路由:/api/*、/ws/*、/mcp、/healthz → zinta-hub
-#     面板路由(/ 与 /ui*)在 deploy/k8s-web.yaml 中定义 → zinta-web
-#   * 集群内部署的组件 → http://zinta-hub.hub-test.svc:7788
+#   * 集群内: Hub → http://zinta-hub.hub-test.svc:7788；Web → http://zinta-web.hub-test.svc:80
+#   * 集群外: 由集群现有入口网关/Ingress 暴露 zinta-hub 与 zinta-web Service；
+#     本清单不包含 Ingress 或网关资源。
 ---
 apiVersion: v1
 kind: Namespace
@@ -125,7 +123,7 @@ spec:
             - "$(OIDC_CLIENT_SECRET)"
             - --oidc-name
             - "$(OIDC_NAME)"
-            # 按需追加:--tls-cert/--tls-key(集群内由 APISIX 终止 TLS,无需)
+            # 按需追加:--tls-cert/--tls-key(若由集群入口网关终止 TLS,可无需)
             #           --rate-limit / --max-agents-per-user / --turn-queue
           env:
             - name: MYSQL_DSN
@@ -217,34 +215,3 @@ spec:
     - name: http
       port: 7788
       targetPort: http
-
----
-# ── APISIX 对外入口(API / Runner 通道 / MCP)─────────────────────
-# 域名需先确认内网 DNS 可解析(通配符证书 *.corp.pony.ai 已覆盖 zinta-hub.corp.pony.ai)。
-# 面板(/ 与 /ui*)的路由在 deploy/k8s-web.yaml 中定义;runner 的 WS 不经过面板层。
-apiVersion: apisix.apache.org/v2
-kind: ApisixRoute
-metadata:
-  name: zinta-hub
-  namespace: hub-test
-spec:
-  ingressClassName: apisix
-  http:
-    - name: hub
-      match:
-        hosts:
-          - zinta-hub.corp.pony.ai          # TODO: 替换/确认域名
-        paths:
-          - /api/*
-          - /ws/*
-          - /mcp
-          - /healthz
-      websocket: true                       # /ws/runner 反向通道依赖
-      timeout:                             # WebSocket 与 NDJSON 长响应
-        connect: 10s
-        read: 1h0m0s
-        send: 1h0m0s
-      backends:
-        - serviceName: zinta-hub
-          servicePort: 7788
-          weight: 100

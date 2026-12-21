@@ -121,7 +121,6 @@ CREATE UNIQUE INDEX uk_users_oidc ON users (oidc_issuer, oidc_subject);
 
 - `deploy/k8s.yaml` 的 Secret `zinta-hub-secrets` 增加 `oidc-issuer` / `oidc-client-id` / `oidc-client-secret` / `oidc-name`(可选,留空关闭);Deployment env + args(`$(OIDC_ISSUER)` 等)注入,模式与现有 github/mysql 配置一致。
 - 网络前提:**Keycloak 从 Hub Pod 可达**(内网即可,无公网出网要求);浏览器需能访问 Keycloak 授权页。
-- APISIX 路由无需改动(`/api/*` 已覆盖)。
 
 ## 8. 测试计划
 

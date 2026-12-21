@@ -214,8 +214,8 @@ docker run -d --name zinta-web -p 8080:80 \
 
 ### 4.7 Kubernetes(附部署清单)
 
-仓库内提供两份 K8s 清单——Hub:[deploy/k8s.yaml](../deploy/k8s.yaml);面板:[deploy/k8s-web.yaml](../deploy/k8s-web.yaml)(均已通过 server-side dry-run 校验),并已适配内网 k8s-test 集群:
-独立 namespace `hub-test`、APISIX 入口(集群已禁用 NGINX Ingress)、复用已有 MySQL(不在清单内、无持久卷),两个工作负载:`zinta-hub`(Hub)与 `zinta-web`(面板 nginx 独立镜像,构建见 §4.6)。
+仓库内提供两份 K8s 清单——Hub:[deploy/k8s.yaml](../deploy/k8s.yaml);面板:[deploy/k8s-web.yaml](../deploy/k8s-web.yaml),面向内网 k8s-test 集群:
+独立 namespace `hub-test`、复用已有 MySQL(不在清单内、无持久卷),两个工作负载:`zinta-hub`(Hub)与 `zinta-web`(面板 nginx 独立镜像,构建见 §4.6)。清单不包含 Ingress 或网关资源,集群外入口由现有网关另行配置。
 
 ```bash
 # 1) 创建 namespace,并替换清单内 admin token 占位值(生成后存入密码管理器):
@@ -233,18 +233,18 @@ make push VERSION=v0.1.0
 #       oidc-name(按钮名,如 Keycloak);Keycloak 侧 Client authentication=ON,
 #       Valid redirect URIs = http(s)://zinta-hub.corp.pony.ai/api/v1/auth/oidc/callback(scheme 与实际访问一致)。
 #       内网 issuer 不受出网限制;可用 realm 用户列表实现白名单(Hub 侧不做)。
-# 5) 改完 mysql-dsn 密码与域名后(namespace 已存在;面板清单可单独 apply/滚动更新):
+# 5) 改完 mysql-dsn 密码后(namespace 已存在;面板清单可单独 apply/滚动更新):
 kubectl apply -f deploy/k8s.yaml -f deploy/k8s-web.yaml
 ```
 
 要点:
 
-- 路由拆分(两份 ApisixRoute):网关把 `/` 与 `/ui*` 转发到 `zinta-web`(k8s-web.yaml),`/api/*`、`/ws/*`、`/mcp`、`/healthz` 直连 `zinta-hub`(k8s.yaml);runner 的 WS 不经过面板层,面板重启不影响已建立连接;
+- 清单只提供 Deployment 与 Service;集群入口网关需将 `/`、`/ui*` 转发到 `zinta-web`,`/api/*`、`/ws/*`、`/mcp`、`/healthz` 转发到 `zinta-hub`;runner 的 WebSocket 不经过面板层,面板重启不影响已建立连接;
 - `zinta-hub` 的 `replicas: 1` + `strategy: Recreate` 是硬约束(WS 连接表/会话锁/限流器均为进程内存态),不要扩容;`zinta-web` 无状态,可自由扩容;
 - **admin token 在 `deploy/k8s.yaml` 内以 Secret `zinta-hub-admin-token` 定义**(应用前替换占位值),以只读文件挂载到 `/var/lib/zinta/admin-token`;轮换时更新 Secret 并重启 Deployment;清单不含 PVC(无持久卷);
 - **OIDC/SSO 登录(可选)**:**推荐的内网方案**——配置 `oidc-issuer/client-id/secret` 后出现「使用 {oidc-name} 登录」,任意 OIDC 用户首次登录自动建号;用户范围建议在 Keycloak 侧限定;详见 [oidc-auth-design.md](oidc-auth-design.md);
 - GitHub 登录(可选):配置 client id/secret 后出现「使用 GitHub 登录」(需 Hub 出网可达 github.com);未配置时不显示;详见 [github-auth-design.md](github-auth-design.md);
-- 对外入口经 APISIX(`zinta-hub.corp.pony.ai`,WebSocket 与长响应超时已配置);
+- 对外入口由集群现有网关/Ingress 配置,并需为 WebSocket 与长响应设置足够超时;
 - MySQL 地址/库名/密码在 Secret `zinta-hub-secrets` 的 `mysql-dsn`(密码含 `@` 无需转义);建议建专用账号并仅授权目标库;
 - 集群内组件访问地址:`http://zinta-hub.hub-test.svc:7788`;runner 仍建议部署在 agent 宿主机(集群外)并以 https 域名连接。
 
