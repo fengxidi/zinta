@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"testing"
 
 	"agentregistry/internal/protocol"
@@ -170,4 +171,30 @@ func TestProjectSessionReferences(t *testing.T) {
 			t.Fatalf("after group delete ok=%v err=%v", ok, err)
 		}
 	})
+}
+
+func TestProjectSessionStaysDurableWithEphemeralConversations(t *testing.T) {
+	ctx := context.Background()
+	base, err := OpenSQLite(ctx, filepath.Join(t.TempDir(), "project.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer base.Close()
+	s := WithEphemeralConversations(base)
+	seedProjectGroup(t, s, "pg1")
+	r := seedProjectRequirement("req1", "pg1")
+	if _, _, err := s.CreateProjectRequirement(ctx, r); err != nil {
+		t.Fatal(err)
+	}
+	sess := protocol.Session{ID: "ps1", AgentID: "dev", UserID: "owner", Status: protocol.SessionActive}
+	if err := CreateScopedSession(ctx, s, sess); err != nil {
+		t.Fatal(err)
+	}
+	discussionOK(t, s.LinkProjectSession(ctx, sess.ID, r.ID))
+	if ok, err := base.ProjectSession(ctx, sess.ID); err != nil || !ok {
+		t.Fatalf("project session should be durable and linked: ok=%v err=%v", ok, err)
+	}
+	if _, err := base.SessionByID(ctx, sess.ID); err != nil {
+		t.Fatalf("project session should be durable: %v", err)
+	}
 }

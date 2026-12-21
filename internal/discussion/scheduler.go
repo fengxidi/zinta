@@ -9,6 +9,7 @@ import (
 
 	"agentregistry/internal/chatrunner"
 	"agentregistry/internal/protocol"
+	"agentregistry/internal/store"
 )
 
 const (
@@ -345,7 +346,7 @@ func (s *Service) execute(ctx context.Context, id, executionID string, mcp *prot
 	if sessionID == "" {
 		now := protocol.Now()
 		sessionID = protocol.NewID("cs")
-		if err = s.st.CreateSession(ctx, protocol.Session{ID: sessionID, AgentID: e.AgentID, UserID: user.ID, Title: bounded(d.Topic, 240), Status: protocol.SessionActive, CreatedAt: now, UpdatedAt: now}); err != nil {
+		if err = store.CreateScopedSession(ctx, s.st, protocol.Session{ID: sessionID, AgentID: e.AgentID, UserID: user.ID, Title: bounded(d.Topic, 240), Status: protocol.SessionActive, CreatedAt: now, UpdatedAt: now}); err != nil {
 			return fail(err)
 		}
 	}

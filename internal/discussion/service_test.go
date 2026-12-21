@@ -447,6 +447,31 @@ func TestFullDiscussionOnSQLite(t *testing.T) {
 	}
 }
 
+func TestFullDiscussionWithEphemeralConversations(t *testing.T) {
+	base, err := store.OpenSQLite(context.Background(), t.TempDir()+"/registry.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := store.WithEphemeralConversations(base)
+	t.Cleanup(func() { _ = st.Close() })
+	f := newFixtureStore(t, st)
+	d := f.startDiscussion(t, StartInput{IdempotencyKey: "ephemeral-discussion"})
+	d = f.finish(t, d.ID)
+	if d.Status != "completed" || d.CallCount != 7 {
+		t.Fatalf("ephemeral result %s: %+v", d.Status, d.Revisions)
+	}
+	// Scoped child sessions must stay durable even though private chats are ephemeral.
+	for _, e := range d.Executions {
+		if e.SessionID == "" {
+			t.Fatalf("execution missing child session: %+v", e)
+		}
+		linked, err := base.DiscussionSession(context.Background(), e.SessionID)
+		if err != nil || !linked {
+			t.Fatalf("durable child not protected %s: %v", e.ID, err)
+		}
+	}
+}
+
 func TestDeadlineIncludesBlockedMembersAndSuppressesSummary(t *testing.T) {
 	f := newFixture(t)
 	f.block = true

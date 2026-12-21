@@ -304,7 +304,7 @@ func (s *Service) ensureProjectSession(ctx context.Context, userID, agentID, exi
 	}
 	id := protocol.NewID("ps")
 	sess := protocol.Session{ID: id, AgentID: agentID, UserID: userID, Status: protocol.SessionActive, Title: truncateRunes(title, 120), CreatedAt: now, UpdatedAt: now}
-	if err := s.st.CreateSession(ctx, sess); err != nil {
+	if err := store.CreateScopedSession(ctx, s.st, sess); err != nil {
 		return "", err
 	}
 	return id, nil
