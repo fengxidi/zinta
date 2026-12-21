@@ -18,8 +18,8 @@ describe('desktop feature docs', () => {
     expect(getFeatureDoc('unknown').id).toBe('chat')
   })
 
-  it('splits marked markdown sections and removes the duplicate h2 heading', () => {
-    const sections = parseFeatureSections('intro\n<!-- feature:alpha -->\n## Alpha\nBody A\n<!-- feature:beta -->\n## Beta\nBody B\n')
-    expect(sections).toEqual({ alpha: 'Body A', beta: 'Body B' })
+  it('splits feature sections by h2 headings', () => {
+    const sections = parseFeatureSections('intro\n## 快速开始\nIntro\n## 对话\nBody A\n## 群聊\nBody B\n')
+    expect(sections).toEqual({ chat: 'Body A', groups: 'Body B' })
   })
 })
