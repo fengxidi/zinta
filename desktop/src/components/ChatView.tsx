@@ -5,6 +5,7 @@ import { ActivityDetails } from './ActivityDetails'
 import { ApprovalDialog } from './ApprovalDialog'
 import { ConfirmDialog } from './ConfirmDialog'
 import { Icon, type IconName } from './Icon'
+import { ModelPicker } from './ModelPicker'
 import { TurnChangeCard } from './TurnChangeCard'
 import { useAgentModels, withCurrentModel } from '../lib/agentModels'
 import { withCurrentThinking } from '../lib/thinkingModes'
@@ -20,7 +21,7 @@ interface PermissionOption {
   icon: IconName
 }
 
-type ComposerMenu = 'permission' | 'model' | 'thinking'
+type ComposerMenu = 'permission' | 'model'
 type SessionDeleteTarget =
   | { kind: 'hub'; session: Session }
   | { kind: 'native'; session: LocalSessionInfo }
@@ -144,12 +145,7 @@ export function ChatView({
   const modelChoices = withCurrentModel(models, currentModel)
   const currentThinking = selectedAgent ? String(selectedAgent.conn.native?.thinking ?? '') : ''
   const thinkingChoices = withCurrentThinking(selectedAgent?.type ?? '', currentThinking)
-  const currentModelLabel = modelChoices.find((model) => model.value === currentModel)?.label
-    || currentModel
-    || (modelsLoading ? '读取模型…' : '默认模型')
-  const currentThinkingLabel = thinkingChoices.find((option) => option.value === currentThinking)?.label || '默认'
-  const modelMenuDisabled = !selectedAgent || streaming || modelUpdating || modelsLoading
-  const thinkingMenuDisabled = !selectedAgent || streaming || thinkingUpdating
+  const modelPickerDisabled = !selectedAgent || streaming
 
   // Keep the transcript pinned to the latest output without replaying a smooth
   // scroll animation on every streaming token or tool-output update.
@@ -236,7 +232,6 @@ export function ChatView({
   }
 
   const changeModel = async (value: string) => {
-    setOpenMenu(null)
     if (!selectedAgent || streaming || modelUpdating || value === currentModel) return
     setModelUpdating(true)
     setModelError('')
@@ -250,7 +245,6 @@ export function ChatView({
   }
 
   const changeThinking = async (value: string) => {
-    setOpenMenu(null)
     if (!selectedAgent || streaming || thinkingUpdating || value === currentThinking) return
     setThinkingUpdating(true)
     setThinkingError('')
@@ -842,96 +836,23 @@ export function ChatView({
                 </div>
               </div>
               <div className="composer-right">
-                <div
-                  className="composer-select composer-model-select"
-                  title={modelError || modelsError || '选择当前 Agent 使用的模型'}
-                >
-                  <button
-                    className={`composer-select-button${openMenu === 'model' ? ' active' : ''}`}
-                    type="button"
-                    onClick={() => setOpenMenu((current) => current === 'model' ? null : 'model')}
-                    disabled={modelMenuDisabled}
-                    aria-haspopup="listbox"
-                    aria-expanded={openMenu === 'model'}
-                    aria-label="选择模型"
-                  >
-                    <Icon name="sun" size={15} />
-                    <span className="composer-select-kicker">模型</span>
-                    <span className="composer-select-value">{currentModelLabel}</span>
-                    <Icon name="chevron-down" size={13} />
-                  </button>
-                  {openMenu === 'model' && (
-                    <div className="composer-select-menu" role="listbox" aria-label="模型列表">
-                      {modelsLoading ? (
-                        <div className="composer-select-empty">读取模型…</div>
-                      ) : (
-                        <>
-                          <button
-                            className={!currentModel ? 'active' : ''}
-                            type="button"
-                            role="option"
-                            aria-selected={!currentModel}
-                            onClick={() => void changeModel('')}
-                          >
-                            <span>默认模型</span>
-                            {!currentModel && <Icon name="check" size={14} />}
-                          </button>
-                          {modelChoices.map((model) => (
-                            <button
-                              key={model.value}
-                              className={currentModel === model.value ? 'active' : ''}
-                              type="button"
-                              role="option"
-                              aria-selected={currentModel === model.value}
-                              title={model.value}
-                              onClick={() => void changeModel(model.value)}
-                            >
-                              <span>{model.label || model.value}</span>
-                              {currentModel === model.value && <Icon name="check" size={14} />}
-                            </button>
-                          ))}
-                        </>
-                      )}
-                    </div>
-                  )}
-                </div>
-                {thinkingChoices.length > 0 && (
-                  <div
-                    className="composer-select composer-thinking-select"
-                    title={thinkingError || `当前思考模式：${currentThinkingLabel}`}
-                  >
-                    <button
-                      className={`composer-select-button${openMenu === 'thinking' ? ' active' : ''}`}
-                      type="button"
-                      onClick={() => setOpenMenu((current) => current === 'thinking' ? null : 'thinking')}
-                      disabled={thinkingMenuDisabled}
-                      aria-haspopup="listbox"
-                      aria-expanded={openMenu === 'thinking'}
-                      aria-label="选择思考模式"
-                    >
-                      <span className="composer-select-kicker">思考</span>
-                      <span className="composer-select-value">{currentThinkingLabel}</span>
-                      <Icon name="chevron-down" size={13} />
-                    </button>
-                    {openMenu === 'thinking' && (
-                      <div className="composer-select-menu" role="listbox" aria-label="思考模式列表">
-                        {thinkingChoices.map((option) => (
-                          <button
-                            key={option.value}
-                            className={currentThinking === option.value ? 'active' : ''}
-                            type="button"
-                            role="option"
-                            aria-selected={currentThinking === option.value}
-                            onClick={() => void changeThinking(option.value)}
-                          >
-                            <span>{option.label}</span>
-                            {currentThinking === option.value && <Icon name="check" size={14} />}
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                )}
+                <ModelPicker
+                  agentType={selectedAgent?.type ?? ''}
+                  currentModel={currentModel}
+                  currentThinking={currentThinking}
+                  models={modelChoices}
+                  modelsLoading={modelsLoading}
+                  modelsError={modelsError || modelError}
+                  thinkingChoices={thinkingChoices}
+                  disabled={modelPickerDisabled}
+                  modelUpdating={modelUpdating}
+                  thinkingUpdating={thinkingUpdating}
+                  open={openMenu === 'model'}
+                  onOpenChange={(nextOpen) => setOpenMenu(nextOpen ? 'model' : null)}
+                  onChangeModel={(value) => void changeModel(value)}
+                  onChangeThinking={(value) => void changeThinking(value)}
+                  onRefreshModels={refreshModels}
+                />
                 {streaming ? (
                   <button
                     className="composer-send-button is-stop"
@@ -969,7 +890,7 @@ export function ChatView({
             )}
             {permissionError && <span className="composer-context-error" title={permissionError}>权限更新失败</span>}
             {modelError && <span className="composer-context-error" title={modelError}>模型保存失败</span>}
-            {thinkingError && <span className="composer-context-error" title={thinkingError}>思考模式保存失败</span>}
+            {thinkingError && <span className="composer-context-error" title={thinkingError}>推理强度保存失败</span>}
             {attachmentError && <span className="composer-context-error" title={attachmentError}>附件添加失败</span>}
           </div>
         </div>

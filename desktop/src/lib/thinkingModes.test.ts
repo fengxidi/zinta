@@ -4,7 +4,7 @@ import { supportsThinking, thinkingOptions, withCurrentThinking } from './thinki
 describe('thinking modes', () => {
   it('exposes adapter-specific levels', () => {
     expect(supportsThinking('codex')).toBe(true)
-    expect(thinkingOptions('codex').map((item) => item.value)).toEqual(['', 'low', 'medium', 'high'])
+    expect(thinkingOptions('codex').map((item) => item.value)).toEqual(['', 'minimal', 'low', 'medium', 'high', 'xhigh'])
     expect(thinkingOptions('claudecode').map((item) => item.value)).toContain('max')
     expect(thinkingOptions('omp').map((item) => item.value)).toContain('xhigh')
     expect(supportsThinking('acp')).toBe(false)

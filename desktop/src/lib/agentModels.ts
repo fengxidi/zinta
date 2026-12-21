@@ -21,6 +21,95 @@ export function normalizeModelOptions(value: unknown): ModelOption[] {
   return out
 }
 
+export interface ModelPresentation {
+  name: string
+  provider: string
+}
+
+const MODEL_BRAND_TOKENS: Record<string, string> = {
+  anthropic: 'Anthropic',
+  claude: 'Claude',
+  deepseek: 'DeepSeek',
+  gemini: 'Gemini',
+  glm: 'GLM',
+  gpt: 'GPT',
+  grok: 'Grok',
+  kimi: 'Kimi',
+  llama: 'Llama',
+  minimax: 'MiniMax',
+  mistral: 'Mistral',
+  ollama: 'Ollama',
+  openai: 'OpenAI',
+  openrouter: 'OpenRouter',
+  openwebui: 'OpenWebUI',
+  qwen: 'Qwen',
+}
+
+function looksLikeDisplayName(value: string): boolean {
+  return /\s/.test(value) || /[A-Z]/.test(value)
+}
+
+export function humanizeModelName(raw: string): string {
+  const value = raw.trim()
+  if (!value) return ''
+  if (looksLikeDisplayName(value)) return value
+  return value
+    .split(/[-_]+/)
+    .filter(Boolean)
+    .map((token) => {
+      const lower = token.toLowerCase()
+      if (MODEL_BRAND_TOKENS[lower]) return MODEL_BRAND_TOKENS[lower]
+      if (/^([a-z])\d/.test(lower)) return lower.charAt(0).toUpperCase() + lower.slice(1)
+      if (/^\d/.test(token)) return token
+      if (/^o\d/.test(lower)) return lower
+      return token.charAt(0).toUpperCase() + token.slice(1)
+    })
+    .join(' ')
+}
+
+// modelPresentation turns adapter model metadata into the compact name and
+// connection/provider shown in the composer picker. Adapter labels are kept
+// when they are already human readable; provider-prefixed ids are shortened
+// and title-cased.
+export function modelPresentation(option: ModelOption): ModelPresentation {
+  const rawValue = option.value.trim()
+  const rawLabel = (option.label ?? '').trim().replace(/（当前配置）$/, '')
+  let provider = (option.provider ?? '').trim()
+  if (!provider) {
+    const slash = rawValue.indexOf('/')
+    if (slash > 0) provider = rawValue.slice(0, slash)
+    else if (rawLabel.includes(' / ')) provider = rawLabel.split(' / ')[0].trim()
+  }
+
+  let source = rawLabel || rawValue
+  if (provider) {
+    const prefixes = [`${provider} / `, `${provider}/`]
+    for (const prefix of prefixes) {
+      if (source.toLowerCase().startsWith(prefix.toLowerCase())) {
+        source = source.slice(prefix.length).trim()
+        break
+      }
+    }
+  }
+  if (source.includes('/')) {
+    const [head, ...rest] = source.split('/')
+    if (!provider && head.trim()) provider = head.trim()
+    source = rest.join('/').trim()
+  }
+  const name = humanizeModelName(source) || rawValue || '默认模型'
+  return { name, provider }
+}
+
+export function filterModelOptions(models: ModelOption[], query: string): ModelOption[] {
+  const needle = query.trim().toLowerCase()
+  if (!needle) return models
+  return models.filter((model) => {
+    const { name, provider } = modelPresentation(model)
+    return [model.value, model.label ?? '', name, provider]
+      .some((part) => part.toLowerCase().includes(needle))
+  })
+}
+
 const exactModelCache = new Map<string, ModelOption[]>()
 const typeModelCache = new Map<string, ModelOption[]>()
 

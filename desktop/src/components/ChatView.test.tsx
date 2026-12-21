@@ -58,10 +58,14 @@ vi.mock('../store/useAppStore', () => {
   }
 })
 
-vi.mock('../lib/agentModels', () => ({
-  useAgentModels: () => ({ models: [], loading: false, error: '', refresh: vi.fn() }),
-  withCurrentModel: () => [],
-}))
+vi.mock('../lib/agentModels', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../lib/agentModels')>()
+  return {
+    ...actual,
+    useAgentModels: () => ({ models: [], loading: false, error: '', refresh: vi.fn() }),
+    withCurrentModel: () => [],
+  }
+})
 
 vi.mock('./Markdown', () => ({ Markdown: ({ content }: { content: string }) => <div>{content}</div> }))
 
@@ -103,19 +107,22 @@ describe('ChatView', () => {
     expect(html).toContain('aria-label="添加图片或文件"')
     expect(html).toContain('class="composer-card"')
     expect(html).toContain('aria-label="权限模式：请求批准"')
-    expect(html).toContain('aria-label="选择思考模式"')
+    expect(html).toContain('aria-label="选择模型和推理强度"')
     expect(html).toContain('aria-label="删除当前会话"')
-    expect(html).toContain('class="composer-select composer-model-select"')
-    expect(html).toContain('class="composer-select composer-thinking-select"')
+    expect(html).toContain('class="composer-model-picker"')
+    expect(html).toContain('class="composer-model-trigger')
     expect(html).toContain('class="composer-send-button')
   })
 
-  it('shows the configured thinking level next to the model selector', () => {
+  it('shows the configured model, provider and thinking level in one composer trigger', () => {
+    store.native.model = 'openwebui/deepseek-v4.1-flash'
     store.native.thinking = 'high'
     const html = renderToStaticMarkup(<ChatView onQuickStart={() => undefined} />)
-    expect(html).toContain('aria-label="选择思考模式"')
-    expect(html).toContain('title="当前思考模式：高"')
-    expect(html).toContain('class="composer-select-value">高</span>')
+    expect(html).toContain('aria-label="选择模型和推理强度"')
+    expect(html).toContain('class="composer-model-trigger-name">DeepSeek V4.1 Flash</span>')
+    expect(html).toContain('class="composer-model-trigger-meta">· openwebui</span>')
+    expect(html).toContain('class="composer-model-trigger-meta composer-model-trigger-thinking">· 高</span>')
+    expect(html).toContain('title="模型：DeepSeek V4.1 Flash · openwebui · 推理强度：高"')
   })
 
   it('shows the start-conversation state with editable quick prompts and no load-session button', () => {

@@ -17,9 +17,11 @@ const OPTIONS: Record<AgentType, ThinkingOption[]> = {
   ],
   codex: [
     DEFAULT_OPTION,
+    { value: 'minimal', label: '最低' },
     { value: 'low', label: '低' },
     { value: 'medium', label: '中' },
     { value: 'high', label: '高' },
+    { value: 'xhigh', label: '极高' },
   ],
   opencode: [
     DEFAULT_OPTION,
