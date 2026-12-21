@@ -9,6 +9,7 @@ import { ModelPicker } from './ModelPicker'
 import { TurnChangeCard } from './TurnChangeCard'
 import { useAgentModels, withCurrentModel } from '../lib/agentModels'
 import { withCurrentThinking } from '../lib/thinkingModes'
+import { shouldSubmitOnComposerKey } from '../lib/composerKeys'
 import { formatDuration, toolSummary } from '../lib/chatTiming'
 import { agentMatchesWorkdir } from '../lib/workspace'
 import { localFileUrl, pickAttachments } from '../lib/tauri'
@@ -102,6 +103,7 @@ export function ChatView({
   const [quickPromptDraft, setQuickPromptDraft] = useState<string[]>(['', '', ''])
   const [deleteTarget, setDeleteTarget] = useState<SessionDeleteTarget | null>(null)
   const composerActionsRef = useRef<HTMLDivElement>(null)
+  const composingRef = useRef(false)
   const scrollRef = useRef<HTMLDivElement>(null)
   const followOutputRef = useRef(true)
   const availableAgents = useMemo(
@@ -772,11 +774,17 @@ export function ChatView({
             <textarea
               value={prompt}
               onChange={(event) => setPrompt(event.target.value)}
+              onCompositionStart={() => { composingRef.current = true }}
+              onCompositionEnd={() => { composingRef.current = false }}
               onKeyDown={(event) => {
-                if (event.key === 'Enter' && !event.shiftKey) {
-                  event.preventDefault()
-                  void submit()
-                }
+                if (!shouldSubmitOnComposerKey({
+                  key: event.key,
+                  shiftKey: event.shiftKey,
+                  isComposing: event.nativeEvent.isComposing,
+                  keyCode: event.nativeEvent.keyCode,
+                }, composingRef.current)) return
+                event.preventDefault()
+                void submit()
               }}
               placeholder={selectedAgent ? `有问题，尽管问 ${selectedAgent.name}…` : '请先选择 Agent'}
               title="Enter 发送，Shift+Enter 换行"

@@ -77,6 +77,8 @@ npm run build           # TypeScript 检查 + Vite production build
 npm run tauri build     # 生成 deb / AppImage
 ```
 
+构建 AppImage 前，构建机需要安装 `fcitx-frontend-gtk3`、`fcitx5-frontend-gtk3` 和 `ibus-gtk3`；否则 Tauri 打包出的 AppImage 不会包含对应 GTK 输入法模块，运行时将无法使用中文输入法。发布 CI 已安装这些依赖并在上传前校验 AppImage 内的 `im-fcitx.so`、`im-fcitx5.so` 和 `im-ibus.so`。
+
 Sidecar 路径查找顺序：
 
 1. `ZINTA_SIDECAR`

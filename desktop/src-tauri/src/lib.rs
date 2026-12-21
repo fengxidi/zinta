@@ -584,7 +584,36 @@ mod tests {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn ensure_linux_input_method_module_available() {
+    let module = match std::env::var("GTK_IM_MODULE") {
+        Ok(value) => value,
+        Err(_) => return,
+    };
+    let module = module.trim();
+    if module.is_empty() || module == "simple" {
+        return;
+    }
+    let Some(cache) = std::env::var_os("GTK_IM_MODULE_FILE") else {
+        return;
+    };
+    let Ok(content) = fs::read_to_string(&cache) else {
+        return;
+    };
+    let module_file = format!("im-{module}.so");
+    let quoted_module = format!("\"{module}\"");
+    if content.contains(&module_file) || content.contains(&quoted_module) {
+        return;
+    }
+    // AppImage bundles that were built without the host's IM frontend only ship
+    // a partial GTK immodules cache. Drop it so GTK can fall back to the host
+    // modules (for example fcitx/fcitx5 or ibus installed on the user's system).
+    std::env::remove_var("GTK_IM_MODULE_FILE");
+}
+
 pub fn run() {
+    #[cfg(target_os = "linux")]
+    ensure_linux_input_method_module_available();
     let manager = ServiceManager::default();
     let terminal_manager = terminal::TerminalManager::default();
     let terminal_manager_for_exit = terminal_manager.clone();

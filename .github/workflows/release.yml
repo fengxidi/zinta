@@ -87,7 +87,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y \
             build-essential curl file libssl-dev libwebkit2gtk-4.1-dev \
-            libayatana-appindicator3-dev librsvg2-dev libxdo-dev patchelf
+            libayatana-appindicator3-dev librsvg2-dev libxdo-dev patchelf \
+            fcitx-frontend-gtk3 fcitx5-frontend-gtk3 ibus-gtk3
+          sudo /usr/lib/x86_64-linux-gnu/libgtk-3-0/gtk-query-immodules-3.0 --update-cache
 
       - name: Install desktop dependencies
         working-directory: desktop
@@ -106,6 +108,24 @@ jobs:
       - name: Build desktop bundles
         working-directory: desktop
         run: npm run tauri -- build --config /tmp/tauri.release.json --ci
+
+      - name: Verify AppImage input method modules
+        run: |
+          set -euo pipefail
+          appimage="$(find desktop/src-tauri/target/release/bundle/appimage -maxdepth 1 -name '*.AppImage' -print -quit)"
+          test -n "$appimage"
+          rm -rf /tmp/zinta-appimage-check
+          mkdir -p /tmp/zinta-appimage-check
+          cd /tmp/zinta-appimage-check
+          "$GITHUB_WORKSPACE/$appimage" --appimage-extract >/dev/null
+          modules="squashfs-root/usr/lib/gtk-3.0/3.0.0/immodules"
+          cache="squashfs-root/usr/lib/gtk-3.0/3.0.0/immodules.cache"
+          test -f "$modules/im-fcitx.so"
+          test -f "$modules/im-fcitx5.so"
+          test -f "$modules/im-ibus.so"
+          grep -q '"fcitx"' "$cache"
+          grep -q '"fcitx5"' "$cache"
+          grep -q '"ibus"' "$cache"
 
       - name: Stage desktop bundles
         run: |
