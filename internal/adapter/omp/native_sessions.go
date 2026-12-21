@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"agentregistry/internal/adapter"
+	"zinta/internal/adapter"
 )
 
 // ompNativeSessionRoots mirrors OMP's agent directory layout. JSONL is the

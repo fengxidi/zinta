@@ -87,4 +87,4 @@ Validation:
 
 Regression evidence before fixes: new tools were unknown; NUL prompts were accepted; same-Runner nested calls timed out; queued cancellation waited ten seconds for forced cancellation; large result reads stopped at the store's 200-event cap; mismatched explicit sessions silently replayed an older request. Targeted tests passed after the corresponding fixes.
 
-Limits: tests use the real MCP/HTTP/WebSocket layers with deterministic test adapters. External model services were not invoked. MySQL integration tests were skipped because `AGENTREGISTRY_TEST_MYSQL_DSN` is not configured. Completion uses polling; it does not wake a stopped client. Synchronous call cycles remain bounded by timeout. Changes are local and have not been deployed.
+Limits: tests use the real MCP/HTTP/WebSocket layers with deterministic test adapters. External model services were not invoked. MySQL integration tests were skipped because `ZINTA_TEST_MYSQL_DSN` is not configured. Completion uses polling; it does not wake a stopped client. Synchronous call cycles remain bounded by timeout. Changes are local and have not been deployed.

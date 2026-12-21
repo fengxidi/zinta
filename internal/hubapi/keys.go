@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"net/http"
 
-	"agentregistry/internal/auth"
-	"agentregistry/internal/protocol"
+	"zinta/internal/auth"
+	"zinta/internal/protocol"
 )
 
 type createKeyRequest struct {

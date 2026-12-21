@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"agentregistry/internal/adapter"
-	"agentregistry/internal/protocol"
+	"zinta/internal/adapter"
+	"zinta/internal/protocol"
 )
 
 // Pi and OMP both write the same versioned JSONL session format. The OMP

@@ -1,4 +1,4 @@
-# Agent Registry Desktop (Linux MVP)
+# Zinta Desktop (Linux MVP)
 
 独立桌面客户端，使用 **Tauri 2 + React + TypeScript + 单个 Go Sidecar**。本地模式和远程模式都通过同一个 Hub REST/NDJSON 接口操作 Agent，不依赖现有 Vue 管理界面。
 
@@ -6,7 +6,7 @@
 
 ## 功能
 
-- **本地模式**：选择后自动启动一个 Go Sidecar，其中包含 Hub、SQLite、MCP 和本地 Runner；无需用户手工执行 `agentctl hub/runner`。
+- **本地模式**：选择后自动启动一个 Go Sidecar，其中包含 Hub、SQLite、MCP 和本地 Runner；无需用户手工执行 `zinta hub/runner`。
 - **远程模式**：使用 API Token 连接远程 Hub，并可在创建本地 Agent 时自动启动远程 Runner Sidecar。
 - **快捷启动 Agent**：支持 Claude Code、Codex、OpenCode、Pi、oh-my-pi、ACP；自动执行本机检测、读取各 CLI 当前配置中的可选模型、注册 Agent、Runner reconcile，并进入对话。
 - **Agent 自动互联**：快捷启动的 Agent 在每轮对话中自动连接当前 Hub 的 `/mcp`，可直接发现并调用其他 Agent，无需手工配置；MCP Token 仅随当前 Turn 下发，不写入 Agent 配置或数据库。Pi 使用每轮临时加载的轻量桥接扩展；oh-my-pi 通过 ACP 客户端 MCP 参数接入。
@@ -67,7 +67,7 @@ npm run tauri dev       # 自动构建 Sidecar、启动 Vite 和 Tauri 窗口
 
 ```bash
 npm run sidecar
-# 输出：src-tauri/binaries/agentctl-<rust-target-triple>
+# 输出：src-tauri/binaries/zinta-<rust-target-triple>
 ```
 
 Production bundle：
@@ -79,10 +79,10 @@ npm run tauri build     # 生成 deb / AppImage
 
 Sidecar 路径查找顺序：
 
-1. `AGENTCTL_SIDECAR`
-2. Tauri 应用可执行文件同目录的 `agentctl`
-3. `desktop/src-tauri/binaries/agentctl-*`
-4. 仓库 `bin/agentctl`
+1. `ZINTA_SIDECAR`
+2. Tauri 应用可执行文件同目录的 `zinta`
+3. `desktop/src-tauri/binaries/zinta-*`
+4. 仓库 `bin/zinta`
 
 ## 测试
 
@@ -112,7 +112,7 @@ Tauri 应用数据目录下：
 
 ```text
 <app-data>/local/
-├── agentregistry.db
+├── zinta.db
 ├── admin-token
 ├── desktop-token
 ├── runner-key
@@ -133,7 +133,7 @@ Tauri 应用数据目录下：
 
 - 首版仅支持 Linux；macOS/Windows 在后续版本实现。
 - 首版远程认证仅支持 API Token，不包含 GitHub/OIDC 浏览器登录。
-- 当前凭证按 `agentctl` 的 Linux 信任模型保存在 `0600` 文件中，后续可切换到桌面系统 Keychain。
+- 当前凭证按 `zinta` 的 Linux 信任模型保存在 `0600` 文件中，后续可切换到桌面系统 Keychain。
 - 真实 Agent 执行依赖本机已安装并登录对应 CLI；测试不调用外部模型服务。
 - 审批能力由原生 CLI 决定：Codex、Claude Code、ACP/OpenCode、oh-my-pi 的请求批准模式使用真实双向权限协议；Pi 当前不支持交互审批，只能使用完全访问模式。
 - Worktree、Diff 和 PTY 始终操作当前桌面机器，不会通过远程 Hub 暴露；远程 Agent 若位于其他机器，无法从本机 Diff 页面读取其文件。

@@ -15,8 +15,8 @@ import (
 	"gorm.io/gorm/clause"
 	gormLogger "gorm.io/gorm/logger"
 
-	"agentregistry/internal/protocol"
-	"agentregistry/internal/store/query"
+	"zinta/internal/protocol"
+	"zinta/internal/store/query"
 )
 
 // MySQL is the GORM-backed Store implementation using generated type-safe queries.

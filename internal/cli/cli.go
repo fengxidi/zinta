@@ -1,4 +1,4 @@
-// Package cli implements the agentctl command tree (design §5.4): user
+// Package cli implements the zinta command tree (design §5.4): user
 // commands (discover/ask/chat/register/...) plus the hub and runner service
 // roles.
 package cli
@@ -16,8 +16,8 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"agentregistry/internal/client"
-	"agentregistry/internal/protocol"
+	"zinta/internal/client"
+	"zinta/internal/protocol"
 )
 
 // app carries process-wide CLI state.
@@ -28,12 +28,12 @@ type app struct {
 	debug   bool
 }
 
-// Execute runs the agentctl command tree.
+// Execute runs the zinta command tree.
 func Execute() {
 	a := &app{}
 	root := &cobra.Command{
-		Use:           "agentctl",
-		Short:         "Agent registry CLI: register agents, discover them, chat across machines",
+		Use:           "zinta",
+		Short:         "Zinta CLI: register agents, discover them, chat across machines",
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		PersistentPreRun: func(cmd *cobra.Command, args []string) {
@@ -45,8 +45,8 @@ func Execute() {
 		},
 	}
 	pf := root.PersistentFlags()
-	pf.StringVar(&a.hubURL, "hub", "", "hub URL (default: from ~/.agentctl/config.json)")
-	pf.StringVar(&a.token, "token", "", "API token (default: from config or AGENTCTL_TOKEN)")
+	pf.StringVar(&a.hubURL, "hub", "", "hub URL (default: from ~/.zinta/config.json)")
+	pf.StringVar(&a.token, "token", "", "API token (default: from config or ZINTA_TOKEN)")
 	pf.BoolVar(&a.jsonOut, "json", false, "machine-readable JSON output")
 	pf.BoolVar(&a.debug, "debug", false, "debug logging")
 
@@ -68,7 +68,7 @@ func Execute() {
 		a.desktopServiceCmd(),
 	)
 	if err := root.Execute(); err != nil {
-		fmt.Fprintln(os.Stderr, "agentctl: "+err.Error())
+		fmt.Fprintln(os.Stderr, "zinta: "+err.Error())
 		os.Exit(exitCode(err))
 	}
 }
@@ -95,7 +95,7 @@ func exitCode(err error) int {
 	return 1
 }
 
-// ---- config (~/.agentctl/config.json, 0600; design §5.4) ----
+// ---- config (~/.zinta/config.json, 0600; design §5.4) ----
 
 type config struct {
 	Hub   string `json:"hub"`
@@ -103,14 +103,14 @@ type config struct {
 }
 
 func configPath() (string, error) {
-	if p := os.Getenv("AGENTCTL_CONFIG"); p != "" {
+	if p := os.Getenv("ZINTA_CONFIG"); p != "" {
 		return p, nil
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(home, ".agentctl", "config.json"), nil
+	return filepath.Join(home, ".zinta", "config.json"), nil
 }
 
 func loadConfig() (config, error) {
@@ -147,13 +147,13 @@ func saveConfig(cfg config) error {
 // resolve builds a client from flags > env > config file (design §5.4).
 func (a *app) resolve() (*client.Client, error) {
 	cfg, _ := loadConfig()
-	hub := firstNonEmpty(a.hubURL, os.Getenv("AGENTCTL_HUB"), cfg.Hub)
-	token := firstNonEmpty(a.token, os.Getenv("AGENTCTL_TOKEN"), cfg.Token)
+	hub := firstNonEmpty(a.hubURL, os.Getenv("ZINTA_HUB"), cfg.Hub)
+	token := firstNonEmpty(a.token, os.Getenv("ZINTA_TOKEN"), cfg.Token)
 	if hub == "" {
-		return nil, errors.New("no hub configured; run: agentctl login <hub-url> --token <token>")
+		return nil, errors.New("no hub configured; run: zinta login <hub-url> --token <token>")
 	}
 	if token == "" {
-		return nil, errors.New("no token configured; run: agentctl login <hub-url> --token <token>")
+		return nil, errors.New("no token configured; run: zinta login <hub-url> --token <token>")
 	}
 	return client.New(normalizeHubURL(hub), token), nil
 }
@@ -187,10 +187,10 @@ func (a *app) loginCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			hub := normalizeHubURL(cmd.Flags().Arg(0))
 			if token == "" {
-				token = os.Getenv("AGENTCTL_TOKEN")
+				token = os.Getenv("ZINTA_TOKEN")
 			}
 			if token == "" {
-				return errors.New("--token is required (or set AGENTCTL_TOKEN)")
+				return errors.New("--token is required (or set ZINTA_TOKEN)")
 			}
 			c := client.New(hub, token)
 			ctx, cancel := context.WithTimeout(cmd.Context(), 15e9)
@@ -234,10 +234,10 @@ func (a *app) logoutCmd() *cobra.Command {
 func (a *app) versionCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "version",
-		Short: "Print the agentctl version",
+		Short: "Print the zinta version",
 		Args:  cobra.NoArgs,
 		Run: func(*cobra.Command, []string) {
-			fmt.Println("agentctl " + protocol.Version)
+			fmt.Println("zinta " + protocol.Version)
 		},
 	}
 }

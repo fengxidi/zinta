@@ -1,9 +1,9 @@
 {
-  "name": "agent-registry-web",
+  "name": "zinta-web",
   "private": true,
   "version": "0.1.0",
   "type": "module",
-  "description": "agent-registry 管理面板(构建产物输出到 internal/hubui/static 并由 Go embed)",
+  "description": "Zinta 管理面板(构建产物输出到 internal/hubui/static 并由 Go embed)",
   "scripts": {
     "dev": "vite",
     "build": "vite build"

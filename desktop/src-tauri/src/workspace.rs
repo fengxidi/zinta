@@ -1188,7 +1188,7 @@ mod tests {
             .unwrap()
             .as_nanos();
         let root = std::env::temp_dir().join(format!(
-            "agent-registry-worktree-test-{}-{stamp}",
+            "zinta-worktree-test-{}-{stamp}",
             std::process::id()
         ));
         let linked = root.with_extension("linked");

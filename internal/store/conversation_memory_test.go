@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"agentregistry/internal/protocol"
-	"agentregistry/internal/store"
+	"zinta/internal/protocol"
+	"zinta/internal/store"
 )
 
 func TestEphemeralConversationsKeepsRegistryButNotChats(t *testing.T) {

@@ -7,9 +7,9 @@ import (
 	"sync"
 	"time"
 
-	"agentregistry/internal/chatrunner"
-	"agentregistry/internal/protocol"
-	"agentregistry/internal/store"
+	"zinta/internal/chatrunner"
+	"zinta/internal/protocol"
+	"zinta/internal/store"
 )
 
 const (

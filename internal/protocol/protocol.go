@@ -1,4 +1,4 @@
-// Package protocol holds the cross-process wire types of agent-registry:
+// Package protocol holds the cross-process wire types of zinta:
 // DTOs, chat events, WS frames between hub and runner, and error codes.
 // It must stay dependency-free so every other package can import it.
 package protocol
@@ -10,9 +10,9 @@ import (
 	"time"
 )
 
-// Version is the agentctl binary version, reported by `agentctl version`
+// Version is the zinta binary version, reported by `zinta version`
 // and by GET /healthz. Release builds override it via
-// -ldflags "-X agentregistry/internal/protocol.Version=v1.2.3".
+// -ldflags "-X zinta/internal/protocol.Version=v1.2.3".
 var Version = "0.1.0-dev"
 
 // ProtocolVersion is the hub<->runner WS protocol version (hello/welcome).

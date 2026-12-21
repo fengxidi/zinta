@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"net/http"
 
-	"agentregistry/internal/protocol"
+	"zinta/internal/protocol"
 )
 
 // Agent sharing endpoints (design: user-sharing-design.md §3.3). All are

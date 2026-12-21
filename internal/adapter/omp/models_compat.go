@@ -9,8 +9,8 @@ import (
 	"strings"
 	"sync"
 
-	"agentregistry/internal/adapter"
 	"gopkg.in/yaml.v3"
+	"zinta/internal/adapter"
 )
 
 const (
@@ -298,7 +298,7 @@ func stringValue(value any) string {
 }
 
 func createAgentOverlay(sourceDir string, modelsYAML []byte) (string, error) {
-	dir, err := os.MkdirTemp("", "agent-registry-omp-")
+	dir, err := os.MkdirTemp("", "zinta-omp-")
 	if err != nil {
 		return "", fmt.Errorf("omp: create isolated config directory: %w", err)
 	}

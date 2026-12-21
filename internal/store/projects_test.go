@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"agentregistry/internal/protocol"
+	"zinta/internal/protocol"
 )
 
 func seedProjectGroup(t *testing.T, s Store, id string) protocol.ProjectGroup {

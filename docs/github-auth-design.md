@@ -110,9 +110,9 @@ CREATE UNIQUE KEY uk_users_github (github_id);  -- NULL 不参与唯一约束
 
 ## 7. 部署配置(K8s)
 
-- `deploy/k8s.yaml` 的 Secret `agent-hub-secrets` 增加 `github-client-id` / `github-client-secret`(可选,占位值);
+- `deploy/k8s.yaml` 的 Secret `zinta-hub-secrets` 增加 `github-client-id` / `github-client-secret`(可选,占位值);
   Deployment env 注入 + args 传给 hub;`--github-org` 作为 arg(可留空)。
-- **GitHub OAuth App 注册**(运维一次性):callback URL = `https://agent-hub.corp.pony.ai/api/v1/auth/github/callback`。
+- **GitHub OAuth App 注册**(运维一次性):callback URL = `https://zinta-hub.corp.pony.ai/api/v1/auth/github/callback`。
 - 网络前提:Hub 出网可达 `github.com`/`api.github.com`(内网走代理则需为 Hub 进程配置 HTTPS_PROXY)。
 - APISIX 路由无需改动(`/api/*` 已覆盖);前端改动需重建面板镜像/产物(`make web-build` / docker-web)。
 

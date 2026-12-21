@@ -25,9 +25,9 @@ import (
 
 	"github.com/gorilla/websocket"
 
-	"agentregistry/internal/adapter"
-	"agentregistry/internal/client"
-	"agentregistry/internal/protocol"
+	"zinta/internal/adapter"
+	"zinta/internal/client"
+	"zinta/internal/protocol"
 )
 
 // Config describes one runner process.
@@ -35,7 +35,7 @@ type Config struct {
 	HubURL      string // http(s)://host:port of the hub
 	Key         string // runner-scoped API key
 	Name        string // display name (default: hostname)
-	StateDir    string // default ~/.agent-runner
+	StateDir    string // default ~/.zinta-runner
 	SockPath    string // default <StateDir>/control.sock
 	ClaimFilter string // optional regex over agent names
 	Logger      *slog.Logger
@@ -92,7 +92,7 @@ func New(cfg Config) (*Runner, error) {
 		if err != nil {
 			return nil, fmt.Errorf("runner: home dir: %w", err)
 		}
-		cfg.StateDir = filepath.Join(home, ".agent-runner")
+		cfg.StateDir = filepath.Join(home, ".zinta-runner")
 	}
 	if cfg.SockPath == "" {
 		cfg.SockPath = filepath.Join(cfg.StateDir, "control.sock")
@@ -188,7 +188,7 @@ func (r *Runner) Run(ctx context.Context) error {
 		case ctx.Err() != nil:
 			return nil
 		case errors.Is(err, errReplaced):
-			return fmt.Errorf("runner: %w; another instance now serves this host's agents — check for a second agentctl runner", err)
+			return fmt.Errorf("runner: %w; another instance now serves this host's agents — check for a second zinta runner", err)
 		}
 		if err != nil {
 			r.log.Warn("runner: disconnected, reconnecting", "err", err, "backoff", backoff)

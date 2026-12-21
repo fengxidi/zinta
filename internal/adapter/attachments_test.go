@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"agentregistry/internal/protocol"
+	"zinta/internal/protocol"
 )
 
 func TestPromptWithAttachments(t *testing.T) {

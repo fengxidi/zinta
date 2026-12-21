@@ -4,8 +4,8 @@ import (
 	"reflect"
 	"testing"
 
-	"agentregistry/internal/adapter"
-	"agentregistry/internal/protocol"
+	"zinta/internal/adapter"
+	"zinta/internal/protocol"
 )
 
 func TestParseSessionID(t *testing.T) {
@@ -233,9 +233,9 @@ func TestBuildArgs(t *testing.T) {
 				MCP:    &protocol.MCPBinding{URL: "http://127.0.0.1:7788/mcp", Token: "secret-token", AgentID: "ag-self"},
 			},
 			want: []string{
-				"-c", `mcp_servers.agent-registry.url="http://127.0.0.1:7788/mcp"`,
-				"-c", `mcp_servers.agent-registry.bearer_token_env_var="AGENT_REGISTRY_MCP_TOKEN"`,
-				"-c", `mcp_servers.agent-registry.http_headers={"X-Agent-Registry-Agent-ID"="ag-self"}`,
+				"-c", `mcp_servers.zinta.url="http://127.0.0.1:7788/mcp"`,
+				"-c", `mcp_servers.zinta.bearer_token_env_var="ZINTA_MCP_TOKEN"`,
+				"-c", `mcp_servers.zinta.http_headers={"X-Zinta-Agent-ID"="ag-self"}`,
 				"exec", "--json", "--model", "gpt-5.4", "--skip-git-repo-check", "-",
 			},
 		},

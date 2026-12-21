@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"strings"
 
-	"agentregistry/internal/protocol"
+	"zinta/internal/protocol"
 )
 
 // AttachmentFallbackPrompt supplies a non-empty prompt when the user sends

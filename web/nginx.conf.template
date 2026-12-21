@@ -1,7 +1,7 @@
 # 管理面板站点:静态托管 /ui/ + /api 反向代理到 Hub(同源转发,免跨域)。
 # 本文件被 Dockerfile 安装为 /etc/nginx/templates/default.conf.template,
 # 容器启动时由官方镜像入口脚本做 envsubst:${HUB_UPSTREAM} -> 实际 Hub 地址
-# (形如 http://agent-hub:7788,不带尾斜杠则原样透传 /api/... 路径)。
+# (形如 http://zinta-hub:7788,不带尾斜杠则原样透传 /api/... 路径)。
 server {
     listen 80;
     server_name _;

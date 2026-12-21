@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"agentregistry/internal/client"
-	"agentregistry/internal/protocol"
+	"zinta/internal/client"
+	"zinta/internal/protocol"
 )
 
 // TestIdempotencyKeyReplaysTurn: retrying a message with the same

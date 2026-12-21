@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"agentregistry/internal/adapter"
-	"agentregistry/internal/protocol"
+	"zinta/internal/adapter"
+	"zinta/internal/protocol"
 )
 
 func TestParseSessionID(t *testing.T) {
@@ -256,7 +256,7 @@ func TestWriteMCPExtensionIsPrivateAndSecretFree(t *testing.T) {
 		t.Fatal(err)
 	}
 	source := string(raw)
-	for _, want := range []string{"agent_registry_list_agents", "agent_registry_chat", "AGENT_REGISTRY_MCP_TOKEN", "AGENT_REGISTRY_AGENT_ID", "X-Agent-Registry-Agent-ID"} {
+	for _, want := range []string{"zinta_list_agents", "zinta_chat", "ZINTA_MCP_TOKEN", "ZINTA_AGENT_ID", "X-Zinta-Agent-ID"} {
 		if !strings.Contains(source, want) {
 			t.Fatalf("extension source missing %q", want)
 		}

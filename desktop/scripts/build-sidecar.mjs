@@ -13,8 +13,8 @@ if (!target) throw new Error('could not determine Rust host target triple')
 
 const outDir = join(desktopDir, 'src-tauri', 'binaries')
 mkdirSync(outDir, { recursive: true })
-const out = join(outDir, `agentctl-${target}`)
-execFileSync('go', ['build', '-trimpath', '-o', out, './cmd/agentctl'], {
+const out = join(outDir, `zinta-${target}`)
+execFileSync('go', ['build', '-trimpath', '-o', out, './cmd/zinta'], {
   cwd: repoDir,
   stdio: 'inherit',
   env: { ...process.env, CGO_ENABLED: '0' },

@@ -8,7 +8,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"agentregistry/internal/protocol"
+	"zinta/internal/protocol"
 )
 
 func (s *Service) normalizeAndValidateGroup(ctx context.Context, g *protocol.ProjectGroup) error {

@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"agentregistry/internal/adapter"
-	"agentregistry/internal/protocol"
+	"zinta/internal/adapter"
+	"zinta/internal/protocol"
 )
 
 func TestModelsReadsProviderSettings(t *testing.T) {
@@ -188,7 +188,7 @@ func TestMCPConfigUsesTokenEnv(t *testing.T) {
 	if len(args) != 1 || !strings.HasPrefix(args[0], "--mcp-config=") {
 		t.Fatalf("args = %v", args)
 	}
-	if !strings.Contains(args[0], "https://hub.example/mcp") || !strings.Contains(args[0], "AGENT_REGISTRY_MCP_TOKEN") {
+	if !strings.Contains(args[0], "https://hub.example/mcp") || !strings.Contains(args[0], "ZINTA_MCP_TOKEN") {
 		t.Fatalf("mcp config = %s", args[0])
 	}
 	if strings.Contains(args[0], token) {
@@ -202,7 +202,7 @@ func TestMCPConfigUsesTokenEnv(t *testing.T) {
 	if err := json.Unmarshal([]byte(strings.TrimPrefix(args[0], "--mcp-config=")), &cfg); err != nil {
 		t.Fatal(err)
 	}
-	if got := cfg.MCPServers["agent-registry"].Headers[protocol.MCPAgentIDHeader]; got != "ag-self" {
+	if got := cfg.MCPServers["zinta"].Headers[protocol.MCPAgentIDHeader]; got != "ag-self" {
 		t.Fatalf("self agent header = %q", got)
 	}
 }

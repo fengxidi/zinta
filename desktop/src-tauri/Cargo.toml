@@ -1,12 +1,12 @@
 [package]
-name = "agent-registry-desktop"
+name = "zinta-desktop"
 version = "0.1.0"
-description = "Agent Registry desktop application"
-authors = ["Agent Registry"]
+description = "Zinta desktop application"
+authors = ["Zinta"]
 edition = "2021"
 
 [lib]
-name = "agent_registry_desktop_lib"
+name = "zinta_desktop_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]

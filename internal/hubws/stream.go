@@ -7,8 +7,8 @@ import (
 	"sync"
 	"time"
 
-	"agentregistry/internal/adapter"
-	"agentregistry/internal/protocol"
+	"zinta/internal/adapter"
+	"zinta/internal/protocol"
 )
 
 // waiter tracks one in-flight turn between hub and runner.

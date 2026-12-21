@@ -22,20 +22,20 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"agentregistry/internal/auth"
-	"agentregistry/internal/chatrunner"
-	"agentregistry/internal/client"
-	"agentregistry/internal/hubapi"
-	"agentregistry/internal/hubmcp"
-	"agentregistry/internal/hubui"
-	"agentregistry/internal/hubws"
-	"agentregistry/internal/protocol"
-	"agentregistry/internal/runner"
-	"agentregistry/internal/store"
+	"zinta/internal/auth"
+	"zinta/internal/chatrunner"
+	"zinta/internal/client"
+	"zinta/internal/hubapi"
+	"zinta/internal/hubmcp"
+	"zinta/internal/hubui"
+	"zinta/internal/hubws"
+	"zinta/internal/protocol"
+	"zinta/internal/runner"
+	"zinta/internal/store"
 
-	_ "agentregistry/internal/adapter/acp"
-	_ "agentregistry/internal/adapter/http"
-	_ "agentregistry/internal/adapter/mock"
+	_ "zinta/internal/adapter/acp"
+	_ "zinta/internal/adapter/http"
+	_ "zinta/internal/adapter/mock"
 )
 
 const (
@@ -418,7 +418,7 @@ func TestUIServed(t *testing.T) {
 		t.Fatalf("/ui/ content-type = %q", ct)
 	}
 	body, _ := io.ReadAll(io.LimitReader(res2.Body, 1<<20))
-	if !strings.Contains(string(body), "Agent Registry") {
+	if !strings.Contains(string(body), "Zinta") {
 		t.Fatal("/ui/ does not look like the console HTML")
 	}
 	// The console itself carries no data; APIs stay authenticated.

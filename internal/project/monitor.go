@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"time"
 
-	"agentregistry/internal/protocol"
+	"zinta/internal/protocol"
 )
 
 func timePtr(t time.Time) *time.Time { return &t }

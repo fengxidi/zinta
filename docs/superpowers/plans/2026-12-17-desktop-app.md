@@ -1,10 +1,10 @@
-# Agent Registry Desktop Implementation Plan
+# Zinta Desktop Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [x]`) syntax for tracking.
 
 **Goal:** Build a Linux MVP desktop app that automatically runs a local Hub/Runner or connects to a remote Hub, launches local agents, and chats with them.
 
-**Architecture:** Tauri 2 supervises one Go `agentctl desktop-service` sidecar. The sidecar runs either local Hub+SQLite+Runner or remote Hub Runner. React talks REST/NDJSON to the active Hub and uses Tauri commands for sidecar/profile/control operations.
+**Architecture:** Tauri 2 supervises one Go `zinta desktop-service` sidecar. The sidecar runs either local Hub+SQLite+Runner or remote Hub Runner. React talks REST/NDJSON to the active Hub and uses Tauri commands for sidecar/profile/control operations.
 
 **Tech Stack:** Go 1.26, Tauri 2, Rust, React, TypeScript, Vite, Zustand, SQLite.
 
@@ -35,7 +35,7 @@
 **Interfaces:**
 - `desktop.LoadConfig(path string) (Config, error)`
 - `desktop.Run(ctx context.Context, cfg Config, out io.Writer, log *slog.Logger) error`
-- CLI command: `agentctl desktop-service --config <path> [--parent-stdin]`
+- CLI command: `zinta desktop-service --config <path> [--parent-stdin]`
 
 - [x] Add config validation tests and local-service integration test.
 - [x] Implement config loading, local token bootstrap with `0600`, HTTP server + Runner, remote-runner mode, and ready JSON output.
@@ -102,14 +102,14 @@
 
 - [x] Document `npm install`, `npm run tauri dev`, sidecar build, and Linux system dependencies.
 - [x] Run Go tests, frontend tests/build, `gofmt`, `go vet`, `git diff --check`.
-- [x] Smoke-test `agentctl desktop-service` with SQLite and the Tauri static frontend build.
+- [x] Smoke-test `zinta desktop-service` with SQLite and the Tauri static frontend build.
 - [x] Report any unavailable native build dependency explicitly.
 
 ## Completion Criteria
 
 - `go test ./internal/... -count=1` passes.
 - `go vet ./internal/... ./cmd/...` passes.
-- `CGO_ENABLED=0 go build ./cmd/agentctl` passes.
+- `CGO_ENABLED=0 go build ./cmd/zinta` passes.
 - `npm test` and `npm run build` pass under `desktop/`.
 - Tauri Rust code is formatted; native check is documented if WebKitGTK is unavailable.
 
@@ -127,12 +127,12 @@ Validation completed:
 
 - `go test ./internal/... -count=1` passed.
 - `go vet ./internal/... ./cmd/...` passed.
-- `CGO_ENABLED=0 go build ./cmd/agentctl` passed.
+- `CGO_ENABLED=0 go build ./cmd/zinta` passed.
 - `npm test` and `npm run build` passed under `desktop/`.
 - `cargo fmt --check` passed.
 - Rust was upgraded to 1.100.1; Tauri Rust `2.13.1`, `@tauri-apps/api` `2.13.0`, and `@tauri-apps/cli` `2.13.1` are aligned. Repository-level `.cargo/config.toml` uses a sparse mirror instead of the broken global USTC source.
 - Rust/Tauri sources type-checked with `cargo check --tests` using a temporary pkg-config shim because this container lacks GTK/WebKit development packages.
-- Real `agentctl desktop-service --parent-stdin` smoke test passed: ready event, SQLite auth, mock Agent creation, Runner reconcile, streaming chat, and stdin-EOF shutdown.
+- Real `zinta desktop-service --parent-stdin` smoke test passed: ready event, SQLite auth, mock Agent creation, Runner reconcile, streaming chat, and stdin-EOF shutdown.
 
 Remaining environment dependency:
 

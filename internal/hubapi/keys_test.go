@@ -3,7 +3,7 @@ package hubapi
 import (
 	"testing"
 
-	"agentregistry/internal/protocol"
+	"zinta/internal/protocol"
 )
 
 func TestNormalizeScopes(t *testing.T) {

@@ -23,10 +23,10 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"agentregistry/internal/adapter"
-	"agentregistry/internal/hubws"
-	"agentregistry/internal/protocol"
-	"agentregistry/internal/store"
+	"zinta/internal/adapter"
+	"zinta/internal/hubws"
+	"zinta/internal/protocol"
+	"zinta/internal/store"
 )
 
 // DefaultTimeout is used when an agent's config does not specify one (design §6.4).
@@ -81,7 +81,7 @@ type Request struct {
 	// IdempotencyKey replays the turn an earlier request with the same key
 	// started, instead of starting a second one (design §7.1.6).
 	IdempotencyKey string
-	// MCP is the current authenticated caller's request-scoped Agent Registry
+	// MCP is the current authenticated caller's request-scoped Zinta
 	// MCP connection. It is forwarded to the adapter for this turn only.
 	MCP *protocol.MCPBinding
 }

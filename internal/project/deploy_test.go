@@ -7,7 +7,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"agentregistry/internal/protocol"
+	"zinta/internal/protocol"
 )
 
 func TestWebhookDeployPostsRequestAndParsesResult(t *testing.T) {

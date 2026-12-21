@@ -1,4 +1,4 @@
-# Agent 注册中心 — Web 管理界面 设计方案
+# Zinta — Web 管理界面 设计方案
 
 > 状态:已实现(v1,2026-09-16) · 关联:设计文档 §12.3、[technical-design.md](technical-design.md)、[usage.md](usage.md)
 > 实现备注:技术选型由"零构建纯静态"调整为 **Vue3 + Vite**(用户确认);构建产物输出至 `internal/hubui/static/` 并由 Go embed(产物提交进仓库,`go build` 开箱即用)。
@@ -8,7 +8,7 @@
 **目标**
 
 - 浏览器可用的管理面板:Agent 状态、Runner 连接、运行指标、审计流水、用户与凭证管理。
-- **零新增运行时依赖**:静态资源内嵌进 agentctl 二进制,hub 挂载 `/ui`;不引入 Node/npm 构建链。
+- **零新增运行时依赖**:静态资源内嵌进 zinta 二进制,hub 挂载 `/ui`;不引入 Node/npm 构建链。
 - 复用现有 REST API(`/api/v1/*`),后端仅新增一个静态文件路由,不改任何现有接口。
 
 **非目标(v1 明确不做)**

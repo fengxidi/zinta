@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"agentregistry/internal/protocol"
+	"zinta/internal/protocol"
 )
 
 func newTestAgent(id, name, owner, visibility string) protocol.Agent {

@@ -14,8 +14,8 @@ import (
 	"gorm.io/gorm"
 	gormLogger "gorm.io/gorm/logger"
 
-	"agentregistry/internal/protocol"
-	"agentregistry/internal/store/query"
+	"zinta/internal/protocol"
+	"zinta/internal/store/query"
 )
 
 // SQLite is a GORM-backed Store for single-node deployments. It reuses the

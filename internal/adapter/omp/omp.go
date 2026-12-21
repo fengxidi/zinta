@@ -18,10 +18,10 @@ import (
 	"strings"
 	"time"
 
-	"agentregistry/internal/adapter"
-	"agentregistry/internal/adapter/acp"
-	"agentregistry/internal/adapter/nativehistory"
-	"agentregistry/internal/protocol"
+	"zinta/internal/adapter"
+	"zinta/internal/adapter/acp"
+	"zinta/internal/adapter/nativehistory"
+	"zinta/internal/protocol"
 )
 
 const (

@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"agentregistry/internal/protocol"
-	"agentregistry/internal/store"
+	"zinta/internal/protocol"
+	"zinta/internal/store"
 )
 
 func openSQLiteTestStore(t *testing.T, path string) *store.SQLite {

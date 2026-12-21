@@ -17,15 +17,15 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/spf13/cobra"
 
-	"agentregistry/internal/chatrunner"
-	"agentregistry/internal/client"
-	"agentregistry/internal/hubapi"
-	"agentregistry/internal/hubmcp"
-	"agentregistry/internal/hubui"
-	"agentregistry/internal/hubws"
-	"agentregistry/internal/protocol"
-	"agentregistry/internal/runner"
-	"agentregistry/internal/store"
+	"zinta/internal/chatrunner"
+	"zinta/internal/client"
+	"zinta/internal/hubapi"
+	"zinta/internal/hubmcp"
+	"zinta/internal/hubui"
+	"zinta/internal/hubws"
+	"zinta/internal/protocol"
+	"zinta/internal/runner"
+	"zinta/internal/store"
 )
 
 // hub: run the registry center.
@@ -60,7 +60,7 @@ func (a *app) hubCmd() *cobra.Command {
 				if err != nil {
 					return err
 				}
-				dataDir = filepath.Join(home, ".agent-registry")
+				dataDir = filepath.Join(home, ".zinta")
 			}
 			if err := os.MkdirAll(dataDir, 0o700); err != nil {
 				return err
@@ -79,7 +79,7 @@ func (a *app) hubCmd() *cobra.Command {
 				}
 			} else {
 				if sqlitePath == "" {
-					sqlitePath = filepath.Join(dataDir, "agentregistry.db")
+					sqlitePath = filepath.Join(dataDir, "zinta.db")
 				}
 				st, err = store.OpenSQLite(ctx, sqlitePath)
 				if err != nil {
@@ -168,9 +168,9 @@ func (a *app) hubCmd() *cobra.Command {
 	}
 	f := cmd.Flags()
 	f.StringVar(&addr, "addr", ":7788", "listen address")
-	f.StringVar(&dataDir, "data-dir", "", "data directory for SQLite, logs and the admin token (default ~/.agent-registry)")
+	f.StringVar(&dataDir, "data-dir", "", "data directory for SQLite, logs and the admin token (default ~/.zinta)")
 	f.StringVar(&dsn, "mysql-dsn", "", "MySQL DSN (when omitted, Hub uses SQLite)")
-	f.StringVar(&sqlitePath, "sqlite-path", "", "SQLite database path (default <data-dir>/agentregistry.db; ~/.agent-registry/agentregistry.db by default)")
+	f.StringVar(&sqlitePath, "sqlite-path", "", "SQLite database path (default <data-dir>/zinta.db; ~/.zinta/zinta.db by default)")
 	f.StringVar(&tlsCert, "tls-cert", "", "TLS certificate (enables HTTPS together with --tls-key)")
 	f.StringVar(&tlsKey, "tls-key", "", "TLS private key")
 	f.IntVar(&rateLimit, "rate-limit", 60, "per-user turns per minute")
@@ -246,9 +246,9 @@ func (a *app) hubAdminCmd() *cobra.Command {
 
 	adminURL := func() (string, error) {
 		cfg, _ := loadConfig()
-		hub := firstNonEmpty(a.hubURL, os.Getenv("AGENTCTL_HUB"), cfg.Hub)
+		hub := firstNonEmpty(a.hubURL, os.Getenv("ZINTA_HUB"), cfg.Hub)
 		if hub == "" {
-			return "", errors.New("hub URL required: pass --hub or run 'agentctl login'")
+			return "", errors.New("hub URL required: pass --hub or run 'zinta login'")
 		}
 		return normalizeHubURL(hub), nil
 	}
@@ -258,7 +258,7 @@ func (a *app) hubAdminCmd() *cobra.Command {
 			if err != nil {
 				return "", err
 			}
-			dataDir = filepath.Join(home, ".agent-registry")
+			dataDir = filepath.Join(home, ".zinta")
 		}
 		raw, err := os.ReadFile(filepath.Join(dataDir, "admin-token"))
 		if err != nil {
@@ -317,12 +317,12 @@ func (a *app) hubAdminCmd() *cobra.Command {
 				return a.printJSON(out)
 			}
 			fmt.Printf("runner key for %s:\n%s\n", args[0], out.Token)
-			fmt.Println("(store it as ~/.agent-runner/key on the agent host, mode 0600)")
+			fmt.Println("(store it as ~/.zinta-runner/key on the agent host, mode 0600)")
 			return nil
 		},
 	}
 
-	admin.PersistentFlags().StringVar(&dataDir, "data-dir", "", "hub data dir (default ~/.agent-registry)")
+	admin.PersistentFlags().StringVar(&dataDir, "data-dir", "", "hub data dir (default ~/.zinta)")
 	admin.AddCommand(createUser, runnerKey)
 	return admin
 }
@@ -342,7 +342,7 @@ func (a *app) runnerCmd() *cobra.Command {
 		Short: "Run the agent-host runner (connect agents to a hub)",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			// Resolve data directory: --data-dir > ~/.agent-runner.
+			// Resolve data directory: --data-dir > ~/.zinta-runner.
 			// key-file and sock default to paths inside it.
 			stateDir := dataDir
 			if stateDir == "" {
@@ -350,7 +350,7 @@ func (a *app) runnerCmd() *cobra.Command {
 				if err != nil {
 					return err
 				}
-				stateDir = filepath.Join(home, ".agent-runner")
+				stateDir = filepath.Join(home, ".zinta-runner")
 			}
 			if keyFile == "" {
 				keyFile = filepath.Join(stateDir, "key")
@@ -359,17 +359,17 @@ func (a *app) runnerCmd() *cobra.Command {
 				sock = filepath.Join(stateDir, "control.sock")
 			}
 
-			key := os.Getenv("AGENTCTL_RUNNER_KEY")
+			key := os.Getenv("ZINTA_RUNNER_KEY")
 			if key == "" {
 				raw, err := os.ReadFile(keyFile)
 				if err != nil {
-					return fmt.Errorf("cannot read runner key (set --key-file or AGENTCTL_RUNNER_KEY): %w", err)
+					return fmt.Errorf("cannot read runner key (set --key-file or ZINTA_RUNNER_KEY): %w", err)
 				}
 				key = trimToken(string(raw))
 			}
 			if hubURL == "" {
 				cfg, _ := loadConfig()
-				hubURL = firstNonEmpty(os.Getenv("AGENTCTL_HUB"), cfg.Hub)
+				hubURL = firstNonEmpty(os.Getenv("ZINTA_HUB"), cfg.Hub)
 			}
 			if hubURL == "" {
 				return errors.New("--hub is required")
@@ -391,7 +391,7 @@ func (a *app) runnerCmd() *cobra.Command {
 	}
 	f := cmd.Flags()
 	f.StringVar(&hubURL, "hub", "", "hub URL")
-	f.StringVar(&dataDir, "data-dir", "", "state directory for key, socket and runner ID (default ~/.agent-runner)")
+	f.StringVar(&dataDir, "data-dir", "", "state directory for key, socket and runner ID (default ~/.zinta-runner)")
 	f.StringVar(&keyFile, "key-file", "", "runner key file (default <data-dir>/key)")
 	f.StringVar(&name, "name", "", "runner display name (default: hostname)")
 	f.StringVar(&sock, "sock", "", "local control socket (default <data-dir>/control.sock)")

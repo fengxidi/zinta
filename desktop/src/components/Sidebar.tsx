@@ -37,9 +37,9 @@ export function Sidebar({ collapsed, onToggleCollapsed, onConnectRemote }: Sideb
   return (
     <aside className="sidebar">
       <div className="brand">
-        <div className="brand-mark"><span>AR</span></div>
+        <div className="brand-mark"><span>Z</span></div>
         <div>
-          <strong>Agent Registry</strong>
+          <strong>Zinta</strong>
           <span>CONTROL PLANE</span>
         </div>
       </div>
@@ -72,7 +72,7 @@ export function Sidebar({ collapsed, onToggleCollapsed, onConnectRemote }: Sideb
                 onConnectRemote()
                 return
               }
-              const savedProfileId = window.localStorage.getItem('agent-registry.desktop.profile')
+              const savedProfileId = window.localStorage.getItem('zinta.desktop.profile')
               const profile = profiles.find((item) => item.id === savedProfileId)
                 ?? profiles.find((item) => item.id === activeProfileId)
                 ?? profiles[0]

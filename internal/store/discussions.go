@@ -6,7 +6,7 @@ import (
 	"sort"
 	"time"
 
-	"agentregistry/internal/protocol"
+	"zinta/internal/protocol"
 )
 
 func cloneGroup(g protocol.GroupConversation) protocol.GroupConversation {

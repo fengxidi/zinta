@@ -9,7 +9,7 @@ import (
 	"iter"
 	"time"
 
-	"agentregistry/internal/protocol"
+	"zinta/internal/protocol"
 )
 
 // Event and Capabilities are shared with the wire protocol so adapters and
@@ -125,7 +125,7 @@ type ModelDiscoverer interface {
 
 // SessionInfo describes a native conversation persisted by an agent runtime.
 // It is intentionally small: the Hub still owns transcript/duration metadata,
-// while this lets the desktop show sessions that predate Agent Registry.
+// while this lets the desktop show sessions that predate Zinta.
 type SessionInfo struct {
 	ID        string    `json:"id"`
 	Title     string    `json:"title,omitempty"`
@@ -159,7 +159,7 @@ type ChatRequest struct {
 	Prompt          string
 	Attachments     []protocol.Attachment
 	NativeSessionID string // empty = new session; else continue
-	// MCP is a request-scoped Agent Registry MCP connection. It is additional
+	// MCP is a request-scoped Zinta MCP connection. It is additional
 	// to any MCP servers configured by the user and is never persisted in the
 	// agent record.
 	MCP *protocol.MCPBinding

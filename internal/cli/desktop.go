@@ -8,7 +8,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"agentregistry/internal/desktop"
+	"zinta/internal/desktop"
 )
 
 // desktopServiceCmd is the internal sidecar entrypoint launched by the Tauri

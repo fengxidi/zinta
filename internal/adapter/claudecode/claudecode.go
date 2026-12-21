@@ -18,8 +18,8 @@ import (
 	"syscall"
 	"time"
 
-	"agentregistry/internal/adapter"
-	"agentregistry/internal/protocol"
+	"zinta/internal/adapter"
+	"zinta/internal/protocol"
 )
 
 // stdinThreshold: prompts longer than this go through stdin to dodge E2BIG.

@@ -6,9 +6,9 @@ import (
 	"fmt"
 	"time"
 
-	"agentregistry/internal/protocol"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
+	"zinta/internal/protocol"
 )
 
 func discussionDBError(err error) error {

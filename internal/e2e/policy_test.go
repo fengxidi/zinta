@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"agentregistry/internal/client"
-	"agentregistry/internal/protocol"
+	"zinta/internal/client"
+	"zinta/internal/protocol"
 )
 
 // registerPolicyAgent registers a ws mock agent carrying a hub policy.

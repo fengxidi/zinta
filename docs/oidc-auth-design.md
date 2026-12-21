@@ -112,14 +112,14 @@ CREATE UNIQUE INDEX uk_users_oidc ON users (oidc_issuer, oidc_subject);
 ## 6. Keycloak 侧配置(运维一次性,写入部署文档)
 
 1. Realm 内创建 Client:`Client type = OpenID Connect`、`Client authentication = ON`(confidential)。
-2. `Valid redirect URIs` = `http(s)://agent-hub.corp.pony.ai/api/v1/auth/oidc/callback`(scheme 与实际访问一致)。
+2. `Valid redirect URIs` = `http(s)://zinta-hub.corp.pony.ai/api/v1/auth/oidc/callback`(scheme 与实际访问一致)。
 3. `Web origins` 可留空(纯服务端流,无浏览器直连 Keycloak API)。
 4. 从 Credentials 页取 **Client Secret**;issuer 即 `https://{keycloak}/realms/{realm}`。
 5. (可选)限制用户范围:realm 内只保留允许登录的用户/启用 realm 注册审批——即"白名单在 Keycloak 侧实现",Hub 无需改动。
 
 ## 7. 部署(K8s)
 
-- `deploy/k8s.yaml` 的 Secret `agent-hub-secrets` 增加 `oidc-issuer` / `oidc-client-id` / `oidc-client-secret` / `oidc-name`(可选,留空关闭);Deployment env + args(`$(OIDC_ISSUER)` 等)注入,模式与现有 github/mysql 配置一致。
+- `deploy/k8s.yaml` 的 Secret `zinta-hub-secrets` 增加 `oidc-issuer` / `oidc-client-id` / `oidc-client-secret` / `oidc-name`(可选,留空关闭);Deployment env + args(`$(OIDC_ISSUER)` 等)注入,模式与现有 github/mysql 配置一致。
 - 网络前提:**Keycloak 从 Hub Pod 可达**(内网即可,无公网出网要求);浏览器需能访问 Keycloak 授权页。
 - APISIX 路由无需改动(`/api/*` 已覆盖)。
 

@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"agentregistry/internal/client"
-	"agentregistry/internal/protocol"
+	"zinta/internal/client"
+	"zinta/internal/protocol"
 )
 
 // registerMockDelay registers a ws mock agent that paces its reply, so tests

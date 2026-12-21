@@ -17,9 +17,9 @@ import (
 	"syscall"
 	"time"
 
-	"agentregistry/internal/adapter"
-	"agentregistry/internal/adapter/acp"
-	"agentregistry/internal/protocol"
+	"zinta/internal/adapter"
+	"zinta/internal/adapter/acp"
+	"zinta/internal/protocol"
 )
 
 func init() {

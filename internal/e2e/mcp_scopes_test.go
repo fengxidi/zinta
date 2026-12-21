@@ -8,7 +8,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"agentregistry/internal/protocol"
+	"zinta/internal/protocol"
 )
 
 // connectMCP wires an MCP client with an explicit bearer token.

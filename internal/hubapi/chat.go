@@ -7,9 +7,9 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"agentregistry/internal/auth"
-	"agentregistry/internal/chatrunner"
-	"agentregistry/internal/protocol"
+	"zinta/internal/auth"
+	"zinta/internal/chatrunner"
+	"zinta/internal/protocol"
 )
 
 // maxPromptBytes caps one prompt (design §9.1).

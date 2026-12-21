@@ -4,13 +4,13 @@ import (
 	"errors"
 	"testing"
 
-	"agentregistry/internal/adapter"
-	_ "agentregistry/internal/adapter/acp"
-	_ "agentregistry/internal/adapter/codex"
-	_ "agentregistry/internal/adapter/http"
-	_ "agentregistry/internal/adapter/opencode"
-	_ "agentregistry/internal/adapter/pi"
-	"agentregistry/internal/protocol"
+	"zinta/internal/adapter"
+	_ "zinta/internal/adapter/acp"
+	_ "zinta/internal/adapter/codex"
+	_ "zinta/internal/adapter/http"
+	_ "zinta/internal/adapter/opencode"
+	_ "zinta/internal/adapter/pi"
+	"zinta/internal/protocol"
 )
 
 func TestUnsupportedDiscussionDriversFailBeforeIO(t *testing.T) {

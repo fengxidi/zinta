@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"agentregistry/internal/protocol"
 	"gorm.io/gorm"
+	"zinta/internal/protocol"
 )
 
 func referenceRaceStores(t *testing.T, run func(*testing.T, Store, Store)) {
@@ -32,9 +32,9 @@ func referenceRaceStores(t *testing.T, run func(*testing.T, Store, Store)) {
 }
 func referenceMySQLStores(t *testing.T) (*MySQL, *MySQL) {
 	t.Helper()
-	dsn := os.Getenv("AGENTREGISTRY_TEST_MYSQL_DSN")
+	dsn := os.Getenv("ZINTA_TEST_MYSQL_DSN")
 	if dsn == "" {
-		t.Skip("AGENTREGISTRY_TEST_MYSQL_DSN not set")
+		t.Skip("ZINTA_TEST_MYSQL_DSN not set")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()

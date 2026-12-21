@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"agentregistry/internal/protocol"
+	"zinta/internal/protocol"
 )
 
 // Store is the single persistence contract of the hub.

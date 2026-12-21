@@ -10,8 +10,8 @@ import (
 
 	_ "github.com/glebarez/go-sqlite"
 
-	"agentregistry/internal/adapter"
-	"agentregistry/internal/protocol"
+	"zinta/internal/adapter"
+	"zinta/internal/protocol"
 )
 
 func TestNativeOpenCodeSessions(t *testing.T) {

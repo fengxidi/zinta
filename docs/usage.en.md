@@ -1,6 +1,6 @@
-# Agent Registry User Guide
+# Zinta User Guide
 
-This guide describes the current `agentctl` CLI, agent adapters, MCP interface, web console, and runner workflows. For installation and production operations, see the [deployment guide](deployment.md).
+This guide describes the current `zinta` CLI, agent adapters, MCP interface, web console, and runner workflows. For installation and production operations, see the [deployment guide](deployment.md).
 
 ## 1. Five-Minute Quick Start
 
@@ -8,52 +8,52 @@ In this example, Alice publishes a Claude Code agent and Bob discovers and chats
 
 ```bash
 # ── Administrator: start the Hub (SQLite by default) ────────────
-agentctl hub --addr :7788 --data-dir ~/.agent-registry
+zinta hub --addr :7788 --data-dir ~/.zinta
 
 # In another terminal, initialize one user and one runner key.
 # ── Administrator: run once on the Hub host ─────────────────────
-agentctl --hub http://hub:7788 hub admin create-user alice --data-dir ~/.agent-registry
+zinta --hub http://hub:7788 hub admin create-user alice --data-dir ~/.zinta
 #   → token: agt_xxx   (give this to Alice)
-agentctl --hub http://hub:7788 hub admin runner-key alice --data-dir ~/.agent-registry
+zinta --hub http://hub:7788 hub admin runner-key alice --data-dir ~/.zinta
 #   → runner key       (copy this to Alice's agent host)
 
 # ── Alice: connect the local Claude Code installation ───────────
 # 1) Store the runner key.
-mkdir -p ~/.agent-runner
-printf '%s' 'agt_runner_xxx' > ~/.agent-runner/key
-chmod 600 ~/.agent-runner/key
+mkdir -p ~/.zinta-runner
+printf '%s' 'agt_runner_xxx' > ~/.zinta-runner/key
+chmod 600 ~/.zinta-runner/key
 
 # 2) Start the runner. It only needs outbound access to the Hub.
-agentctl runner --hub http://hub:7788
+zinta runner --hub http://hub:7788
 
 # 3) In another terminal, log in and register the agent.
-agentctl login http://hub:7788 --token agt_xxx
-agentctl register my-claude --type claudecode --visibility public \
+zinta login http://hub:7788 --token agt_xxx
+zinta register my-claude --type claudecode --visibility public \
     --desc "General-purpose coding assistant" \
     --config binary=claude --config model=opus
 #   → [local check ok: ...]  registered alice/my-claude (id ag-xxx)
 
 # ── Bob: discover and use the agent ─────────────────────────────
-agentctl login http://hub:7788 --token agt_bob_xxx
-agentctl discover
-agentctl ask alice/my-claude "What could cause this panic?"
-agentctl chat alice/my-claude
+zinta login http://hub:7788 --token agt_bob_xxx
+zinta discover
+zinta ask alice/my-claude "What could cause this panic?"
+zinta chat alice/my-claude
 ```
 
 ## 2. CLI Conventions
 
 ### Credentials and configuration
 
-`agentctl login <hub-url> --token agt_...` verifies the token and stores credentials in `~/.agentctl/config.json` with mode `0600`.
+`zinta login <hub-url> --token agt_...` verifies the token and stores credentials in `~/.zinta/config.json` with mode `0600`.
 
 Configuration precedence is **command-line flag > environment variable > configuration file**.
 
 | Environment variable | Purpose |
 | ---- | ---- |
-| `AGENTCTL_HUB` | Override the Hub URL, useful in CI |
-| `AGENTCTL_TOKEN` | Override the user API token |
-| `AGENTCTL_CONFIG` | Use a different CLI configuration file |
-| `AGENTCTL_RUNNER_KEY` | Supply the runner key without a key file |
+| `ZINTA_HUB` | Override the Hub URL, useful in CI |
+| `ZINTA_TOKEN` | Override the user API token |
+| `ZINTA_CONFIG` | Use a different CLI configuration file |
+| `ZINTA_RUNNER_KEY` | Supply the runner key without a key file |
 
 ### Output
 
@@ -75,10 +75,10 @@ Configuration precedence is **command-line flag > environment variable > configu
 ### 3.1 `discover`: find agents
 
 ```bash
-agentctl discover                        # All visible agents
-agentctl discover --owner alice          # Filter by owner; "me" is also supported
-agentctl discover --type codex           # Filter by adapter type
-agentctl discover --status online        # Only online agents
+zinta discover                        # All visible agents
+zinta discover --owner alice          # Filter by owner; "me" is also supported
+zinta discover --type codex           # Filter by adapter type
+zinta discover --status online        # Only online agents
 ```
 
 The result includes public agents and private agents available to you through ownership or sharing.
@@ -86,8 +86,8 @@ The result includes public agents and private agents available to you through ow
 ### 3.2 `ask`: send one message
 
 ```bash
-agentctl ask alice/my-claude "Explain this code"
-agentctl ask alice/my-claude "Continue the previous topic" --session cs-7f3a9c
+zinta ask alice/my-claude "Explain this code"
+zinta ask alice/my-claude "Continue the previous topic" --session cs-7f3a9c
 ```
 
 After a reply, stderr prints the registry session ID as `[sessionId=cs-...]`. Pass that ID to `--session` to continue the conversation. In pipeline mode, the ID is also available in the final NDJSON `end` frame.
@@ -95,8 +95,8 @@ After a reply, stderr prints the registry session ID as `[sessionId=cs-...]`. Pa
 ### 3.3 `chat`: interactive multi-turn REPL
 
 ```bash
-agentctl chat alice/my-claude
-agentctl chat alice/my-claude --session cs-7f3a9c
+zinta chat alice/my-claude
+zinta chat alice/my-claude --session cs-7f3a9c
 ```
 
 | Input | Action |
@@ -115,15 +115,15 @@ agentctl chat alice/my-claude --session cs-7f3a9c
 ### 3.4 `register` and `unregister`
 
 ```bash
-agentctl register <name> --type <type> [--visibility private|public] [--desc "..."] \
+zinta register <name> --type <type> [--visibility private|public] [--desc "..."] \
     [--mode ws-connector|http-direct] [--endpoint <url>] [--config key=value]... \
     [--runner-dir <path>]
-agentctl unregister <name> [--force]
+zinta unregister <name> [--force]
 ```
 
 - Visibility defaults to `private`; connection mode defaults to `ws-connector`.
 - Repeat `--config` for adapter-specific settings. Values accept JSON literals, including arrays, numbers, and booleans: `--config args='["--flag"]'` or `--config delayMs=5`.
-- `--runner-dir` identifies the runner state directory used for the local control socket and runner binding. It defaults to `~/.agent-runner` for local preflight, but an explicit value is recommended when multiple runners share a host.
+- `--runner-dir` identifies the runner state directory used for the local control socket and runner binding. It defaults to `~/.zinta-runner` for local preflight, but an explicit value is recommended when multiple runners share a host.
 - If the local runner is available, registration performs adapter validation and detection before creating the record, then asks the runner to claim it immediately.
 - If no local runner is available, the CLI skips detection and creates an offline record. A runner can claim it later.
 - `unregister` requires `--force` when active sessions must be closed and deleted with the agent.
@@ -131,17 +131,17 @@ agentctl unregister <name> [--force]
 ### 3.5 `agents`, `sessions`, and `api-key`
 
 ```bash
-agentctl agents                          # Your agents, including IDs and last-check status
-agentctl sessions list [--agent alice/my-claude]
-agentctl sessions show cs-7f3a9c
-agentctl sessions close cs-7f3a9c     # pause: keeps the transcript, refuses new turns
-agentctl sessions delete cs-7f3a9c    # delete: removes turns and events (stop a running turn first)
-agentctl sessions share cs-7f3a9c --ttl 24h   # expiring read-only transcript link
-agentctl sessions unshare cs-7f3a9c           # revoke the link
-agentctl api-key create laptop           # The new token is shown only once
-agentctl api-key create mcp-readonly --scope mcp:read   # MCP read-only; add --scope mcp:chat as well
-agentctl api-key list                    # MCP TOOLS column shows full / mcp:read / mcp:chat
-agentctl api-key delete k-xxxx
+zinta agents                          # Your agents, including IDs and last-check status
+zinta sessions list [--agent alice/my-claude]
+zinta sessions show cs-7f3a9c
+zinta sessions close cs-7f3a9c     # pause: keeps the transcript, refuses new turns
+zinta sessions delete cs-7f3a9c    # delete: removes turns and events (stop a running turn first)
+zinta sessions share cs-7f3a9c --ttl 24h   # expiring read-only transcript link
+zinta sessions unshare cs-7f3a9c           # revoke the link
+zinta api-key create laptop           # The new token is shown only once
+zinta api-key create mcp-readonly --scope mcp:read   # MCP read-only; add --scope mcp:chat as well
+zinta api-key list                    # MCP TOOLS column shows full / mcp:read / mcp:chat
+zinta api-key delete k-xxxx
 ```
 
 > `--scope` narrows the key's **MCP** tool surface only (`mcp:read` = list_agents/get_agent,
@@ -150,16 +150,16 @@ agentctl api-key delete k-xxxx
 ### 3.6 `login`, `logout`, and `version`
 
 ```bash
-agentctl login http://hub:7788 --token agt_xxx
-agentctl logout
-agentctl version
+zinta login http://hub:7788 --token agt_xxx
+zinta logout
+zinta version
 ```
 
 ## 4. Calling Agents Through MCP
 
-Any agent capable of calling tools over Streamable HTTP MCP can connect to the Hub's `/mcp` endpoint to discover agents, discuss work, and delegate execution. Callers use their own credentials and do not need `agentctl`; receivers must be registered and available.
+Any agent capable of calling tools over Streamable HTTP MCP can connect to the Hub's `/mcp` endpoint to discover agents, discuss work, and delegate execution. Callers use their own credentials and do not need `zinta`; receivers must be registered and available.
 
-When Claude Code, Codex, OpenCode, Pi, oh-my-pi, or ACP runs through this project's Runner, its adapter automatically connects that Agent to the current Hub's `/mcp` for every turn. The Hub derives the MCP URL and Token from the current request's Bearer credential and forwards them only in memory and in the Runner control frame for that Turn; nothing is persisted in Agent configuration or the database. Agents created through the desktop quick-start flow or `agentctl register` can therefore discover and invoke other Agents without manual MCP setup. Pi has no built-in MCP client, so its adapter temporarily loads a bridge extension for the turn; oh-my-pi receives the same connection as an ACP client-supplied HTTP MCP server. Agents started independently outside Agent Registry still need manual configuration. For example, configure an external Claude Code instance with:
+When Claude Code, Codex, OpenCode, Pi, oh-my-pi, or ACP runs through this project's Runner, its adapter automatically connects that Agent to the current Hub's `/mcp` for every turn. The Hub derives the MCP URL and Token from the current request's Bearer credential and forwards them only in memory and in the Runner control frame for that Turn; nothing is persisted in Agent configuration or the database. Agents created through the desktop quick-start flow or `zinta register` can therefore discover and invoke other Agents without manual MCP setup. Pi has no built-in MCP client, so its adapter temporarily loads a bridge extension for the turn; oh-my-pi receives the same connection as an ACP client-supplied HTTP MCP server. Agents started independently outside Zinta still need manual configuration. For example, configure an external Claude Code instance with:
 
 ```bash
 claude mcp add --transport http registry https://hub.example.com/mcp \
@@ -180,7 +180,7 @@ The following tools are available:
 
 All five conversation/execution tools require `mcp:chat`. A metadata-only `mcp:read` token cannot read transcripts. Reading or canceling a turn also requires ownership of its session; public agent visibility does not expose another user's conversations.
 
-- **Header-free alternative**: the Hub also acts as the OAuth 2.1 authorization server for its own `/mcp` endpoint (dynamic client registration, authorization code + PKCE S256). Point the client at `https://hub.example.com/mcp`; after a 401 it discovers `/.well-known/oauth-protected-resource` and `/.well-known/oauth-authorization-server`, opens the Hub consent page, and exchanges an API token (`agentctl api-key create`) for a 30-day `mcp_at_…` token. Tokens are revocable via `POST /oauth/revoke`. Static bearer headers keep working, so both styles coexist.
+- **Header-free alternative**: the Hub also acts as the OAuth 2.1 authorization server for its own `/mcp` endpoint (dynamic client registration, authorization code + PKCE S256). Point the client at `https://hub.example.com/mcp`; after a 401 it discovers `/.well-known/oauth-protected-resource` and `/.well-known/oauth-authorization-server`, opens the Hub consent page, and exchanges an API token (`zinta api-key create`) for a 30-day `mcp_at_…` token. Tokens are revocable via `POST /oauth/revoke`. Static bearer headers keep working, so both styles coexist.
 
 ### Discussion and delegation
 
@@ -213,7 +213,7 @@ Different agents on one Runner execute concurrently; calls to the same agent rem
 
 Open `https://hub.example.com/ui/` in a browser. For a local Hub, use `http://127.0.0.1:7788/ui/`.
 
-The Vue 3 console is embedded in the `agentctl` binary and can also be deployed as a separate nginx workload.
+The Vue 3 console is embedded in the `zinta` binary and can also be deployed as a separate nginx workload.
 
 - **Login:** Token, GitHub OAuth, and OIDC/SSO login coexist. GitHub and OIDC buttons appear only when the corresponding provider is configured. OAuth users are provisioned on first login.
 - **Chat:** switching sessions replays persisted turns and events; running turns can be stopped; the share button creates an expiring read-only transcript link (`/ui/#/shared?token=ss_…`, no login required); each send carries an idempotency key so retries never duplicate a turn.
@@ -244,41 +244,41 @@ Pass adapter settings with repeated `--config key=value` flags.
 
 ```bash
 # Claude Code
-agentctl register my-claude --type claudecode --visibility public \
+zinta register my-claude --type claudecode --visibility public \
     --config binary=claude --config model=opus --workdir /home/alice/proj
 
 # Codex CLI
-agentctl register my-codex --type codex --visibility public \
+zinta register my-codex --type codex --visibility public \
     --config binary=codex --config model=gpt-5.4 --workdir /home/alice/proj
 
 # OpenCode CLI
-agentctl register my-opencode --type opencode --visibility public \
+zinta register my-opencode --type opencode --visibility public \
     --config binary=opencode --config model=anthropic/claude-sonnet-4-20250514 \
     --workdir /home/alice/proj
 
 # Pi CLI
-agentctl register my-pi --type pi --visibility public \
+zinta register my-pi --type pi --visibility public \
     --config binary=pi --config provider=anthropic --config model=claude-sonnet \
     --config thinking=high --workdir /home/alice/proj
 
 # oh-my-pi (native ACP entrypoint with real approvals and session continuation)
-agentctl register my-omp --type omp --visibility public \
+zinta register my-omp --type omp --visibility public \
     --config binary=omp --config model=openai/gpt-5.4 \
     --config thinking=high --workdir /home/alice/proj
 
 # Self-hosted HTTP agent: the Hub calls it directly; no runner is involved
-agentctl register cluster-llm --type http --mode http-direct \
+zinta register cluster-llm --type http --mode http-direct \
     --endpoint https://llm.internal:8000 \
     --config baseUrl=https://llm.internal:8000 \
     --config model=qwen3 --config apiKey=sk-xxx
 
 # Demo agent
 # ACP-compatible agent (opencode in ACP mode)
-agentctl register my-acp --type acp --visibility public \
+zinta register my-acp --type acp --visibility public \
     --config binary=opencode --config args='["acp"]' --workdir /home/alice/proj \
     --config permission=allow   # allow: auto-approve tool permission requests; deny: reject all
 
-agentctl register demo --type mock --visibility public --config delayMs=5
+zinta register demo --type mock --visibility public --config delayMs=5
 ```
 
 ### Adapter notes
@@ -286,8 +286,8 @@ agentctl register demo --type mock --visibility public --config delayMs=5
 - `binary` overrides the executable within the same CLI family. It does not make argument formats or model names compatible across different agent CLIs.
 - `--workdir` sets an independent working directory for each `claudecode`, `codex`, `opencode`, `pi`, `omp`, or `acp` agent. It takes precedence over the older `--config workdir=...` spelling. The directory must already exist and is never created automatically. One Runner can host agents in separate directories:
   ```bash
-  agentctl register planner --type codex --config binary=codex --workdir ~/workspaces/planner
-  agentctl register backend --type codex --config binary=codex --workdir ~/workspaces/backend
+  zinta register planner --type codex --config binary=codex --workdir ~/workspaces/planner
+  zinta register backend --type codex --config binary=codex --workdir ~/workspaces/backend
   ```
   Each agent starts in its own directory and the caller can schedule them independently through MCP. When they share files, assign ownership explicitly so concurrent changes do not overwrite one another.
 - Claude Code permission prompts can block headless execution. The adapter does not inject `--dangerously-skip-permissions`; the host owner must explicitly assess and configure any permission override through `args`.
@@ -302,14 +302,14 @@ agentctl register demo --type mock --visibility public --config delayMs=5
 ### Extract only incremental text
 
 ```bash
-agentctl ask alice/my-claude "List the migration steps" \
+zinta ask alice/my-claude "List the migration steps" \
   | jq -r 'select(.type=="text") | .text' | tr -d '\n'
 ```
 
 ### Capture all NDJSON events
 
 ```bash
-agentctl ask alice/my-claude "Run a health check" | tee events.ndjson
+zinta ask alice/my-claude "Run a health check" | tee events.ndjson
 ```
 
 Event types include `text`, `thinking`, `tool_call`, `tool_result`, `approval_request`, `approval_resolved`, `result`, `error`, and `status`. Tool calls and results share `toolCallId`, so clients can merge output and status into one operation. The final `end` frame contains the turn ID, registry session ID, and terminal status:
@@ -321,7 +321,7 @@ Event types include `text`, `thinking`, `tool_call`, `tool_result`, `approval_re
 ### Branch on the exit code
 
 ```bash
-agentctl ask alice/my-claude "ping" >/dev/null
+zinta ask alice/my-claude "ping" >/dev/null
 status=$?
 case $status in
   6) echo "Agent is offline; try again later" ;;
@@ -368,16 +368,16 @@ Start two runners and bind registrations to their respective directories:
 mkdir -p ~/runners/claude-runner ~/runners/codex-runner
 # Write the appropriate runner key to each directory's key file and chmod 600 both files.
 
-agentctl runner --hub http://hub:7788 \
+zinta runner --hub http://hub:7788 \
     --data-dir ~/runners/claude-runner --name claude-runner &
-agentctl runner --hub http://hub:7788 \
+zinta runner --hub http://hub:7788 \
     --data-dir ~/runners/codex-runner --name codex-runner &
 
-agentctl register my-claude --type claudecode \
+zinta register my-claude --type claudecode \
     --config binary=claude --workdir /home/alice/proj \
     --runner-dir ~/runners/claude-runner
 
-agentctl register my-codex --type codex \
+zinta register my-codex --type codex \
     --config binary=codex --workdir /home/alice/proj \
     --runner-dir ~/runners/codex-runner
 ```

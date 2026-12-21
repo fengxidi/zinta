@@ -13,13 +13,13 @@ import (
 	"testing"
 	"time"
 
-	_ "agentregistry/internal/adapter/mock"
-	"agentregistry/internal/auth"
-	"agentregistry/internal/chatrunner"
-	"agentregistry/internal/hubws"
-	"agentregistry/internal/protocol"
-	"agentregistry/internal/runner"
-	"agentregistry/internal/store"
+	_ "zinta/internal/adapter/mock"
+	"zinta/internal/auth"
+	"zinta/internal/chatrunner"
+	"zinta/internal/hubws"
+	"zinta/internal/protocol"
+	"zinta/internal/runner"
+	"zinta/internal/store"
 )
 
 // Exercise real REST, websocket capability negotiation, scheduler and Runner.

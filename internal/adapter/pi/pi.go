@@ -20,8 +20,8 @@ import (
 	"syscall"
 	"time"
 
-	"agentregistry/internal/adapter"
-	"agentregistry/internal/protocol"
+	"zinta/internal/adapter"
+	"zinta/internal/protocol"
 )
 
 //go:embed mcp_extension.js
@@ -161,7 +161,7 @@ func (d *driver) ChatStream(ctx context.Context, cfg adapter.Config, req adapter
 
 	cmd := exec.CommandContext(ctx, bin, d.buildArgsWithExtension(cfg, req, extensionPath)...)
 	if extensionPath != "" {
-		cmd.Env = adapter.EnvWithValue(os.Environ(), "AGENT_REGISTRY_MCP_URL", req.MCP.URL)
+		cmd.Env = adapter.EnvWithValue(os.Environ(), "ZINTA_MCP_URL", req.MCP.URL)
 		cmd.Env = adapter.EnvWithValue(cmd.Env, adapter.MCPTokenEnv, req.MCP.Token)
 		cmd.Env = adapter.EnvWithValue(cmd.Env, adapter.MCPAgentIDEnv, req.MCP.AgentID)
 	}
@@ -203,7 +203,7 @@ func (d *driver) buildArgs(cfg adapter.Config, req adapter.ChatRequest) []string
 }
 
 func writeMCPExtension() (string, error) {
-	f, err := os.CreateTemp("", "agent-registry-pi-mcp-*.js")
+	f, err := os.CreateTemp("", "zinta-pi-mcp-*.js")
 	if err != nil {
 		return "", fmt.Errorf("pi: create MCP extension: %w", err)
 	}

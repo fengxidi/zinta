@@ -1,8 +1,6 @@
 package chatrunner
 
 import (
-	"agentregistry/internal/auth"
-	"agentregistry/internal/hubws"
 	"context"
 	"errors"
 	"fmt"
@@ -12,9 +10,11 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"zinta/internal/auth"
+	"zinta/internal/hubws"
 
-	"agentregistry/internal/protocol"
-	"agentregistry/internal/store"
+	"zinta/internal/protocol"
+	"zinta/internal/store"
 )
 
 // Embedding Store makes any unexpected method call fail. These rejections

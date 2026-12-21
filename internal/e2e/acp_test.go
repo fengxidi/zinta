@@ -7,8 +7,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"agentregistry/internal/client"
-	"agentregistry/internal/protocol"
+	"zinta/internal/client"
+	"zinta/internal/protocol"
 )
 
 // fakeACPAgent is a minimal Agent Client Protocol agent (JSON-RPC over stdio).

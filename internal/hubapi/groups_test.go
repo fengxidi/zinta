@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"agentregistry/internal/protocol"
+	"zinta/internal/protocol"
 )
 
 func groupRequest(s *Server, token, method, path, body string) *httptest.ResponseRecorder {

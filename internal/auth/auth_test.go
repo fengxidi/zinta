@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	"agentregistry/internal/protocol"
+	"zinta/internal/protocol"
 )
 
 func TestTokenRoundTrip(t *testing.T) {

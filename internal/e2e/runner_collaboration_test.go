@@ -10,9 +10,9 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"agentregistry/internal/adapter"
-	"agentregistry/internal/client"
-	"agentregistry/internal/protocol"
+	"zinta/internal/adapter"
+	"zinta/internal/client"
+	"zinta/internal/protocol"
 )
 
 // The test adapter replaces an external model process, leaving MCP, Hub,

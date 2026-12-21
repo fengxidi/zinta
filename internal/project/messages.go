@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"strings"
 
-	"agentregistry/internal/protocol"
+	"zinta/internal/protocol"
 )
 
 func (s *Service) appendMessage(r *protocol.ProjectRequirement, fromRole, fromAgentID, toRole, toAgentID, taskID, content string) {

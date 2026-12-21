@@ -10,19 +10,19 @@ import (
 
 	_ "github.com/go-sql-driver/mysql"
 
-	"agentregistry/internal/protocol"
-	"agentregistry/internal/store"
+	"zinta/internal/protocol"
+	"zinta/internal/store"
 )
 
 // newTestMySQL opens the real MySQL store and wipes every table.
 //
-// The test is skipped unless AGENTREGISTRY_TEST_MYSQL_DSN is set, and the DSN
+// The test is skipped unless ZINTA_TEST_MYSQL_DSN is set, and the DSN
 // MUST point at a scratch database: the test deletes all rows it finds.
 func newTestMySQL(t *testing.T) (*store.MySQL, *sql.DB, context.Context) {
 	t.Helper()
-	dsn := os.Getenv("AGENTREGISTRY_TEST_MYSQL_DSN")
+	dsn := os.Getenv("ZINTA_TEST_MYSQL_DSN")
 	if dsn == "" {
-		t.Skip("AGENTREGISTRY_TEST_MYSQL_DSN not set; skipping MySQL integration test (point it at a scratch database)")
+		t.Skip("ZINTA_TEST_MYSQL_DSN not set; skipping MySQL integration test (point it at a scratch database)")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	t.Cleanup(cancel)

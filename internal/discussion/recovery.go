@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 
-	"agentregistry/internal/protocol"
+	"zinta/internal/protocol"
 )
 
 // Recover runs once at startup after FailInterruptedTurns, before serving requests.

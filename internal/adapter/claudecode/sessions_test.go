@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"agentregistry/internal/adapter"
-	"agentregistry/internal/protocol"
+	"zinta/internal/adapter"
+	"zinta/internal/protocol"
 )
 
 func TestNativeClaudeSessions(t *testing.T) {

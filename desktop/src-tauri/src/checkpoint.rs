@@ -258,7 +258,7 @@ mod tests {
     #[test]
     fn checkpoint_restores_dirty_clean_and_new_files() {
         let root = std::env::temp_dir().join(format!(
-            "agent-registry-checkpoint-{}",
+            "zinta-checkpoint-{}",
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .unwrap()

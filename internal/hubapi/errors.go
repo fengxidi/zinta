@@ -6,7 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 
-	"agentregistry/internal/protocol"
+	"zinta/internal/protocol"
 )
 
 // statusFor maps a wire error code to its HTTP status (design §7.1.4).

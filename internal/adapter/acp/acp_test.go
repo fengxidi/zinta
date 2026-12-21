@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"agentregistry/internal/adapter"
-	"agentregistry/internal/protocol"
+	"zinta/internal/adapter"
+	"zinta/internal/protocol"
 )
 
 // fakeAgent is a minimal ACP agent: JSON-RPC over stdio. The optional first
@@ -141,8 +141,8 @@ while True:
     elif method == "session/new":
         servers = (msg.get("params") or {}).get("mcpServers") or []
         mcp_seen = any(
-            s.get("name") == "agent-registry" and s.get("type") == "http" and s.get("url")
-            and any(h.get("name") == "X-Agent-Registry-Agent-ID" and h.get("value") == "ag-self"
+            s.get("name") == "zinta" and s.get("type") == "http" and s.get("url")
+            and any(h.get("name") == "X-Zinta-Agent-ID" and h.get("value") == "ag-self"
                     for h in (s.get("headers") or []))
             for s in servers
         )

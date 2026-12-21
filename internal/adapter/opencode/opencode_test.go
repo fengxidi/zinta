@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"agentregistry/internal/adapter"
-	"agentregistry/internal/protocol"
+	"zinta/internal/adapter"
+	"zinta/internal/protocol"
 )
 
 func TestParseLine(t *testing.T) {
@@ -225,7 +225,7 @@ func TestRegistryMCPConfig(t *testing.T) {
 	if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
 		t.Fatal(err)
 	}
-	server := cfg.MCP["agent-registry"]
+	server := cfg.MCP["zinta"]
 	if server.Type != "remote" || server.URL != "https://hub.example/mcp" || !server.Enabled ||
 		server.Headers["Authorization"] != "Bearer secret" || server.Headers[protocol.MCPAgentIDHeader] != "ag-self" {
 		t.Fatalf("mcp config = %+v", server)

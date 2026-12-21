@@ -109,7 +109,7 @@ export function WorkspaceInspector({
   const [projectFileError, setProjectFileError] = useState<string | null>(null)
   const [projectLoadedFor, setProjectLoadedFor] = useState('')
   const [explorerWidth, setExplorerWidth] = useState(() => {
-    const stored = Number(window.localStorage.getItem('agent-registry.desktop.workspace.explorer-width'))
+    const stored = Number(window.localStorage.getItem('zinta.desktop.workspace.explorer-width'))
     return clampExplorerWidth(Number.isFinite(stored) && stored > 0 ? stored : 220)
   })
   const projectFileRequest = useRef(0)
@@ -144,7 +144,7 @@ export function WorkspaceInspector({
   }, [files])
 
   useEffect(() => {
-    window.localStorage.setItem('agent-registry.desktop.workspace.explorer-width', String(Math.round(explorerWidth)))
+    window.localStorage.setItem('zinta.desktop.workspace.explorer-width', String(Math.round(explorerWidth)))
   }, [explorerWidth])
 
   useEffect(() => {

@@ -8,9 +8,9 @@ import (
 	"strconv"
 	"time"
 
-	"agentregistry/internal/discussion"
-	"agentregistry/internal/protocol"
-	"agentregistry/internal/store"
+	"zinta/internal/discussion"
+	"zinta/internal/protocol"
+	"zinta/internal/store"
 )
 
 // RecoverDiscussions must run after the store has settled interrupted turns.

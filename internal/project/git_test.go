@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"agentregistry/internal/protocol"
+	"zinta/internal/protocol"
 )
 
 func testGit(t *testing.T, dir string, args ...string) string {

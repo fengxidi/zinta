@@ -1,4 +1,4 @@
-// Package desktop implements the Go sidecar used by the Agent Registry desktop
+// Package desktop implements the Go sidecar used by the Zinta desktop
 // application. It starts either a complete local Hub+Runner service or a
 // Runner connected to a remote Hub.
 package desktop

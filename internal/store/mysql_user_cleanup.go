@@ -1,8 +1,8 @@
 package store
 
 import (
-	"agentregistry/internal/protocol"
 	"gorm.io/gorm"
+	"zinta/internal/protocol"
 )
 
 // deleteUserChildren mirrors MemStore even on databases created by AutoMigrate,

@@ -28,8 +28,8 @@ const authed = ref(!!getToken())
 const isAdmin = ref(false)
 const adminChecked = ref(false)
 const hubHost = location.host
-const userName = ref(localStorage.getItem('agent_registry_user') || '')
-const userId = ref(localStorage.getItem('agent_registry_user_id') || '')
+const userName = ref(localStorage.getItem('zinta_user') || '')
+const userId = ref(localStorage.getItem('zinta_user_id') || '')
 
 /* ---------- hash 路由(VIEWS 必须先于 view 初始化声明,避免 TDZ) ---------- */
 const VIEWS = {
@@ -114,8 +114,8 @@ async function loadUserName() {
     const me = await fetchMe()
     userName.value = me.name || ''
     userId.value = me.id || ''
-    if (userName.value) localStorage.setItem('agent_registry_user', userName.value)
-    if (userId.value) localStorage.setItem('agent_registry_user_id', userId.value)
+    if (userName.value) localStorage.setItem('zinta_user', userName.value)
+    if (userId.value) localStorage.setItem('zinta_user_id', userId.value)
   } catch {
     // best effort
   }
@@ -123,8 +123,8 @@ async function loadUserName() {
 
 function logout() {
   clearToken()
-  localStorage.removeItem('agent_registry_user')
-  localStorage.removeItem('agent_registry_user_id')
+  localStorage.removeItem('zinta_user')
+  localStorage.removeItem('zinta_user_id')
   userName.value = ''
   userId.value = ''
   authed.value = false
@@ -143,7 +143,7 @@ async function handleOAuthCallback() {
     const res = await api('/api/v1/auth/exchange', { method: 'POST', body: { code: m[1] } })
     setToken(res.token)
     userName.value = (res.user && res.user.name) || ''
-    if (userName.value) localStorage.setItem('agent_registry_user', userName.value)
+    if (userName.value) localStorage.setItem('zinta_user', userName.value)
     location.hash = '#/overview' // 清掉 URL 里的一次性 code
     view.value = 'overview'
     authed.value = true

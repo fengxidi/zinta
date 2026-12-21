@@ -12,10 +12,10 @@ import (
 	"testing"
 	"time"
 
-	"agentregistry/internal/chatrunner"
-	"agentregistry/internal/project"
-	"agentregistry/internal/protocol"
-	"agentregistry/internal/store"
+	"zinta/internal/chatrunner"
+	"zinta/internal/project"
+	"zinta/internal/protocol"
+	"zinta/internal/store"
 )
 
 func projectRequest(s *Server, token, method, path, body string) *httptest.ResponseRecorder {

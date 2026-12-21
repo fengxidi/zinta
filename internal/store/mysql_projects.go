@@ -5,9 +5,9 @@ import (
 	"errors"
 	"fmt"
 
-	"agentregistry/internal/protocol"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
+	"zinta/internal/protocol"
 )
 
 func projectDBError(err error) error {

@@ -8,10 +8,10 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"agentregistry/internal/auth"
-	"agentregistry/internal/chatrunner"
-	"agentregistry/internal/protocol"
-	"agentregistry/internal/store"
+	"zinta/internal/auth"
+	"zinta/internal/chatrunner"
+	"zinta/internal/protocol"
+	"zinta/internal/store"
 )
 
 const (

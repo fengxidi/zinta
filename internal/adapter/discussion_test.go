@@ -1,10 +1,10 @@
 package adapter
 
 import (
-	"agentregistry/internal/protocol"
 	"reflect"
 	"strings"
 	"testing"
+	"zinta/internal/protocol"
 )
 
 func TestDiscussionSupport(t *testing.T) {

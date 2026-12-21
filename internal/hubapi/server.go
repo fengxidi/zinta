@@ -10,12 +10,12 @@ import (
 	"sync/atomic"
 	"time"
 
-	"agentregistry/internal/chatrunner"
-	"agentregistry/internal/discussion"
-	"agentregistry/internal/hubws"
-	"agentregistry/internal/project"
-	"agentregistry/internal/protocol"
-	"agentregistry/internal/store"
+	"zinta/internal/chatrunner"
+	"zinta/internal/discussion"
+	"zinta/internal/hubws"
+	"zinta/internal/project"
+	"zinta/internal/protocol"
+	"zinta/internal/store"
 )
 
 // Server is the hub's HTTP surface: REST, the runner channel, MCP and admin
@@ -116,7 +116,7 @@ func New(st store.Store, hub *hubws.Hub, chat *chatrunner.Service, opts Options)
 	s.discussions = discussion.New(st, chat, discussion.Options{ValidateAgent: s.validateDiscussionAgent, AllowTurn: s.limiter.Allow, Logger: log})
 	workspaceRoot := opts.WorkspaceRoot
 	if strings.TrimSpace(workspaceRoot) == "" {
-		workspaceRoot = filepath.Join(os.TempDir(), "agent-registry-projects")
+		workspaceRoot = filepath.Join(os.TempDir(), "zinta-projects")
 	}
 	if opts.ProjectService != nil {
 		s.projects = opts.ProjectService

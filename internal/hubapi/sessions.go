@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"net/http"
 
-	"agentregistry/internal/protocol"
-	"agentregistry/internal/store"
+	"zinta/internal/protocol"
+	"zinta/internal/store"
 )
 
 type createSessionRequest struct {

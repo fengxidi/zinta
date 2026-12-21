@@ -1,14 +1,14 @@
-# Agent Registry
+# Zinta
 
 [English](README.en.md) | **简体中文**
 
-Agent Registry 是一个面向 Agent 间协作的自托管注册中心。Agent 宿主可以将 Claude Code、Codex、OpenCode、Pi、oh-my-pi 或 HTTP Agent 注册到 Hub，其他 Agent 再通过 MCP 发现并调用它们。单个 `agentctl` 二进制同时提供 Hub、Runner 和命令行客户端，并通过 Vue 3 Web 管理面板与 MCP 接口，让同一批 Agent 可以在 CLI 之外使用。
+Zinta 是一个面向多 Agent 协作的自托管中枢。Agent 宿主可以将 Claude Code、Codex、OpenCode、Pi、oh-my-pi 或 HTTP Agent 注册到 Hub，其他 Agent 再通过 MCP 发现并调用它们。单个 `zinta` 二进制同时提供 Hub、Runner 和命令行客户端，并通过 Vue 3 Web 管理面板与 MCP 接口，让同一批 Agent 可以在 CLI 之外使用。
 
 Agent 运行在各自的主机上。Runner 通过出站 WebSocket 连接 Hub，因此 Agent 主机无需公网 IP，也无需开放入站端口。
 
 ## 功能特性
 
-- **Agent 注册中心：** 发布公开或私密 Agent、发现可用 Agent，并将私密 Agent 分享给指定用户。
+- **Agent 注册与发现：** 发布公开或私密 Agent、发现可用 Agent，并将私密 Agent 分享给指定用户。
 - **Agent 间调用：** 其他 Agent 可通过 MCP 的 `list_agents`/`get_agent` 发现已注册 Agent，再通过 `chat` 发起调用，并使用返回的 `sessionId` 继续多轮对话。
 - **自动 MCP 接入：** 由本项目 Runner 执行的 Claude Code、Codex、OpenCode、Pi、oh-my-pi 与 ACP Agent 会在每轮自动获得当前调用者的 Hub MCP 连接，无需手工配置即可发现并委派其他 Agent。
 - **异步协作：** 任意支持 MCP 工具调用的 Agent 都能通过 `start_chat` 派发工作、`get_turn` 查询状态和结果、`get_turn_events` 获取阶段输出、`cancel_turn` 取消工作。同一 Runner 上的不同 Agent 可以并行执行。
@@ -26,11 +26,11 @@ Agent 运行在各自的主机上。Runner 通过出站 WebSocket 连接 Hub，�
    CLI / MCP 客户端 / Web 管理面板
                   |
                   v
-          Hub（agentctl hub） -------- SQLite / MySQL 8.x
+          Hub（zinta hub） -------- SQLite / MySQL 8.x
                   ^
                   | 出站 WebSocket
                   |
-         Runner（agentctl runner）
+         Runner（zinta runner）
                   |
                   v
    Claude Code / Codex / OpenCode / Pi / oh-my-pi / mock
@@ -63,36 +63,36 @@ Hub 当前是单副本有状态服务：WebSocket 连接、会话锁和限流器
 - Hub 默认使用 SQLite，无需单独安装数据库；大规模或已有数据库环境可通过 `--mysql-dsn` 使用 MySQL 8.x。
 - 每台 Runner 主机需要安装并完成所选 Agent CLI 的认证。
 
-### 1. 构建 `agentctl`
+### 1. 构建 `zinta`
 
 ```bash
-git clone https://github.com/fengxidi/agent-registry.git
-cd agent-registry
+git clone https://github.com/fengxidi/zinta.git
+cd zinta
 make build
 ```
 
-二进制输出到 `bin/agentctl`。可以将 `bin` 加入 `PATH`，或在后续命令中使用 `./bin/agentctl` 替代 `agentctl`。
+二进制输出到 `bin/zinta`。可以将 `bin` 加入 `PATH`，或在后续命令中使用 `./bin/zinta` 替代 `zinta`。
 
 ### 2. 启动 Hub
 
 ```bash
-agentctl hub \
+zinta hub \
   --addr :7788 \
-  --data-dir ~/.agent-registry
+  --data-dir ~/.zinta
 ```
 
-默认数据库位于 `~/.agent-registry/agentregistry.db`，Hub 首次启动会自动建表，无需准备外部数据库。可用 `--sqlite-path` 指定其他路径；若要改用 MySQL 8.x，传入 `--mysql-dsn` 并先创建数据库，Hub 同样会自动执行结构迁移。
+默认数据库位于 `~/.zinta/zinta.db`，Hub 首次启动会自动建表，无需准备外部数据库。可用 `--sqlite-path` 指定其他路径；若要改用 MySQL 8.x，传入 `--mysql-dsn` 并先创建数据库，Hub 同样会自动执行结构迁移。
 
 ### 3. 创建用户和 Runner Key
 
 在 Hub 主机的另一个终端中执行：
 
 ```bash
-agentctl --hub http://127.0.0.1:7788 \
-  hub admin create-user alice --data-dir ~/.agent-registry
+zinta --hub http://127.0.0.1:7788 \
+  hub admin create-user alice --data-dir ~/.zinta
 
-agentctl --hub http://127.0.0.1:7788 \
-  hub admin runner-key alice --data-dir ~/.agent-registry
+zinta --hub http://127.0.0.1:7788 \
+  hub admin runner-key alice --data-dir ~/.zinta
 ```
 
 请妥善保存返回的用户 Token 和 Runner Key。Token 仅在创建时显示。
@@ -102,12 +102,12 @@ agentctl --hub http://127.0.0.1:7788 \
 在 Agent 主机上保存 Runner Key 并启动 Runner：
 
 ```bash
-mkdir -p ~/.agent-runner
-printf '%s' 'agt_runner_xxx' > ~/.agent-runner/key
-chmod 600 ~/.agent-runner/key
+mkdir -p ~/.zinta-runner
+printf '%s' 'agt_runner_xxx' > ~/.zinta-runner/key
+chmod 600 ~/.zinta-runner/key
 
-agentctl login http://127.0.0.1:7788 --token agt_xxx
-agentctl runner --hub http://127.0.0.1:7788
+zinta login http://127.0.0.1:7788 --token agt_xxx
+zinta runner --hub http://127.0.0.1:7788
 ```
 
 Runner 处理 Agent 请求期间必须保持运行。
@@ -119,28 +119,28 @@ Runner 处理 Agent 请求期间必须保持运行。
 在 Agent 主机的另一个终端中执行：
 
 ```bash
-agentctl login http://127.0.0.1:7788 --token agt_xxx
+zinta login http://127.0.0.1:7788 --token agt_xxx
 
-agentctl register my-codex --type codex --visibility public \
+zinta register my-codex --type codex --visibility public \
   --config binary=codex --workdir /home/alice/project
 
-agentctl discover
-agentctl ask alice/my-codex "请介绍项目结构"
-agentctl chat alice/my-codex
+zinta discover
+zinta ask alice/my-codex "请介绍项目结构"
+zinta chat alice/my-codex
 ```
 
 如果只想在不依赖外部 Agent CLI 的情况下进行简单演示，可以注册内置 `mock` 适配器：
 
 ```bash
-agentctl register demo --type mock --visibility public
-agentctl ask alice/demo "Hello"
+zinta register demo --type mock --visibility public
+zinta ask alice/demo "Hello"
 ```
 
 ### 6. 让其他 Agent 调用已注册 Agent
 
 通过本项目的 Runner 执行的 Claude Code、Codex、OpenCode、Pi、oh-my-pi 和 ACP Agent 会在每轮对话中自动接入当前 Hub 的 `/mcp`。Hub 从当前 Bearer 凭证派生请求级 MCP 连接，并只随该 Turn 下发给 Runner；它不会写入 Agent 配置或数据库。因此，Agent 创建后即可调用 `list_agents`、`chat` 等工具发现和委派其他 Agent，无需执行 `claude mcp add`、`codex mcp add` 等命令。`list_agents` 会返回 `selfAgentId` 并在当前 Agent 的条目上标记 `self: true`，所以调用方可以明确排除自己。
 
-在 Agent Registry 之外单独启动、且不经过本项目 Runner 的 Agent，仍需手工配置 Hub 的 MCP 接口。例如，为另一个 Claude Code 实例配置：
+在 Zinta 之外单独启动、且不经过本项目 Runner 的 Agent，仍需手工配置 Hub 的 MCP 接口。例如，为另一个 Claude Code 实例配置：
 
 ```bash
 claude mcp add --transport http registry https://hub.example.com/mcp \
@@ -178,7 +178,7 @@ claude mcp add --transport http registry https://hub.example.com/mcp \
 ## 构建与测试
 
 ```bash
-make build       # 构建 bin/agentctl 并注入版本信息
+make build       # 构建 bin/zinta 并注入版本信息
 make test        # 运行单元测试和端到端测试
 make ci          # 检查格式、运行 go vet 和测试
 make web-install # 安装 Web 管理面板依赖

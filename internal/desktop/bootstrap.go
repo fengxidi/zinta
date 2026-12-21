@@ -8,9 +8,9 @@ import (
 	"path/filepath"
 	"strings"
 
-	"agentregistry/internal/auth"
-	"agentregistry/internal/protocol"
-	"agentregistry/internal/store"
+	"zinta/internal/auth"
+	"zinta/internal/protocol"
+	"zinta/internal/store"
 )
 
 type localCredentials struct {

@@ -6,9 +6,9 @@ import (
 	"strings"
 	"time"
 
-	"agentregistry/internal/auth"
-	"agentregistry/internal/protocol"
-	"agentregistry/internal/store"
+	"zinta/internal/auth"
+	"zinta/internal/protocol"
+	"zinta/internal/store"
 )
 
 // ---- admin endpoints (admin-token only) ----

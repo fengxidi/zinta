@@ -17,7 +17,7 @@ import (
 
 	"gorm.io/plugin/dbresolver"
 
-	"agentregistry/internal/protocol"
+	"zinta/internal/protocol"
 )
 
 func newSession(db *gorm.DB, opts ...gen.DOOption) session {

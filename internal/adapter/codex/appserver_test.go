@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"agentregistry/internal/adapter"
-	"agentregistry/internal/protocol"
+	"zinta/internal/adapter"
+	"zinta/internal/protocol"
 )
 
 func TestAppServerApprovalRoundTrip(t *testing.T) {

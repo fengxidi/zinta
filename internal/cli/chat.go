@@ -14,8 +14,8 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"agentregistry/internal/client"
-	"agentregistry/internal/protocol"
+	"zinta/internal/client"
+	"zinta/internal/protocol"
 )
 
 // resolveAgentRef accepts "me/name", "owner/name" or "id:<agent-id>".
@@ -158,7 +158,7 @@ func (a *app) chatCmd() *cobra.Command {
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if !stdinIsTTY() {
-				return errors.New("chat needs an interactive terminal; use 'agentctl ask' for scripts")
+				return errors.New("chat needs an interactive terminal; use 'zinta ask' for scripts")
 			}
 			c, err := a.resolve()
 			if err != nil {

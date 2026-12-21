@@ -21,16 +21,16 @@ import { ChatView } from './ChatView'
 import { WorkspaceInspector } from './workspace/WorkspaceInspector'
 import { useAppStore } from '../store/useAppStore'
 
-const REPO_STORAGE_KEY = 'agent-registry.desktop.workspace.repo'
-const PROJECTS_STORAGE_KEY = 'agent-registry.desktop.workspace.projects'
-const RIGHT_PANEL_WIDTH_KEY = 'agent-registry.desktop.workspace.right-width'
-const RIGHT_PANEL_OPEN_KEY = 'agent-registry.desktop.workspace.right-open'
+const REPO_STORAGE_KEY = 'zinta.desktop.workspace.repo'
+const PROJECTS_STORAGE_KEY = 'zinta.desktop.workspace.projects'
+const RIGHT_PANEL_WIDTH_KEY = 'zinta.desktop.workspace.right-width'
+const RIGHT_PANEL_OPEN_KEY = 'zinta.desktop.workspace.right-open'
 const workspaceCache = new Map<string, GitWorkspace>()
 const workspaceDiffCache = new Map<string, GitDiffSnapshot>()
 const workspaceLoadedAt = new Map<string, number>()
 const WORKSPACE_CACHE_TTL_MS = 30_000
-const LEFT_PANEL_OPEN_KEY = 'agent-registry.desktop.workspace.left-open'
-const TURN_CHANGES_STORAGE_KEY = 'agent-registry.desktop.workspace.turn-changes'
+const LEFT_PANEL_OPEN_KEY = 'zinta.desktop.workspace.left-open'
+const TURN_CHANGES_STORAGE_KEY = 'zinta.desktop.workspace.turn-changes'
 
 interface WorkspaceViewProps {
   onQuickStart: (workdir: string) => void

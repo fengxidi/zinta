@@ -15,8 +15,8 @@ import (
 	"sync"
 	"time"
 
-	"agentregistry/internal/auth"
-	"agentregistry/internal/protocol"
+	"zinta/internal/auth"
+	"zinta/internal/protocol"
 )
 
 // Generic OAuth/OIDC layer shared by all providers (design documents:

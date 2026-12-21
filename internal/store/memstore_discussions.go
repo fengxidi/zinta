@@ -3,7 +3,7 @@ package store
 import (
 	"context"
 
-	"agentregistry/internal/protocol"
+	"zinta/internal/protocol"
 )
 
 func (m *MemStore) CreateGroup(_ context.Context, g protocol.GroupConversation) error {

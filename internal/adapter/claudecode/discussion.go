@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"agentregistry/internal/adapter"
+	"zinta/internal/adapter"
 )
 
 // The provider's CLI/headless docs specify that --tools does not disable MCP.

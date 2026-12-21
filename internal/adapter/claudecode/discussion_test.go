@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"agentregistry/internal/adapter"
-	"agentregistry/internal/protocol"
+	"zinta/internal/adapter"
+	"zinta/internal/protocol"
 )
 
 func TestDiscussionVersionSupported(t *testing.T) {

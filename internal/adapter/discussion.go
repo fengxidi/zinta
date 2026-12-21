@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"sort"
 
-	"agentregistry/internal/protocol"
+	"zinta/internal/protocol"
 )
 
 // DiscussionSupport is the static eligibility check shared by the API,

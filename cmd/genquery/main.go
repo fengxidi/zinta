@@ -3,7 +3,7 @@
 package main
 
 import (
-	"agentregistry/internal/protocol"
+	"zinta/internal/protocol"
 
 	"gorm.io/gen"
 )

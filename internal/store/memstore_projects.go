@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 
-	"agentregistry/internal/protocol"
+	"zinta/internal/protocol"
 )
 
 func (m *MemStore) CreateProjectGroup(_ context.Context, g protocol.ProjectGroup) error {

@@ -1,4 +1,4 @@
-# Agent 注册中心 — 技术设计文档 v2
+# Zinta — 技术设计文档 v2
 
 > 状态:待评审 v2.2 · 日期:2026-09-15
 > v2.3:重新将内嵌 SQLite 作为默认快速部署存储,同时保留 MySQL 8.x 作为可选生产存储;Store 接口与业务语义保持一致
@@ -9,7 +9,7 @@
 ## 0. 需求(重述)与可靠性依据
 
 **R1 跨机注册**:任何用户可把自己的 Agent(claude code / codex / opencode / openclaw 等,或自托管 HTTP agent)注册到中心;注册信息(名字、类型、描述、可见性)对所有用户可发现。
-**R2 CLI 消费**:用户通过 `agentctl` 查看注册中心的 Agent;本地 agent(如 claude code)也可通过 `agentctl` 访问/对话注册 Agent。
+**R2 CLI 消费**:用户通过 `zinta` 查看注册中心的 Agent;本地 agent(如 claude code)也可通过 `zinta` 访问/对话注册 Agent。
 **R3 MCP 消费**:注册中心对外暴露 **MCP server**(Streamable HTTP + Bearer),B 用户在自己机器上 `claude mcp add --transport http`,即可在自己的 claude code 会话里把 A 注册的 agent 当工具调用。
 **R4 可扩展**:新增一种 agent 支持 = 一个 adapter 包 + 一行 import(§6)。
 
@@ -26,7 +26,7 @@
 
 ## 1. 目标与非目标
 
-**目标**:§0 R1–R4;单二进制三模式(`agentctl hub|runner|cli`)可部署;Hub 默认用内嵌 SQLite 快速启动,也可配置 MySQL 8.x(§14.1);跨机调用走**反向通道**(agent 宿主侧无需开入站端口、无需公网 IP)。
+**目标**:§0 R1–R4;单二进制三模式(`zinta hub|runner|cli`)可部署;Hub 默认用内嵌 SQLite 快速启动,也可配置 MySQL 8.x(§14.1);跨机调用走**反向通道**(agent 宿主侧无需开入站端口、无需公网 IP)。
 
 **非目标(v1 明确不做)**
 
@@ -41,12 +41,12 @@
 ```
             用户 B 机器                                    Hub(中心服务,公网)                  用户 A 机器
  ┌─────────────────────────┐                 ┌───────────────────────────────┐        ┌──────────────────────────┐
- │ claude code ──MCP──┐    │                 │ hub agentctl hub --addr :7788 │        │ runner agentctl runner    │
+ │ claude code ──MCP──┐    │                 │ hub zinta hub --addr :7788 │        │ runner zinta runner    │
  │                    ▼    │   HTTPS/JSON+NDJSON│  ├─ api      REST /api/v1     │        │   --hub https://hub:7788  │
- │ agentctl chat/ask ──►───┼────────────────►│  ├─ mcp      /mcp (Streamable) │        │   (本机可: claude,        │
+ │ zinta chat/ask ──►───┼────────────────►│  ├─ mcp      /mcp (Streamable) │        │   (本机可: claude,        │
  │   (Bearer token)   ╌╌╄╡ │                 │  ├─ ws       /ws/runner 反向通道│◄╌╌╌╌╌╌╌│    opencode… adapters)    │
  └─────────────────────────┘   B 也可自跑     │  ├─ registry Store(SQLite/MySQL)│  单条WS │   config/密钥全留本机     │
-                          agentctl hub(自用) │  ├─ router   turn 调度/超时     │  出站   │   adapter 执行 + 事件回传  │
+                          zinta hub(自用) │  ├─ router   turn 调度/超时     │  出站   │   adapter 执行 + 事件回传  │
                                              │  └─ auth/audit                │        └──────────────────────────┘
                                              └───────────────────────────────┘
 ```
@@ -57,13 +57,13 @@
 | ------------ | ------------------------------ | ----------------------------------------------------------------------------------------------------------------------- |
 | **hub**      | 一台中心服务器(或某用户自托管) | REST API、MCP server、WS 接入、注册表/会话存储、鉴权、审计、turn 路由与超时兜底                                         |
 | **runner**   | Agent 宿主(A)机器              | 持本机凭证连 hub(**纯出站**,无需公网 IP/开端口);接收 turn → 本机 adapter 执行(claude 子进程)→ 事件流回传;心跳与断线重连 |
-| **agentctl** | 任意用户机器                   | CLI:注册/发现/对话(REST);同时是 hub/runner 的入口二进制                                                                 |
+| **zinta** | 任意用户机器                   | CLI:注册/发现/对话(REST);同时是 hub/runner 的入口二进制                                                                 |
 
 **关键决策**
 
 - **D1 注册 = "agent 描述(明文,中心存储)+ 宿主凭证 + adapter 配置(密文,仅宿主可解)"三段式。** claude code 这类 agent 没有 server 形态,不可能"自己来注册并接收请求";但其宿主的 `runner` 可以。注册动作经 CLI 完成,agent 本体零改造。openclaw 这类**已有 HTTP server** 的 agent 则注册 `http` 直连记录(§6.5),无 runner、无 WS。
 - **D2 反向通道(WS)而非入站回调。** A 暴露入站端口给中心服务调用的网络/安全成本远高于一条出站 WS(同 CI runner、kubectl exec 类模式)。协议细节见 §7:认证后**复用单条 WS**,每个 turn 一个子流;事件语义与 adapter.Event 一一对应(§6.1),hub 侧对 B 呈现的 NDJSON 与 runner 本地执行(自托管场景)**走同一渲染代码**。
-- **D3 MCP server 直接挂在 hub 上**(`https://hub/mcp`,Streamable HTTP),B 用 `claude mcp add --transport http registry https://hub:7788/mcp --header "Authorization: Bearer <token>"` 即可。B 的 claude 会话里每个"对 B 可见且 online"的 agent 自动呈现为一个 MCP tool;`chat` tool 带 `sessionId` 入参实现多轮。不强制 B 装 agentctl(§8 详设)。
+- **D3 MCP server 直接挂在 hub 上**(`https://hub/mcp`,Streamable HTTP),B 用 `claude mcp add --transport http registry https://hub:7788/mcp --header "Authorization: Bearer <token>"` 即可。B 的 claude 会话里每个"对 B 可见且 online"的 agent 自动呈现为一个 MCP tool;`chat` tool 带 `sessionId` 入参实现多轮。不强制 B 装 zinta(§8 详设)。
 - **D4 Hub 通过 `Store` 接口持久化:默认使用纯 Go 内嵌 SQLite,零外部依赖即可部署;需要更高并发、既有数据库或集中备份时可通过 `--mysql-dsn` 切换 MySQL 8.x。** 两种 SQL Store 共用领域模型与语义;单测仍可用 `memstore`(§10)。SQLite 只支持本设计的单 Hub 实例,不支持把同一数据库文件挂到多个 Hub 进程。
 - **D5 adapter 接口是系统稳定扩展点(§6),但 ChatStream 执行位置在 runner。** hub 对 agent 类型完全无感知——它只路由 `ExecuteTurn` RPC。
 
@@ -153,19 +153,19 @@ audit_log: id, at, userId, action(register|unregister|chat|turn_error|mcp_tool_c
 ### 3.5 Hub 持久化布局
 
 ```
-~/.agent-registry/
-├── agentregistry.db # 默认 SQLite 数据库
+~/.zinta/
+├── zinta.db # 默认 SQLite 数据库
 ├── hub.log
 └── admin-token      # bootstrap 首次生成,0600
 ```
 
-业务数据默认存 `<data-dir>/agentregistry.db`(SQLite);配置 `--mysql-dsn` 时改存 MySQL。`--data-dir` 始终承载 admin token 等本机文件。
+业务数据默认存 `<data-dir>/zinta.db`(SQLite);配置 `--mysql-dsn` 时改存 MySQL。`--data-dir` 始终承载 admin token 等本机文件。
 
-Runner 本地:`~/.agent-runner/{runner.json(实例id/凭证), runner.log}`。
+Runner 本地:`~/.zinta-runner/{runner.json(实例id/凭证), runner.log}`。
 
 ### 3.6 SQL schema(MySQL DDL;SQLite 使用相同模型)
 
-MySQL DSN 示例:`user:pass@tcp(mysql:3306)/agentregistry?parseTime=true&loc=UTC&charset=utf8mb4&timeout=5s`;连接池 `SetMaxOpenConns(20)/SetMaxIdleConns(10)/SetConnMaxLifetime(5m)`。SQLite 默认启用 WAL、`busy_timeout=5000`、`synchronous=NORMAL` 与 immediate transaction。两者均由 GORM 在启动时 AutoMigrate 同一组模型、重复启动幂等;ID 为 `crypto/rand` 随机 + 类型前缀(`u-`/`k-`/`ag-`/`cs-`/`tn-`)。
+MySQL DSN 示例:`user:pass@tcp(mysql:3306)/zinta?parseTime=true&loc=UTC&charset=utf8mb4&timeout=5s`;连接池 `SetMaxOpenConns(20)/SetMaxIdleConns(10)/SetConnMaxLifetime(5m)`。SQLite 默认启用 WAL、`busy_timeout=5000`、`synchronous=NORMAL` 与 immediate transaction。两者均由 GORM 在启动时 AutoMigrate 同一组模型、重复启动幂等;ID 为 `crypto/rand` 随机 + 类型前缀(`u-`/`k-`/`ag-`/`cs-`/`tn-`)。
 
 ```sql
 -- MySQL 8.x / InnoDB / utf8mb4;时间列 DATETIME(3),统一按 UTC 读写
@@ -346,7 +346,7 @@ runner start ──► dial wss://hub/ws/runner (Bearer runner-key)
    └─ 退出:上报 graceful shutdown,hub 置其 agents offline
 ```
 
-- **runner-key**:注册中心为"一台宿主"发的凭证(`agentctl hub admin runner-key` 生成,或 v1.1 runner 自助注册),与用户 key 同表不同 scope(`scope=runner`),只能访问 `owner=该key用户` 的 agent 的 turn 流,不能查列表/注册 —— 最小权限。
+- **runner-key**:注册中心为"一台宿主"发的凭证(`zinta hub admin runner-key` 生成,或 v1.1 runner 自助注册),与用户 key 同表不同 scope(`scope=runner`),只能访问 `owner=该key用户` 的 agent 的 turn 流,不能查列表/注册 —— 最小权限。
 - 一台 runner 驱动多台机器上的多个同/异 type agent(本机有什么 adapter binary 就 claim 什么);**同一 agent 只允许一条有效连接**(后连接顶前连接,前者收 `replaced` 帧),防脑裂。
 
 ## 5. 消费路径详解(响应 R2/R3)
@@ -354,11 +354,11 @@ runner start ──► dial wss://hub/ws/runner (Bearer runner-key)
 ### 5.1 用户 B 用 CLI
 
 ```
-agentctl login https://hub:7788 --token agt_xxx          # 存 ~/.agentctl/credentials
-agentctl discover                                         # = GET /agents(全员),table 展示 online/类型/owner
-agentctl ask pony/claude-main "这个报错可能原因?"           # POST /agents/{id}/messages → NDJSON 流打印
-agentctl chat pony/claude-main                            # REPL:多轮(/sessions 列历史、/new、/exit、Ctrl-C 中断 turn)
-agentctl unregister my-agent --force
+zinta login https://hub:7788 --token agt_xxx          # 存 ~/.zinta/credentials
+zinta discover                                         # = GET /agents(全员),table 展示 online/类型/owner
+zinta ask pony/claude-main "这个报错可能原因?"           # POST /agents/{id}/messages → NDJSON 流打印
+zinta chat pony/claude-main                            # REPL:多轮(/sessions 列历史、/new、/exit、Ctrl-C 中断 turn)
+zinta unregister my-agent --force
 ```
 
 ### 5.2 用户 B 用 MCP(在 B 的 claude code 里)
@@ -375,15 +375,15 @@ MCP 层与 REST 层共用同一鉴权/限流/审计中间件;`chat` tool 的 `se
 
 ### 5.3 本地 agent 经 CLI 访问注册中心(原始需求句)
 
-claude code(B 侧)在会话中 exec `agentctl ask --json pony/xxx` 亦可 —— 与 5.2 等价的两条实现;MCP 是推荐路径(结构化、免子进程),CLI 是兜底(脚本/CI)。两条路径在协议层同构,设计文档不区分实现。
+claude code(B 侧)在会话中 exec `zinta ask --json pony/xxx` 亦可 —— 与 5.2 等价的两条实现;MCP 是推荐路径(结构化、免子进程),CLI 是兜底(脚本/CI)。两条路径在协议层同构,设计文档不区分实现。
 
 ### 5.4 CLI 命令全景与输出约定
 
 ```
-agentctl [--hub URL] [--json] [--debug] <command>
+zinta [--hub URL] [--json] [--debug] <command>
 
 # 凭证与发现(B 视角)
-login <hubUrl> --token agt_xxx     # 校验并写 ~/.agentctl/config.json(0600)
+login <hubUrl> --token agt_xxx     # 校验并写 ~/.zinta/config.json(0600)
 logout
 discover [--owner pony] [--type claudecode] [--status online] [--all]
 ask <owner/name> <prompt...> [--session cs-…]          # 单轮,流式打印
@@ -408,9 +408,9 @@ runner --hub <url> --key-file <path>
 **通用约定**
 
 - 默认输出人类可读 table(状态着色);`--json` 输出机器可读。`ask` 默认流式渲染 text 事件,stdout 非 TTY 时自动退化为 NDJSON 逐行(管道友好)。
-- stdout 只放数据,stderr 放日志与错误(`agentctl: <code>: <message>`)。
+- stdout 只放数据,stderr 放日志与错误(`zinta: <code>: <message>`)。
 - 退出码:`0` 成功;`1` 通用错误;`2` 用法错误;`3` 未认证;`4` 不存在;`5` 冲突(busy/409);`6` agent 离线;`7` 超时;`8` 限流。
-- 本地配置 `~/.agentctl/config.json`(0600):`{"hub":"https://…","token":"agt_…"}`;v1 单 hub。优先级 **flag > 环境变量(`AGENTCTL_HUB`/`AGENTCTL_TOKEN`)> 配置文件**。
+- 本地配置 `~/.zinta/config.json`(0600):`{"hub":"https://…","token":"agt_…"}`;v1 单 hub。优先级 **flag > 环境变量(`ZINTA_HUB`/`ZINTA_TOKEN`)> 配置文件**。
 
 ## 6. Adapter 接口(系统稳定扩展点,响应 R4)
 
@@ -473,15 +473,15 @@ type Factory func(cfg Config) (Driver, error)
 func Register(typeName string, f Factory)      // called from init; panics on duplicate
 func Open(typeName string, cfg Config) (Driver, error) // ErrUnknownType for unregistered
 
-// cmd/agentctl/main.go —— 新增类型时唯一要改的行:
+// cmd/zinta/main.go —— 新增类型时唯一要改的行:
 import (
-    _ "agentregistry/internal/adapter/mock"
-    _ "agentregistry/internal/adapter/claudecode"
-    _ "agentregistry/internal/adapter/codex"
-    _ "agentregistry/internal/adapter/opencode"
-    _ "agentregistry/internal/adapter/pi"
-    _ "agentregistry/internal/adapter/omp"
-    _ "agentregistry/internal/adapter/http"
+    _ "zinta/internal/adapter/mock"
+    _ "zinta/internal/adapter/claudecode"
+    _ "zinta/internal/adapter/codex"
+    _ "zinta/internal/adapter/opencode"
+    _ "zinta/internal/adapter/pi"
+    _ "zinta/internal/adapter/omp"
+    _ "zinta/internal/adapter/http"
 )
 ```
 
@@ -533,7 +533,7 @@ import (
 
 ### 6.10 新 agent 接入手册(README 将原文收录)
 
-> 支持一个新的 headless CLI agent(aider、goose、openclaw-CLI…):① 新建 `internal/adapter/<name>/`,实现 5 个方法,核心工作只有"命令拼装 + 输出→Event 纯函数解析器";② golden 样本单测;③ 本地 `agentctl hub`(自用)+ `agentctl runner` + `agentctl chat self/<name>` 冒烟;④ 提 PR:一个新包 + main.go 一行 import。**其余系统组件零改动**。
+> 支持一个新的 headless CLI agent(aider、goose、openclaw-CLI…):① 新建 `internal/adapter/<name>/`,实现 5 个方法,核心工作只有"命令拼装 + 输出→Event 纯函数解析器";② golden 样本单测;③ 本地 `zinta hub`(自用)+ `zinta runner` + `zinta chat self/<name>` 冒烟;④ 提 PR:一个新包 + main.go 一行 import。**其余系统组件零改动**。
 
 ## 7. 协议
 
@@ -637,7 +637,7 @@ POST /api/v1/agents/ag-k3f9d2/messages
 
 #### 7.1.9 会话生命周期:暂停与删除
 
-- **暂停 = `POST /sessions/{id}/close`**(owner):`status` 置 `closed`,会话与其 turn/事件仍可读、仍出现在会话列表(默认折叠);对已暂停会话续轮返回 409 `session_closed`。CLI 为 `agentctl sessions close`,Web 会话列表的 ⏸ 按钮走此接口。
+- **暂停 = `POST /sessions/{id}/close`**(owner):`status` 置 `closed`,会话与其 turn/事件仍可读、仍出现在会话列表(默认折叠);对已暂停会话续轮返回 409 `session_closed`。CLI 为 `zinta sessions close`,Web 会话列表的 ⏸ 按钮走此接口。
 - **删除 = `DELETE /sessions/{id}`**(owner,破坏性):同一事务内按 `turn_events → turns → sessions` 顺序删除(SQL Store 不依赖外键,手工级联;MemStore 同语义)。删除后 `GET /sessions/{id}`、`GET /turns/{id}` 及其事件回放均为 404;审计写 `session_deleted`(meta 带 agent id)。
 - **运行中拒删**:hub 的 `chatrunner` 进程内 busy 表是单副本 hub 的权威判据,有 turn 运行时返回 409 `busy`,提示先调 `POST /turns/{id}/cancel` 停止再删,避免转录写到一半被清掉。
 - **兼容性**:旧的 `DELETE /sessions/{id}` 语义从"关闭"改为"删除",关闭迁移到 `POST /sessions/{id}/close`;管理台与 CLI 已同步(`sessions close` = 暂停,新增 `sessions delete`)。
@@ -682,7 +682,7 @@ POST /api/v1/agents/ag-k3f9d2/messages
 
 - **客户端取舍**:CLI/控制台/MCP 消费者先读 `capabilities`,字段为 false 就不调用对应端点(而不是靠版本猜测);`oauth` 随配置的登录提供方动态变化。
 - **runner 侧**:`welcome` 帧同时携带 `serverVersion`、`protocolVersion` 与同一份 `caps`;runner 发现 hub 协议号更高时记录"升级 runner"告警,但仍按已知能力工作。协议号比较只做**告警**不做拒绝——新增字段必须向后兼容,真正的行为差异一律由 capabilities 表达。
-- **二进制版本唯一来源**:`protocol.Version`(ldflags 注入),`/healthz?verbose=1`、`/meta`、MCP server 的 version 字段与 `agentctl version` 共用。
+- **二进制版本唯一来源**:`protocol.Version`(ldflags 注入),`/healthz?verbose=1`、`/meta`、MCP server 的 version 字段与 `zinta version` 共用。
 
 ### 7.2 WS 反向通道(`/ws/runner`,Bearer runner-key)
 
@@ -774,15 +774,15 @@ type RunnerMetrics struct {
 ### 7.3 注册流(A 首次挂 claude 上中心)
 
 ```
-A: agentctl login <hub> --token …            # 用户 key(注册写入用)
-A: agentctl runner --hub <hub> --key-file …  # runner-key(通道用),连上即 Online
-A: agentctl register my-claude --type claudecode --visibility public --desc "编码助手"
+A: zinta login <hub> --token …            # 用户 key(注册写入用)
+A: zinta runner --hub <hub> --key-file …  # runner-key(通道用),连上即 Online
+A: zinta register my-claude --type claudecode --visibility public --desc "编码助手"
    ① CLI → control.sock op=check:runner 侧 adapter.Open+Validate+Detect,失败即在本地报错(不产生 hub 记录)
    ② CLI → POST /agents(用户 token,conn.native=cfg)→ 201 status=offline
    ③ CLI → control.sock op=reconcile → runner 拉取 owner=me 记录 → claim → status=online(通常 <1s)
 ```
 
-**本地控制通道**:runner 启动即监听 unix socket(默认 `~/.agent-runner/control.sock`,0600,JSON 行协议),供本机 CLI 做"执行前置校验"与"立即对账"(Windows 为非目标,§1):
+**本地控制通道**:runner 启动即监听 unix socket(默认 `~/.zinta-runner/control.sock`,0600,JSON 行协议),供本机 CLI 做"执行前置校验"与"立即对账"(Windows 为非目标,§1):
 
 | op | 请求 | 响应 |
 | ---- | ---- | ---- |
@@ -799,7 +799,7 @@ A: agentctl register my-claude --type claudecode --visibility public --desc "编
 ## 8. MCP Server(挂 hub)
 
 ```go
-s := mcp.NewServer(&mcp.Implementation{Name: "agent-registry", Version: ver}, nil)
+s := mcp.NewServer(&mcp.Implementation{Name: "zinta", Version: ver}, nil)
 mcp.AddTool(s, &mcp.Tool{Name: "list_agents", ...}, listAgents)   // 输出脱敏摘要,只读
 mcp.AddTool(s, &mcp.Tool{Name: "get_agent",   ...}, getAgent)     // 单个 agent 元数据,只读
 mcp.AddTool(s, &mcp.Tool{Name: "chat",        ...}, chatTool)     // {agent, prompt, sessionId?}
@@ -857,7 +857,7 @@ mux.Handle("/mcp", authMiddleware(h))     // 与 REST 同一 Bearer 中间件
 
 #### 8.1 工具范围(API key scope)
 
-- user key 可带 `scopes`(`api_keys.scopes` JSON 列;REST `POST /api/v1/api-keys` 的 `scopes` 字段、CLI `agentctl api-key create --scope`):
+- user key 可带 `scopes`(`api_keys.scopes` JSON 列;REST `POST /api/v1/api-keys` 的 `scopes` 字段、CLI `zinta api-key create --scope`):
   - `mcp:read`:`list_agents`、`get_agent`;
   - `mcp:chat`：`chat`、`start_chat`、`get_turn`、`get_turn_events`、`cancel_turn`。对话内容读取属于此范围，元数据只读 key 不获得对话访问权。
 - 空 `scopes` = **全量**(兼容旧 key;runner key 永不获得 MCP tool)。只签发 `mcp:read` 即为"只读 key":它能看注册表,但不能替调用者向任何 agent 发消息。
@@ -887,14 +887,14 @@ MCP 规范要求 HTTP 传输支持 OAuth;T3 Code 的 `/mcp` 就是"服务端即�
 
 1. REST 与 MCP 请求进入 `authUser` 后，从当前 `Authorization: Bearer <token>` 与对外 base URL 构造 `protocol.MCPBinding{URL:"<base>/mcp", Token:"<token>"}`。
 2. binding 经 `chatrunner.Request.MCP`、Runner WebSocket `execute` 帧（`mcpUrl` / `mcpToken` / `mcpAgentId`）传入 `adapter.ChatRequest.MCP`；`chatrunner` 把当前目标 Agent 的 ID 写成 `AgentID`，它只属于当前 Turn，不进入 Agent `conn.native`、数据库或持久化会话。
-3. 适配器把它作为**额外的**原生 MCP Server（固定名称 `agent-registry`）注入本轮进程：
-   - Claude Code：`--mcp-config=<JSON>`，header 使用 `${AGENT_REGISTRY_MCP_TOKEN}`，明文 Token 仅在子进程环境。
-   - Codex：`-c mcp_servers.agent-registry.url=...` 与 `bearer_token_env_var=AGENT_REGISTRY_MCP_TOKEN`。
+3. 适配器把它作为**额外的**原生 MCP Server（固定名称 `zinta`）注入本轮进程：
+   - Claude Code：`--mcp-config=<JSON>`，header 使用 `${ZINTA_MCP_TOKEN}`，明文 Token 仅在子进程环境。
+   - Codex：`-c mcp_servers.zinta.url=...` 与 `bearer_token_env_var=ZINTA_MCP_TOKEN`。
    - OpenCode：合并 `OPENCODE_CONFIG_CONTENT`；交互审批模式（ACP）通过 `session/new` 的 `mcpServers` 注入。
    - ACP：`session/new` / `session/load` 的 `mcpServers` 使用 `{type:"http", name, url, headers:[...]}`。
    - Pi：无内置 MCP，使用每轮 `0600` 临时扩展桥接 Streamable HTTP；Token 走环境变量，Turn 结束清理文件。
    - oh-my-pi：使用 `omp acp`，在 `session/new` / `session/load` 的 `mcpServers` 中注入 Registry HTTP Server；当前不读取或改写 OMP 本机 `mcp.json`。
-4. Adapter 在 Registry MCP 请求中附带 `X-Agent-Registry-Agent-ID: <AgentID>`。Hub 的 `list_agents` 用该 ID 返回顶层 `selfAgentId` 并在对应条目上设置 `self:true`，`get_agent` 也对自身返回 `self:true`；该头只用于识别，不参与授权，scope 仍由 Bearer Token 决定。
+4. Adapter 在 Registry MCP 请求中附带 `X-Zinta-Agent-ID: <AgentID>`。Hub 的 `list_agents` 用该 ID 返回顶层 `selfAgentId` 并在对应条目上设置 `self:true`，`get_agent` 也对自身返回 `self:true`；该头只用于识别，不参与授权，scope 仍由 Bearer Token 决定。
 5. 嵌套 MCP 调用继续转发当前请求的 binding，并对下游 Agent 重新写入其自身 ID，因此 A 委派 B、B 再发现 C 时 B 能识别自己，调用仍保持同一用户身份和 scope；Hub 不提升权限。REST 对话、MCP 对话、本地 Hub 与远程 Hub 复用同一链路。
 6. 直接连接 Hub、但不是由本项目 Runner 启动的外部 Agent 不受此注入影响，仍需按 §8 手工配置。
 
@@ -902,7 +902,7 @@ MCP 规范要求 HTTP 传输支持 OAuth;T3 Code 的 `/mcp` 就是"服务端即�
 
 ## 9. 安全模型
 
-- **信任根**:中心管理员可信(部署者即用户)。Bootstrap:首启生成 admin token;`agentctl hub admin create-user --name bob` 发 key;runner-key 挂用户下发放。无自助注册入口(P1:邀请制)。
+- **信任根**:中心管理员可信(部署者即用户)。Bootstrap:首启生成 admin token;`zinta hub admin create-user --name bob` 发 key;runner-key 挂用户下发放。无自助注册入口(P1:邀请制)。
 - **鉴权**:全端点 Bearer(token 哈希比对);`visibility=private` 仅 owner;MCP 同样走用户 token —— B 的 claude 能调什么 = B 的视角,越权即 403。
 - **跨机执行信任(本设计最大的新风险面)**:B 的 prompt 在 A 的机器上执行、A 的 agent 可能有工具/文件系统权限。**v1 立场:public agent 的 owner 是"自愿公开算力/会话"语义**,与"公开 SSH 账号"同级;缓释:审计(turn 摘要+计数)、rate limit(每用户每分钟 N turn,可配)、超时强杀、`--visibility private` 默认建议、工作目录圈定(`workdir` 约定)。P1:宿主对 prompt 内容做关键词/正则策略(`allowlist`,存 config,runner 本地执行 —— 中心不背审内容责任)。
 - **传输**:生产要求 TLS(hub `--tls-cert/--tls-key`);明文 http 仅限 demo/内网,runner dial 失败时给出明确提示。Hub 日志掩码 config 中 `apiKey/token` 键。
@@ -958,9 +958,9 @@ func securityHeaders(next http.Handler) http.Handler {
 
 | 凭证类型     | 生成                                                          | 存储                                                  | 轮换                       | 撤销                    |
 | ------------ | ------------------------------------------------------------- | ----------------------------------------------------- | -------------------------- | ----------------------- |
-| Admin token  | 首启自动生成(32B 随机,base62)                                 | `~/.agent-registry/admin-token`(0600)                      | 手动:删除文件重启          | 删除文件重启            |
-| User API key | `agentctl hub admin create-user` 或 `agentctl api-key create` | DB:仅 `tokenHash`(bcrypt/sha256);明文仅创建时返回一次 | 手动:delete 旧 + create 新 | `DELETE /api-keys/{id}` |
-| Runner key   | `agentctl hub admin runner-key`                               | DB:同 user key;`scope=runner`                         | 同 user key                | 同 user key             |
+| Admin token  | 首启自动生成(32B 随机,base62)                                 | `~/.zinta/admin-token`(0600)                      | 手动:删除文件重启          | 删除文件重启            |
+| User API key | `zinta hub admin create-user` 或 `zinta api-key create` | DB:仅 `tokenHash`(bcrypt/sha256);明文仅创建时返回一次 | 手动:delete 旧 + create 新 | `DELETE /api-keys/{id}` |
+| Runner key   | `zinta hub admin runner-key`                               | DB:同 user key;`scope=runner`                         | 同 user key                | 同 user key             |
 
 **最佳实践**:
 
@@ -981,7 +981,7 @@ func securityHeaders(next http.Handler) http.Handler {
 **P1 增强(宿主侧策略引擎)**:
 
 ```go
-// runner 本地 config:~/.agent-runner/policy.yaml
+// runner 本地 config:~/.zinta-runner/policy.yaml
 policy:
   allowPatterns:
     - "^请帮我.*"
@@ -1001,9 +1001,9 @@ Runner 在调用 adapter 前执行策略匹配(Go 正则,预编译);命中 `deny
 布局遵循标准 Go 项目约定:二进制入口在 `cmd/<name>/`,所有非对外库代码放 `internal/`(本项目不是被 import 的库,`internal` 让编译器强制边界;`adapter` 接口若将来要开放给第三方扩展,再提升为 `pkg/`)。
 
 ```
-agent-registry/
-├── go.mod                     # module agentregistry; go 1.26
-├── cmd/agentctl/main.go       # 薄入口:装配 flag→hub / runner / CLI 三种角色
+zinta/
+├── go.mod                     # module zinta; go 1.26
+├── cmd/zinta/main.go       # 薄入口:装配 flag→hub / runner / CLI 三种角色
 ├── internal/
 │   ├── adapter/               # §6 接口 + driver 注册表(仅 runner import)
 │   │   ├── mock/  claudecode/  opencode/  http/
@@ -1028,14 +1028,14 @@ agent-registry/
 - context:`ctx` 作首参且只透传,不存进 struct;所有 I/O 与 exec 受 ctx 控制;取消必须终止子进程组(`exec.CommandContext` + `Setpgid` 杀 `−pgid`)。
 - 并发:store 以事务与条件更新保证一致性(InnoDB 行锁),进程内状态用 `sync` 原语且最小化锁面;turn 流式用 `iter.Seq` 而非裸 channel(见 §6.1);goroutine 生命周期由 ctx 界定,禁止无主 goroutine。
 - 日志:`log/slog` 结构化字段,`--debug`→`LevelDebug`;库层不打日志,只返回 error(调用方决定呈现)。
-- 测试:标准 `testing` + 表驱动 + `t.Parallel()`;golden 文件测解析器(`testdata/`);`memstore` 做测试替身,SQLite 集成测试默认运行,MySQL 集成测试由 `AGENTREGISTRY_TEST_MYSQL_DSN` 门控;e2e 在 `internal/` 内以 `package e2e_test` 形式起进程内 hub/runner;断言辅助手写小 helper,不引 testify(保持依赖最小)。
+- 测试:标准 `testing` + 表驱动 + `t.Parallel()`;golden 文件测解析器(`testdata/`);`memstore` 做测试替身,SQLite 集成测试默认运行,MySQL 集成测试由 `ZINTA_TEST_MYSQL_DSN` 门控;e2e 在 `internal/` 内以 `package e2e_test` 形式起进程内 hub/runner;断言辅助手写小 helper,不引 testify(保持依赖最小)。
 - 依赖:仅 cobra、gorilla/websocket、modelcontextprotocol/go-sdk、go-sql-driver/mysql;`go.mod` 不出现间接膨胀,提交前 `go mod tidy`。
 
 ## 11. 测试与验收
 
-**单元**:adapter 解析器(实测 NDJSON golden)、store(memstore;SQLite 文件/内存集成测试默认运行;MySQL 集成测试 `AGENTREGISTRY_TEST_MYSQL_DSN` 可选)、auth、ws 帧编解码、router 超时/取消路径。
+**单元**:adapter 解析器(实测 NDJSON golden)、store(memstore;SQLite 文件/内存集成测试默认运行;MySQL 集成测试 `ZINTA_TEST_MYSQL_DSN` 可选)、auth、ws 帧编解码、router 超时/取消路径。
 **e2e**(CI 可跑,全 mock,无真实模型):hub+runner 拉起 → A 注册 mock → B `discover/ask/chat` 多轮 → MCP client(`mcp.NewClient`+`CallTool`)对话 → 断线(杀 runner)→ offline 呈现 → 重连恢复 → 注销级联。
-**手工冒烟**:本机 hub(自用)+ claudecode runner,`agentctl chat` 真对话续话;`claude mcp add` 在真实 claude 会话里调 `registry__chat`。
+**手工冒烟**:本机 hub(自用)+ claudecode runner,`zinta chat` 真对话续话;`claude mcp add` 在真实 claude 会话里调 `registry__chat`。
 **性能预算**:单 hub ≥50 并发 runner、100 并发 turn;NDJSON 首 token 延迟 ≈ 真实 claude 首包时间(+<20ms 转发开销)。
 
 ## 12. 演进路线(已决/待决)
@@ -1044,7 +1044,7 @@ agent-registry/
 
 | 项                   | 决定                                                                             | 理由                                    |
 | -------------------- | -------------------------------------------------------------------------------- | --------------------------------------- |
-| 单二进制 vs 多二进制 | 单二进制 `agentctl`(子命令 hub/runner/cli);可选 symlink `agenthub`/`agentrunner` | 部署简单;Go buildmode 一致;减少版本漂移 |
+| 单二进制 vs 多二进制 | 单二进制 `zinta`(子命令 hub/runner/cli);可选 symlink `zintahub`/`zintarunner` | 部署简单;Go buildmode 一致;减少版本漂移 |
 | 默认端口             | 7788(hub,可配 `--addr`)                                                          | 未冲突;易记                             |
 | 存储引擎             | SQLite(默认,纯 Go 驱动) / MySQL 8.x(可选,go-sql-driver/mysql)                  | 默认零运维快速部署;MySQL 提供集中备份、监控与更高并发上限 |
 | 协议格式             | REST:JSON;WS:JSON 帧;NDJSON 流                                                   | 通用;易调试;工具生态好                  |
@@ -1099,8 +1099,8 @@ agent-registry/
 **验收标准**:
 
 1. A 机器启动 runner + 注册 mock agent → hub 显示 online
-2. B 机器 `agentctl ask A/mock "hello"` → 收到回显事件流
-3. B 机器 `agentctl chat A/mock` → 多轮对话正常(含 session resume)
+2. B 机器 `zinta ask A/mock "hello"` → 收到回显事件流
+3. B 机器 `zinta chat A/mock` → 多轮对话正常(含 session resume)
 4. 杀 runner → hub 显示 offline → 重启 runner → 自动恢复 online
 5. CI 跑 e2e 测试全绿(< 30s)
 
@@ -1120,8 +1120,8 @@ agent-registry/
 
 **验收标准**:
 
-1. A 机器 `agentctl register my-claude --type claudecode` → 真实 claude 子进程被驱动
-2. B 机器 `agentctl chat A/my-claude` → 多轮对话正常(claude 真实响应)
+1. A 机器 `zinta register my-claude --type claudecode` → 真实 claude 子进程被驱动
+2. B 机器 `zinta chat A/my-claude` → 多轮对话正常(claude 真实响应)
 3. B 在自己 claude code 里 `claude mcp add registry https://.../mcp` → 调 `registry__chat` 成功
 4. 审计日志可见(turn 摘要、计数)
 5. rate limit 生效(超限 → 429 too_many_requests)
@@ -1149,8 +1149,8 @@ agent-registry/
 
 **最终验收 demo(对齐原始需求)**:
 
-1. A 机器:`agentctl runner --hub http://…` + `agentctl register my-claude --type claudecode --visibility public`
-2. B 机器:`agentctl discover` 看到 A 的 agent;`agentctl chat …/my-claude` 多轮对话(A 机器可见 claude 子进程被驱动)
+1. A 机器:`zinta runner --hub http://…` + `zinta register my-claude --type claudecode --visibility public`
+2. B 机器:`zinta discover` 看到 A 的 agent;`zinta chat …/my-claude` 多轮对话(A 机器可见 claude 子进程被驱动)
 3. B 在自己 claude code 里 `claude mcp add --transport http registry https://…/mcp --header "Authorization: Bearer agt_xxx"`,提问时 B 的 claude 自动调用 `registry__chat` 访问 A 的 agent
 4. 扩展验证:mock→claudecode→opencode 三次接入均只动 adapter 包 + 一行 import
 
@@ -1161,9 +1161,9 @@ agent-registry/
 | Flag | 默认 | 说明 |
 | ---- | ---- | ---- |
 | `--addr` | `:7788` | 监听地址 |
-| `--sqlite-path` | `<data-dir>/agentregistry.db` | SQLite 数据库路径;默认存储,与 `--mysql-dsn` 互斥 |
-| `--mysql-dsn` | 空 | 可选 MySQL DSN:`user:pass@tcp(host:3306)/agentregistry?parseTime=true&loc=UTC&charset=utf8mb4` |
-| `--data-dir` | `~/.agent-registry` | 本机文件目录:SQLite 默认位置、日志、admin token(§3.5) |
+| `--sqlite-path` | `<data-dir>/zinta.db` | SQLite 数据库路径;默认存储,与 `--mysql-dsn` 互斥 |
+| `--mysql-dsn` | 空 | 可选 MySQL DSN:`user:pass@tcp(host:3306)/zinta?parseTime=true&loc=UTC&charset=utf8mb4` |
+| `--data-dir` | `~/.zinta` | 本机文件目录:SQLite 默认位置、日志、admin token(§3.5) |
 | `--tls-cert` / `--tls-key` | 空 | 成对提供即启用 TLS(生产必须,§9) |
 | `--rate-limit` | `60/min` | 每用户 turn 限流(§17) |
 | `--max-agents-per-user` | `50` | 注册配额(§17) |
@@ -1176,15 +1176,15 @@ agent-registry/
 | Flag | 默认 | 说明 |
 | ---- | ---- | ---- |
 | `--hub` | (必填) | `https://hub:7788`(https 自动升级为 wss) |
-| `--key-file` | `~/.agent-runner/key` | runner-key 文件(0600,§4) |
+| `--key-file` | `~/.zinta-runner/key` | runner-key 文件(0600,§4) |
 | `--name` | hostname | runner 展示名(`hello` 帧) |
 | `--claim-filter` | 空(全量) | 按 agent name 正则过滤认领(§7.3) |
-| `--sock` | `~/.agent-runner/control.sock` | 本地控制通道(§7.3) |
+| `--sock` | `~/.zinta-runner/control.sock` | 本地控制通道(§7.3) |
 
 ### 14.3 优先级与敏感项
 
-- 全组件配置优先级:**flag > 环境变量 > 配置文件**;`AGENTCTL_HUB` / `AGENTCTL_TOKEN` 供 CI 免落盘使用。
-- 敏感文件一律 0600:hub 的 `admin-token`、CLI 的 `~/.agentctl/config.json`、runner 的 `key`。
+- 全组件配置优先级:**flag > 环境变量 > 配置文件**;`ZINTA_HUB` / `ZINTA_TOKEN` 供 CI 免落盘使用。
+- 敏感文件一律 0600:hub 的 `admin-token`、CLI 的 `~/.zinta/config.json`、runner 的 `key`。
 - 日志中 `apiKey`/`token`/`*secret*` 键掩码为 `***`(§9.1),`--debug` 亦不打印明文凭证。
 
 ## 15. 可观测性(§7.2.4 指标聚合的落地)
@@ -1236,7 +1236,7 @@ type HubMetrics struct {
 
 | 版本 | 载体 | 现行 |
 | ---- | ---- | ---- |
-| 二进制版本 | `agentctl --version`;`/healthz` 返回 | 0.x(semver) |
+| 二进制版本 | `zinta --version`;`/healthz` 返回 | 0.x(semver) |
 | WS 协议版本 | `hello`/`welcome` 帧字段 `protocolVersion`(int) | 2（增加双向审批控制帧） |
 | REST API 版本 | URL 前缀 | `/api/v1` |
 
@@ -1248,7 +1248,7 @@ type HubMetrics struct {
 
 ### 16.3 升级与回滚流程
 
-1. **备份**:SQLite 使用 `sqlite3 <db> ".backup backup.db"`(或停 Hub 后复制 `--data-dir`);MySQL 使用 `mysqldump --single-transaction agentregistry > backup.sql`(或云 RDS 快照)。
+1. **备份**:SQLite 使用 `sqlite3 <db> ".backup backup.db"`(或停 Hub 后复制 `--data-dir`);MySQL 使用 `mysqldump --single-transaction zinta > backup.sql`(或云 RDS 快照)。
 2. **升级 hub**:停进程 → 换二进制 → 启动(自动迁移)→ 核对 `/healthz` 版本。
 3. **升级 runner**:逐台停 → 换二进制 → 启动(自动重连,§7.2.3-5);旧 runner 在协议兼容窗口内可继续工作。
 4. **回滚**:停新 hub → 恢复备份文件 → 换回旧二进制;期间 runner 处于 `Disconnected` 退避重连,自动恢复。
@@ -1313,7 +1313,7 @@ type HubMetrics struct {
 
 ```mermaid
 sequenceDiagram
-    participant CLI as agentctl CLI
+    participant CLI as zinta CLI
     participant R as runner(本机)
     participant H as hub
     CLI->>R: check(type, cfg) via control.sock

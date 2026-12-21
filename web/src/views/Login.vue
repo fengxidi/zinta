@@ -45,7 +45,7 @@ async function submit() {
 
 <template>
   <div class="login-card">
-    <h1>Agent Registry</h1>
+    <h1>Zinta</h1>
     <div class="sub">{{ t('login.subtitle') }}</div>
 
     <a v-if="providers.oidc" class="btn primary btn-block" href="/api/v1/auth/oidc/login">

@@ -1,5 +1,5 @@
 // Package hubui serves the embedded management console (Vue3 build output).
-// The static assets live in ./static and are compiled into the agentctl
+// The static assets live in ./static and are compiled into the zinta
 // binary; the hub mounts them read-only under /ui/ with no authentication
 // (pages carry no data — every API call needs a Bearer token).
 package hubui

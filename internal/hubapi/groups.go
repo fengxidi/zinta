@@ -6,9 +6,9 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"agentregistry/internal/adapter"
-	"agentregistry/internal/protocol"
-	"agentregistry/internal/store"
+	"zinta/internal/adapter"
+	"zinta/internal/protocol"
+	"zinta/internal/store"
 )
 
 func groupError(code, message string) error { return protocol.Error{Code: code, Message: message} }

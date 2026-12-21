@@ -4,7 +4,7 @@ import (
 	"context"
 	"time"
 
-	"agentregistry/internal/protocol"
+	"zinta/internal/protocol"
 )
 
 // ---- OAuth 2.1 for MCP clients (design §8.2) ----

@@ -15,7 +15,7 @@ import (
 	"sync"
 	"time"
 
-	"agentregistry/internal/protocol"
+	"zinta/internal/protocol"
 )
 
 const maxDiffBytes = 256 << 10
@@ -79,7 +79,7 @@ func (g *CommandGit) repoLock(id string) *sync.Mutex {
 
 func (g *CommandGit) root() string {
 	if strings.TrimSpace(g.WorkspaceRoot) == "" {
-		return filepath.Join(os.TempDir(), "agent-registry-projects")
+		return filepath.Join(os.TempDir(), "zinta-projects")
 	}
 	return g.WorkspaceRoot
 }
@@ -96,7 +96,7 @@ func gitCommand(ctx context.Context, dir string, args ...string) *exec.Cmd {
 	}
 	// Repository hooks are untrusted code and must not execute during Hub-side
 	// branch, merge or verification operations.
-	full = append(full, "-c", "core.hooksPath=/dev/null", "-c", "user.name=Agent Registry", "-c", "user.email=project-groups@agent-registry.local")
+	full = append(full, "-c", "core.hooksPath=/dev/null", "-c", "user.name=Zinta", "-c", "user.email=project-groups@zinta.local")
 	full = append(full, args...)
 	cmd := exec.CommandContext(ctx, "git", full...)
 	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")

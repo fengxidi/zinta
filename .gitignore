@@ -1,6 +1,6 @@
 # 构建产物(注意:internal/hubui/static 是前端构建产物,需要提交,不在此列)
 bin/
-agentctl
+/zinta
 
 # 前端依赖
 web/node_modules/
@@ -9,7 +9,7 @@ desktop/dist/
 
 # Tauri / Rust 构建产物
 desktop/src-tauri/target/
-desktop/src-tauri/binaries/agentctl-*
+desktop/src-tauri/binaries/zinta-*
 desktop/src-tauri/gen/
 
 # 编辑器/工具快照

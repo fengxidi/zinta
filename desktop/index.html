@@ -3,14 +3,14 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Agent Registry</title>
+    <title>Zinta</title>
     <script>
       (() => {
         try {
-          const stored = localStorage.getItem('agent-registry.desktop.theme')
+          const stored = localStorage.getItem('zinta.desktop.theme')
           const legacy = stored === 'dark' ? 'graphite' : stored === 'light' ? 'paper' : stored
           const root = document.documentElement
-          const runtimeRaw = localStorage.getItem('agent-registry.desktop.themeRuntime')
+          const runtimeRaw = localStorage.getItem('zinta.desktop.themeRuntime')
           const runtime = runtimeRaw ? JSON.parse(runtimeRaw) : null
           if (runtime && runtime.theme === legacy && (runtime.mode === 'light' || runtime.mode === 'dark')) {
             root.dataset.theme = runtime.theme
@@ -36,7 +36,7 @@
             return
           }
           if (legacy && legacy.startsWith('custom:')) {
-            const payload = JSON.parse(localStorage.getItem('agent-registry.desktop.customThemes') || 'null')
+            const payload = JSON.parse(localStorage.getItem('zinta.desktop.customThemes') || 'null')
             const themes = payload && Array.isArray(payload.themes) ? payload.themes : []
             const preset = themes.find((item) => item && typeof item.id === 'string' && `custom:${item.id}` === legacy)
             const colors = preset && preset.colors

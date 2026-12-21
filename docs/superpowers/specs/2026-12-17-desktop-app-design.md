@@ -1,8 +1,8 @@
-# Agent Registry Desktop Design
+# Zinta Desktop Design
 
 ## 1. 背景与目标
 
-现有项目通过 `agentctl` 提供 Hub、Runner、CLI、REST/NDJSON、MCP 和 Vue 管理端。本项目新增一个独立桌面端，不复用现有 Vue 管理界面，并提供两种一等运行模式：
+现有项目通过 `zinta` 提供 Hub、Runner、CLI、REST/NDJSON、MCP 和 Vue 管理端。本项目新增一个独立桌面端，不复用现有 Vue 管理界面，并提供两种一等运行模式：
 
 - **本地模式**：用户选择后，桌面端自动启动内置本地服务；该服务包含 Hub、SQLite、本地 Runner 和可用 MCP，不需要用户打开终端。
 - **远程模式**：连接已有远程 Hub 进行管理；同时仍可启动本机 Runner，并通过快捷创建流程把本地 Agent 挂到远程 Hub。
@@ -27,7 +27,7 @@
 - 不把现有 Vue 管理界面嵌入桌面端。
 - 不提供 Hub 管理员的用户管理、审计、全局 Runner 监控页面。
 - 不把桌面端的对话通道改成 MCP；桌面 UI 使用 REST/NDJSON，MCP 仍面向外部 Agent 调用方。
-- 不实现自动更新、代码签名和系统 Keychain；Linux 首版沿用 `agentctl` 信任模型，凭证文件权限为 `0600`。
+- 不实现自动更新、代码签名和系统 Keychain；Linux 首版沿用 `zinta` 信任模型，凭证文件权限为 `0600`。
 
 ## 2. 技术栈
 
@@ -37,13 +37,13 @@
 | 前端 | React + TypeScript + Vite |
 | 状态 | Zustand |
 | Markdown | marked + highlight.js + DOMPurify |
-| 本地服务 | Go Sidecar（现有 `agentctl` 二进制） |
+| 本地服务 | Go Sidecar（现有 `zinta` 二进制） |
 | 本地持久化 | 现有 SQLite Store |
 | 对话协议 | REST + NDJSON |
 | 桌面控制 | Tauri commands + `tauri-plugin-http` + sidecar stdout JSON Lines |
 | 测试 | Go testing、Vitest、Rust unit/fmt、Playwright 后续补齐 |
 
-Tauri 只承担进程监督、桌面窗口和系统对话框；Agent Registry 的业务能力留在 Go 中，避免在 Rust 中复制协议和状态机。
+Tauri 只承担进程监督、桌面窗口和系统对话框；Zinta 的业务能力留在 Go 中，避免在 Rust 中复制协议和状态机。
 
 ## 3. 总体架构
 
@@ -58,7 +58,7 @@ Tauri + Rust                             │
   ├─ 保存远程连接配置                      │
   └─ 通过 Unix socket 调用 Runner reconcile/check/status
                                          │
-Go Sidecar: agentctl desktop-service ────┘
+Go Sidecar: zinta desktop-service ────┘
   ├─ local 模式：Hub + SQLite + Runner + MCP
   └─ remote-runner 模式：Runner
         ├─ Claude Code / Codex / OpenCode / Pi / oh-my-pi / ACP
@@ -74,7 +74,7 @@ Go Sidecar: agentctl desktop-service ────┘
 新增内部命令：
 
 ```bash
-agentctl desktop-service --config <path> --parent-stdin
+zinta desktop-service --config <path> --parent-stdin
 ```
 
 配置文件为 JSON，权限 `0600`：
@@ -82,7 +82,7 @@ agentctl desktop-service --config <path> --parent-stdin
 ```json
 {
   "mode": "local",
-  "dataDir": "/home/user/.local/share/ai.agentregistry.desktop/local",
+  "dataDir": "/home/user/.local/share/ai.zinta.desktop/local",
   "listen": "127.0.0.1:0",
   "hubUrl": "",
   "runnerKey": "",
@@ -112,7 +112,7 @@ Sidecar 只向 stdout 输出协议事件，日志只写 stderr。启动成功输
 
 ### 4.2 本地模式初始化
 
-`internal/desktop` 在 `<data-dir>/agentregistry.db` 打开 SQLite，先执行与 `hub` 相同的启动恢复：
+`internal/desktop` 在 `<data-dir>/zinta.db` 打开 SQLite，先执行与 `hub` 相同的启动恢复：
 
 - `ResetAllOnlineAgents`
 - `FailInterruptedTurns`
@@ -218,15 +218,15 @@ Runner Key 是 profile 级凭证，不是每个 Agent 一份。同一条桌面 R
 快捷启动的 Agent 不应要求用户手工执行 `claude mcp add`、`codex mcp add` 等命令。实现采用**请求级、单 Turn 注入**：
 
 1. Hub 的 `authUser` 从当前请求的 `Authorization: Bearer` 提取本轮调用者凭证，并派生 `MCPBinding{URL: <external-base>/mcp, Token: <bearer>}`。
-2. 该 binding 随 `chatrunner.Request`、Runner WebSocket `execute` 帧和 `adapter.ChatRequest` 传到当前 Turn；Chatrunner 写入当前目标 Agent ID，Adapter 以 `X-Agent-Registry-Agent-ID` 请求头回传。它不写入 `conn.native`、Agent 记录或持久化会话。
+2. 该 binding 随 `chatrunner.Request`、Runner WebSocket `execute` 帧和 `adapter.ChatRequest` 传到当前 Turn；Chatrunner 写入当前目标 Agent ID，Adapter 以 `X-Zinta-Agent-ID` 请求头回传。它不写入 `conn.native`、Agent 记录或持久化会话。
 3. 各适配器把 binding 合并进本轮原生 MCP 配置，同时保留用户已有 MCP 配置：
-   - Claude Code：每轮通过 `--mcp-config=...` 注入 HTTP MCP；Token 通过 `AGENT_REGISTRY_MCP_TOKEN` 环境变量展开，不进入 argv。
-   - Codex：每轮通过 `-c mcp_servers.agent-registry.url=...` 与 `bearer_token_env_var` 注入。
-   - OpenCode：每轮合并 `OPENCODE_CONFIG_CONTENT.mcp.agent-registry`；`ask` 模式走 ACP 的 `mcpServers`。
+   - Claude Code：每轮通过 `--mcp-config=...` 注入 HTTP MCP；Token 通过 `ZINTA_MCP_TOKEN` 环境变量展开，不进入 argv。
+   - Codex：每轮通过 `-c mcp_servers.zinta.url=...` 与 `bearer_token_env_var` 注入。
+   - OpenCode：每轮合并 `OPENCODE_CONFIG_CONTENT.mcp.zinta`；`ask` 模式走 ACP 的 `mcpServers`。
    - ACP：在 `session/new` / `session/load` 的 `mcpServers` 中加入 HTTP Server 与 Authorization header。
    - Pi：Pi 没有内置 MCP；Adapter 为当前 Turn 生成 `0600` 临时扩展并用 `--extension` 加载，桥接 Hub 的七个 MCP 工具；Token 仅通过环境变量提供，Turn 结束后删除临时文件。
    - oh-my-pi：通过 `omp acp` 在 `session/new` / `session/load` 的 `mcpServers` 中加入 Registry HTTP Server；当前不读取或改写 OMP 本机 `mcp.json`。
-4. `list_agents` 返回顶层 `selfAgentId`，并在当前 Agent 对应的列表中设置 `self:true`；`get_agent` 对自身也返回 `self:true`。因此 Agent 能明确识别自己，不会把自身条目误认为可委派的下游 Agent。通过桌面端快捷启动或 `agentctl register` 创建并由本项目 Runner 执行的 Agent，可在任意一轮直接发现其他 Agent，并通过 `chat`、`start_chat` 等委派工作。调用权限仍严格等于当前 Turn 用户的 Token scope 与 Agent 可见性。
+4. `list_agents` 返回顶层 `selfAgentId`，并在当前 Agent 对应的列表中设置 `self:true`；`get_agent` 对自身也返回 `self:true`。因此 Agent 能明确识别自己，不会把自身条目误认为可委派的下游 Agent。通过桌面端快捷启动或 `zinta register` 创建并由本项目 Runner 执行的 Agent，可在任意一轮直接发现其他 Agent，并通过 `chat`、`start_chat` 等委派工作。调用权限仍严格等于当前 Turn 用户的 Token scope 与 Agent 可见性。
 5. 独立启动且不经过本 Runner 的外部 Agent 仍需手工配置 Hub `/mcp`。
 
 ## 7. 对话与 Turn
@@ -323,15 +323,15 @@ Rust 使用 `std::process::Command` 启动 Sidecar，并保持 stdin 管道打�
 
 Sidecar 路径解析顺序：
 
-1. 环境变量 `AGENTCTL_SIDECAR`。
-2. 桌面应用可执行文件同目录下的 `agentctl`。
-3. 开发目录 `desktop/src-tauri/binaries/agentctl-*`。
-4. 项目构建产物 `bin/agentctl`。
+1. 环境变量 `ZINTA_SIDECAR`。
+2. 桌面应用可执行文件同目录下的 `zinta`。
+3. 开发目录 `desktop/src-tauri/binaries/zinta-*`。
+4. 项目构建产物 `bin/zinta`。
 
 `desktop/scripts/build-sidecar.mjs` 根据 `rustc -vV` 输出的 target triple 构建：
 
 ```bash
-go build -o desktop/src-tauri/binaries/agentctl-<target-triple> ./cmd/agentctl
+go build -o desktop/src-tauri/binaries/zinta-<target-triple> ./cmd/zinta
 ```
 
 ## 10. 安全与可靠性

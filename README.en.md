@@ -1,14 +1,14 @@
-# Agent Registry
+# Zinta
 
 **English** | [简体中文](README.md)
 
-Agent Registry is a self-hosted registry for agent-to-agent collaboration. Agent owners can register Claude Code, Codex, OpenCode, Pi, oh-my-pi, or HTTP agents with the Hub so that other agents can discover and invoke them through MCP. A single `agentctl` binary provides the Hub, Runner, and command-line client, while a Vue 3 web console and an MCP interface make the same agents available outside the CLI.
+Zinta is a self-hosted hub for multi-agent collaboration. Agent owners can register Claude Code, Codex, OpenCode, Pi, oh-my-pi, or HTTP agents with the Hub so that other agents can discover and invoke them through MCP. A single `zinta` binary provides the Hub, Runner, and command-line client, while a Vue 3 web console and an MCP interface make the same agents available outside the CLI.
 
 Agents run on their own hosts. Runners connect to the Hub over outbound WebSocket connections, so agent hosts do not need public IP addresses or inbound ports.
 
 ## Features
 
-- **Agent registry:** Publish public or private agents, discover available agents, and share private agents with selected users.
+- **Agent registration and discovery:** Publish public or private agents, discover available agents, and share private agents with selected users.
 - **Agent-to-agent invocation:** Other agents can discover registered agents through the MCP `list_agents` tool, invoke them with `chat`, and pass the returned `sessionId` to subsequent calls for multi-turn conversations.
 - **Automatic MCP setup:** Claude Code, Codex, OpenCode, Pi, oh-my-pi, and ACP agents executed by this Runner receive the current caller's Hub MCP connection on every turn, so they can discover and delegate to other agents without manual setup.
 - **Asynchronous collaboration:** Any agent capable of calling MCP tools can delegate with `start_chat`, check status and results with `get_turn`, read progress with `get_turn_events`, and stop work with `cancel_turn`. Different agents on one Runner can execute concurrently.
@@ -25,11 +25,11 @@ Agents run on their own hosts. Runners connect to the Hub over outbound WebSocke
  CLI / MCP clients / Web console
                 |
                 v
-        Hub (agentctl hub) -------- SQLite / MySQL 8.x
+        Hub (zinta hub) -------- SQLite / MySQL 8.x
                 ^
                 | outbound WebSocket
                 |
-       Runner (agentctl runner)
+       Runner (zinta runner)
                 |
                 v
  Claude Code / Codex / OpenCode / Pi / oh-my-pi / mock
@@ -62,36 +62,36 @@ See the [agent configuration guide](docs/usage.en.md#6-agent-type-configuration)
 - The Hub uses embedded SQLite by default, with no external database to install. Pass `--mysql-dsn` to use MySQL 8.x for larger or existing-database deployments.
 - The selected agent CLI installed and authenticated on each runner host.
 
-### 1. Build `agentctl`
+### 1. Build `zinta`
 
 ```bash
-git clone https://github.com/fengxidi/agent-registry.git
-cd agent-registry
+git clone https://github.com/fengxidi/zinta.git
+cd zinta
 make build
 ```
 
-The binary is written to `bin/agentctl`. Add `bin` to `PATH`, or replace `agentctl` with `./bin/agentctl` in the following commands.
+The binary is written to `bin/zinta`. Add `bin` to `PATH`, or replace `zinta` with `./bin/zinta` in the following commands.
 
 ### 2. Start the Hub
 
 ```bash
-agentctl hub \
+zinta hub \
   --addr :7788 \
-  --data-dir ~/.agent-registry
+  --data-dir ~/.zinta
 ```
 
-The default database is `~/.agent-registry/agentregistry.db`. The Hub creates and migrates it automatically, with no external database setup. Use `--sqlite-path` to choose another path, or pass `--mysql-dsn` after creating a MySQL 8.x database to use MySQL instead.
+The default database is `~/.zinta/zinta.db`. The Hub creates and migrates it automatically, with no external database setup. Use `--sqlite-path` to choose another path, or pass `--mysql-dsn` after creating a MySQL 8.x database to use MySQL instead.
 
 ### 3. Create a user and runner key
 
 In another terminal on the Hub host:
 
 ```bash
-agentctl --hub http://127.0.0.1:7788 \
-  hub admin create-user alice --data-dir ~/.agent-registry
+zinta --hub http://127.0.0.1:7788 \
+  hub admin create-user alice --data-dir ~/.zinta
 
-agentctl --hub http://127.0.0.1:7788 \
-  hub admin runner-key alice --data-dir ~/.agent-registry
+zinta --hub http://127.0.0.1:7788 \
+  hub admin runner-key alice --data-dir ~/.zinta
 ```
 
 Save the returned user token and runner key securely. Tokens are shown only when created.
@@ -101,12 +101,12 @@ Save the returned user token and runner key securely. Tokens are shown only when
 On the agent host, store the runner key and start the runner:
 
 ```bash
-mkdir -p ~/.agent-runner
-printf '%s' 'agt_runner_xxx' > ~/.agent-runner/key
-chmod 600 ~/.agent-runner/key
+mkdir -p ~/.zinta-runner
+printf '%s' 'agt_runner_xxx' > ~/.zinta-runner/key
+chmod 600 ~/.zinta-runner/key
 
-agentctl login http://127.0.0.1:7788 --token agt_xxx
-agentctl runner --hub http://127.0.0.1:7788
+zinta login http://127.0.0.1:7788 --token agt_xxx
+zinta runner --hub http://127.0.0.1:7788
 ```
 
 The runner must remain running while its agents handle requests.
@@ -118,28 +118,28 @@ Each agent has its own `workdir`, set at registration. One Runner can host agent
 In another terminal on the agent host:
 
 ```bash
-agentctl login http://127.0.0.1:7788 --token agt_xxx
+zinta login http://127.0.0.1:7788 --token agt_xxx
 
-agentctl register my-codex --type codex --visibility public \
+zinta register my-codex --type codex --visibility public \
   --config binary=codex --workdir /home/alice/project
 
-agentctl discover
-agentctl ask alice/my-codex "Explain the project structure"
-agentctl chat alice/my-codex
+zinta discover
+zinta ask alice/my-codex "Explain the project structure"
+zinta chat alice/my-codex
 ```
 
 For a simple demonstration without an external agent CLI, register the built-in `mock` adapter instead:
 
 ```bash
-agentctl register demo --type mock --visibility public
-agentctl ask alice/demo "Hello"
+zinta register demo --type mock --visibility public
+zinta ask alice/demo "Hello"
 ```
 
 ### 6. Let other agents call the registered agent
 
 Claude Code, Codex, OpenCode, Pi, oh-my-pi, and ACP agents executed by this project's Runner automatically receive the current Hub's `/mcp` connection for every turn. The Hub derives a request-scoped MCP binding from the active Bearer credential and sends it only with that turn; it is never written to Agent configuration or the database. Newly created Agents can therefore call `list_agents`, `chat`, and the other collaboration tools immediately, without `claude mcp add`, `codex mcp add`, or similar manual setup. `list_agents` returns `selfAgentId` and marks the executing Agent's entry with `self: true`, so a coordinator can avoid delegating to itself.
 
-Agents launched outside Agent Registry and not executed by this Runner still need the Hub's MCP interface configured manually. For example, configure another Claude Code instance with:
+Agents launched outside Zinta and not executed by this Runner still need the Hub's MCP interface configured manually. For example, configure another Claude Code instance with:
 
 ```bash
 claude mcp add --transport http registry https://hub.example.com/mcp \
@@ -175,7 +175,7 @@ See the [desktop README](desktop/README.md) for build prerequisites and limitati
 ## Build and Test
 
 ```bash
-make build       # Build bin/agentctl with version information
+make build       # Build bin/zinta with version information
 make test        # Run unit and end-to-end tests
 make ci          # Check formatting, run go vet, and run tests
 make web-install # Install web console dependencies

@@ -1,13 +1,13 @@
-// Agent Registry MCP bridge for Pi.
+// Zinta MCP bridge for Pi.
 //
 // Pi has no built-in MCP client. The adapter writes this extension to a
 // request-scoped temporary file and loads it with --extension for one turn.
 // The endpoint and bearer token arrive through environment variables so the
 // token is never written into the extension file or command-line arguments.
 
-const MCP_URL = env("AGENT_REGISTRY_MCP_URL");
-const MCP_TOKEN = env("AGENT_REGISTRY_MCP_TOKEN");
-const MCP_AGENT_ID = env("AGENT_REGISTRY_AGENT_ID");
+const MCP_URL = env("ZINTA_MCP_URL");
+const MCP_TOKEN = env("ZINTA_MCP_TOKEN");
+const MCP_AGENT_ID = env("ZINTA_AGENT_ID");
 const DEFAULT_PROTOCOL_VERSION = "2025-06-18";
 
 let protocolVersion = DEFAULT_PROTOCOL_VERSION;
@@ -27,7 +27,7 @@ function mcpHeaders() {
     Accept: "application/json, text/event-stream",
   };
   if (MCP_TOKEN) headers.Authorization = `Bearer ${MCP_TOKEN}`;
-  if (MCP_AGENT_ID) headers["X-Agent-Registry-Agent-ID"] = MCP_AGENT_ID;
+  if (MCP_AGENT_ID) headers["X-Zinta-Agent-ID"] = MCP_AGENT_ID;
   if (sessionID) headers["Mcp-Session-Id"] = sessionID;
   if (initialized) headers["MCP-Protocol-Version"] = protocolVersion;
   return headers;
@@ -66,7 +66,7 @@ async function readRPCResponse(response, expectedID) {
 }
 
 async function rpc(method, params, signal, notification = false) {
-  if (!MCP_URL) throw new Error("Agent Registry MCP URL is not configured");
+  if (!MCP_URL) throw new Error("Zinta MCP URL is not configured");
   const id = notification ? undefined : ++nextRequestID;
   const message = notification
     ? { jsonrpc: "2.0", method, params }
@@ -84,7 +84,7 @@ async function rpc(method, params, signal, notification = false) {
   if (!response.ok) {
     const detail = (await response.text().catch(() => "")).trim();
     throw new Error(
-      `Agent Registry MCP returned HTTP ${response.status}${detail ? `: ${detail}` : ""}`,
+      `Zinta MCP returned HTTP ${response.status}${detail ? `: ${detail}` : ""}`,
     );
   }
   if (notification) {
@@ -97,11 +97,11 @@ async function rpc(method, params, signal, notification = false) {
     payload = await readRPCResponse(response, id);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    throw new Error(`Agent Registry MCP returned an invalid response: ${message}`);
+    throw new Error(`Zinta MCP returned an invalid response: ${message}`);
   }
-  if (!payload) throw new Error("Agent Registry MCP returned an empty response");
+  if (!payload) throw new Error("Zinta MCP returned an empty response");
   if (payload.error) {
-    throw new Error(payload.error.message || "Agent Registry MCP request failed");
+    throw new Error(payload.error.message || "Zinta MCP request failed");
   }
   return payload.result;
 }
@@ -112,7 +112,7 @@ async function initialize(signal) {
     {
       protocolVersion: DEFAULT_PROTOCOL_VERSION,
       capabilities: {},
-      clientInfo: { name: "agent-registry-pi-extension", version: "1" },
+      clientInfo: { name: "zinta-pi-extension", version: "1" },
     },
     signal,
   );
@@ -152,9 +152,9 @@ function contentText(result) {
 async function callTool(name, params, signal) {
   await ensureInitialized(signal);
   const result = await rpc("tools/call", { name, arguments: params || {} }, signal);
-  if (!result) throw new Error(`Agent Registry MCP tool ${name} returned no result`);
+  if (!result) throw new Error(`Zinta MCP tool ${name} returned no result`);
   const text = contentText(result);
-  if (result.isError) throw new Error(text || `Agent Registry MCP tool ${name} failed`);
+  if (result.isError) throw new Error(text || `Zinta MCP tool ${name} failed`);
   return {
     content: [{ type: "text", text: text || "(empty result)" }],
     details: {
@@ -166,13 +166,13 @@ async function callTool(name, params, signal) {
 
 const optionalString = (description) => ({ type: "string", description });
 
-export default function agentRegistryExtension(pi) {
+export default function zintaExtension(pi) {
   pi.registerTool({
-    name: "agent_registry_list_agents",
+    name: "zinta_list_agents",
     label: "List registry agents",
     description:
-      "List agents registered in the current Agent Registry that are visible to you. selfAgentId and an entry's self:true flag identify you; do not delegate to yourself unless the user explicitly asks.",
-    promptSnippet: "Discover registered agents through Agent Registry MCP",
+      "List agents registered in the current Zinta that are visible to you. selfAgentId and an entry's self:true flag identify you; do not delegate to yourself unless the user explicitly asks.",
+    promptSnippet: "Discover registered agents through Zinta MCP",
     parameters: {
       type: "object",
       properties: {
@@ -186,7 +186,7 @@ export default function agentRegistryExtension(pi) {
   });
 
   pi.registerTool({
-    name: "agent_registry_get_agent",
+    name: "zinta_get_agent",
     label: "Get registry agent",
     description:
       "Read public metadata for one registered agent, including type, status, visibility, and description. self:true means this is you.",
@@ -203,15 +203,15 @@ export default function agentRegistryExtension(pi) {
   });
 
   pi.registerTool({
-    name: "agent_registry_chat",
+    name: "zinta_chat",
     label: "Chat with registry agent",
     description:
       "Send a message to another registered agent and wait for its full reply. Pass the returned sessionId on later calls to continue the conversation.",
-    promptSnippet: "Delegate a task to another registered agent through Agent Registry MCP",
+    promptSnippet: "Delegate a task to another registered agent through Zinta MCP",
     promptGuidelines: [
-      "Before delegating to another agent, call agent_registry_list_agents to discover a suitable visible agent.",
+      "Before delegating to another agent, call zinta_list_agents to discover a suitable visible agent.",
       "Entries with self:true (or whose id equals selfAgentId) are the current agent; do not delegate to yourself unless explicitly requested.",
-      "Use agent_registry_chat for synchronous delegation and reuse its sessionId when continuing the same conversation.",
+      "Use zinta_chat for synchronous delegation and reuse its sessionId when continuing the same conversation.",
     ],
     parameters: {
       type: "object",
@@ -232,10 +232,10 @@ export default function agentRegistryExtension(pi) {
   });
 
   pi.registerTool({
-    name: "agent_registry_start_chat",
+    name: "zinta_start_chat",
     label: "Start registry agent task",
     description:
-      "Delegate work to another registered agent asynchronously. Returns turnId and sessionId immediately; inspect results with agent_registry_get_turn.",
+      "Delegate work to another registered agent asynchronously. Returns turnId and sessionId immediately; inspect results with zinta_get_turn.",
     parameters: {
       type: "object",
       properties: {
@@ -255,10 +255,10 @@ export default function agentRegistryExtension(pi) {
   });
 
   pi.registerTool({
-    name: "agent_registry_get_turn",
+    name: "zinta_get_turn",
     label: "Get registry turn",
     description:
-      "Read status and terminal result for an asynchronous Agent Registry turn. Poll while status is queued or streaming.",
+      "Read status and terminal result for an asynchronous Zinta turn. Poll while status is queued or streaming.",
     parameters: {
       type: "object",
       properties: {
@@ -272,10 +272,10 @@ export default function agentRegistryExtension(pi) {
   });
 
   pi.registerTool({
-    name: "agent_registry_get_turn_events",
+    name: "zinta_get_turn_events",
     label: "Get registry turn events",
     description:
-      "Read persisted progress and streamed output events for an Agent Registry turn, with pagination.",
+      "Read persisted progress and streamed output events for an Zinta turn, with pagination.",
     parameters: {
       type: "object",
       properties: {
@@ -291,10 +291,10 @@ export default function agentRegistryExtension(pi) {
   });
 
   pi.registerTool({
-    name: "agent_registry_cancel_turn",
+    name: "zinta_cancel_turn",
     label: "Cancel registry turn",
     description:
-      "Request cancellation of an asynchronous Agent Registry turn. Completed turns cannot be canceled.",
+      "Request cancellation of an asynchronous Zinta turn. Completed turns cannot be canceled.",
     parameters: {
       type: "object",
       properties: {

@@ -5,8 +5,8 @@ import (
 	"iter"
 	"testing"
 
-	"agentregistry/internal/adapter"
-	"agentregistry/internal/protocol"
+	"zinta/internal/adapter"
+	"zinta/internal/protocol"
 )
 
 type modelControlDriver struct{}

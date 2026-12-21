@@ -10,7 +10,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"agentregistry/internal/protocol"
+	"zinta/internal/protocol"
 )
 
 type mcpTurn struct {

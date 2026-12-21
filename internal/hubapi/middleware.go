@@ -11,8 +11,8 @@ import (
 	"sync"
 	"time"
 
-	"agentregistry/internal/auth"
-	"agentregistry/internal/protocol"
+	"zinta/internal/auth"
+	"zinta/internal/protocol"
 )
 
 // chain wraps h with every global middleware (design §9.2, §15.1).

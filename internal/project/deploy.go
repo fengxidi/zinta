@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"agentregistry/internal/protocol"
+	"zinta/internal/protocol"
 )
 
 type DeploymentRequest struct {

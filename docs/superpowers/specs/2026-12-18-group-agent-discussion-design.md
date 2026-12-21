@@ -166,7 +166,7 @@ DiscussionExecution 的唯一键为 `(discussionId, revision, round, agentId, ki
 
 历史引用的 Agent、Session 和 Turn 不允许被普通删除操作直接破坏：存在群聊引用时返回冲突及关联说明，用户可归档群聊或永久删除群聊。永久删除要求群聊没有活跃讨论，并在同一事务中级联清理该群聊的讨论、事件和引用；仅属于该群聊的子 Session 及其 Turn/事件同步删除，被其他讨论共享的 Session 保留。Agent 改名不改写历史快照。
 
-扩展 `store.Store`、内存实现、共享 GORM 实现，并在 SQLite/MySQL 的迁移入口注册新增表。只新增表及必要索引，不改变原有 Session/Turn 含义；默认 SQLite 路径仍为 `~/.agent-registry/agentregistry.db`。
+扩展 `store.Store`、内存实现、共享 GORM 实现，并在 SQLite/MySQL 的迁移入口注册新增表。只新增表及必要索引，不改变原有 Session/Turn 含义；默认 SQLite 路径仍为 `~/.zinta/zinta.db`。
 
 ## 8. API 与事件
 
@@ -268,7 +268,7 @@ DiscussionExecution 的唯一键为 `(discussionId, revision, round, agentId, ki
 11. 超长中文和截断标记不破坏 UTF-8；成员材料中的调度指令不改变轮次和执行目标。
 12. Linux 桌面本地/远程冒烟：流式、工具输出、审批、切换恢复、停止、追问、失败重试、白天/夜晚主题与滚动稳定性。
 
-实施后的基线命令：`GOCACHE=/tmp/agent-registry-go-cache go test ./... -count=1`、相关调度/Runner race 测试、`cd desktop && npm test -- --run`、`cd desktop && npm run build`、`git diff --check`。MySQL 与真实 Agent 验证需要相应环境；未运行必须如实记录，不能以假 Agent 测试代替。
+实施后的基线命令：`GOCACHE=/tmp/zinta-go-cache go test ./... -count=1`、相关调度/Runner race 测试、`cd desktop && npm test -- --run`、`cd desktop && npm run build`、`git diff --check`。MySQL 与真实 Agent 验证需要相应环境；未运行必须如实记录，不能以假 Agent 测试代替。
 
 ## 13. 交付约定
 

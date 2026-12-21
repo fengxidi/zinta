@@ -13,8 +13,8 @@ import (
 
 	"github.com/gorilla/websocket"
 
-	"agentregistry/internal/adapter"
-	"agentregistry/internal/protocol"
+	"zinta/internal/adapter"
+	"zinta/internal/protocol"
 )
 
 type connectionTestDriver struct {

@@ -3,7 +3,7 @@
 
 import { t } from './i18n.js'
 
-const TOKEN_KEY = 'agent_registry_token'
+const TOKEN_KEY = 'zinta_token'
 
 export class ApiError extends Error {
   constructor(code, message, status) {

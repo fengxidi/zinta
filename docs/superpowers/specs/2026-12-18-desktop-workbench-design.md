@@ -2,9 +2,9 @@
 
 ## 1. 背景
 
-Agent Registry Desktop 当前已经具备本地/远程双模式、Agent 快捷启动、持久化会话、流式对话、工具调用展示和原生审批代理。本地开发工作流需要补齐隔离 Git Worktree、多个 Coding Agent 并行、原始终端、Diff/Merge 与结果对比。
+Zinta Desktop 当前已经具备本地/远程双模式、Agent 快捷启动、持久化会话、流式对话、工具调用展示和原生审批代理。本地开发工作流需要补齐隔离 Git Worktree、多个 Coding Agent 并行、原始终端、Diff/Merge 与结果对比。
 
-本设计扩展本地开发工作流，但不把 Agent Registry 改造成 Git 客户端或 IDE。Agent Registry 仍是 Agent 控制面；新增能力只补齐“在隔离工作区里启动、观察、比较并合并多个 Agent 结果”的闭环。
+本设计扩展本地开发工作流，但不把 Zinta 改造成 Git 客户端或 IDE。Zinta 仍是 Agent 控制面；新增能力只补齐“在隔离工作区里启动、观察、比较并合并多个 Agent 结果”的闭环。
 
 ## 2. 目标
 

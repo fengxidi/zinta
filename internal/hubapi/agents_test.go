@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"agentregistry/internal/protocol"
+	"zinta/internal/protocol"
 )
 
 func TestPatchAndForceDeleteAgent(t *testing.T) {

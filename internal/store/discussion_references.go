@@ -1,9 +1,9 @@
 package store
 
 import (
-	"agentregistry/internal/protocol"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
+	"zinta/internal/protocol"
 )
 
 // Session IDs are shared across follow-up discussions, so neither column alone

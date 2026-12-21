@@ -84,9 +84,9 @@ export interface CustomThemeTokens {
   contrast: CustomThemeContrast
 }
 
-export const THEME_STORAGE_KEY = 'agent-registry.desktop.theme'
-export const CUSTOM_THEMES_STORAGE_KEY = 'agent-registry.desktop.customThemes'
-export const THEME_RUNTIME_STORAGE_KEY = 'agent-registry.desktop.themeRuntime'
+export const THEME_STORAGE_KEY = 'zinta.desktop.theme'
+export const CUSTOM_THEMES_STORAGE_KEY = 'zinta.desktop.customThemes'
+export const THEME_RUNTIME_STORAGE_KEY = 'zinta.desktop.themeRuntime'
 export const CUSTOM_THEME_NAME_MAX_LENGTH = 24
 
 export const DEFAULT_CUSTOM_COLORS: CustomThemeColors = {

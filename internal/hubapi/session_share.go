@@ -8,7 +8,7 @@ import (
 	"net/http"
 	"time"
 
-	"agentregistry/internal/protocol"
+	"zinta/internal/protocol"
 )
 
 // Session share links (design §7.1.7): an expiring, read-only URL that shows

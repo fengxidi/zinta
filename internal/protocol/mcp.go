@@ -5,9 +5,9 @@ package protocol
 // connection so list_agents/get_agent can tell the Agent which entry is
 // itself. It carries no authority: visibility and tool access still come from
 // the Authorization token.
-const MCPAgentIDHeader = "X-Agent-Registry-Agent-ID"
+const MCPAgentIDHeader = "X-Zinta-Agent-ID"
 
-// MCPBinding is the per-turn Agent Registry MCP connection handed from the
+// MCPBinding is the per-turn Zinta MCP connection handed from the
 // authenticated Hub request to the runner. Token is kept in memory only and
 // is never persisted as part of the agent record.
 type MCPBinding struct {

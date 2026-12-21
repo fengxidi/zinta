@@ -19,8 +19,8 @@ import (
 	"syscall"
 	"time"
 
-	"agentregistry/internal/adapter"
-	"agentregistry/internal/protocol"
+	"zinta/internal/adapter"
+	"zinta/internal/protocol"
 )
 
 type driver struct {
@@ -201,7 +201,7 @@ func startAppServerSession(ctx context.Context, cfg adapter.Config, req adapter.
 	}
 	if _, err := client.call(ctx, "initialize", map[string]any{
 		"clientInfo": map[string]any{
-			"name": "agent-registry", "title": "Agent Registry Desktop", "version": protocol.Version,
+			"name": "zinta", "title": "Zinta Desktop", "version": protocol.Version,
 		},
 		"capabilities": nil,
 	}); err != nil {
@@ -869,7 +869,7 @@ func (c *appServerClient) handleServerRequest(m appServerMessage) {
 		}
 		kind = "file"
 	default:
-		c.replyError(m.ID, "request not supported by agent-registry: "+m.Method)
+		c.replyError(m.ID, "request not supported by Zinta: "+m.Method)
 		return
 	}
 	approval.Options = []protocol.ApprovalOption{

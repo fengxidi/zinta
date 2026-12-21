@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [x]`) syntax for tracking.
 
-**Goal:** 在现有 Agent Registry 中实现持久化项目组、需求确认与计划确认、开发任务派发、负责人/独立审查、受控 Git 集成、部署 webhook、人工验证、停滞重试和桌面端管理界面。
+**Goal:** 在现有 Zinta 中实现持久化项目组、需求确认与计划确认、开发任务派发、负责人/独立审查、受控 Git 集成、部署 webhook、人工验证、停滞重试和桌面端管理界面。
 
 **Architecture:** 新增独立的 `ProjectGroup` / `ProjectRequirement` 聚合与 `internal/project` 协调器，复用 `chatrunner` 执行 Agent Turn；负责人和审查 Agent 使用强隔离纯文本模式并读取 Hub 注入的证据，开发 Agent 使用工具模式，按“一条开发负责项只绑定一个仓库”的规则长期复用 worktree，并通过项目统一工作目录（开发 Agent 默认继承且可覆盖）+ 项目子路径定位目录；Hub 的 Git 适配器只操作共享远程分支，部署适配器通过 webhook 触发验证环境。
 
@@ -37,7 +37,7 @@
 - [x] 写协议序列化与常量测试，确认 JSON 字段、角色/状态常量和 capability 默认值。
 - [x] 运行测试观察缺少类型导致编译失败。
 - [x] 添加模型、接口与 group/requirement 校验、深拷贝辅助函数。
-- [x] 运行 `GOCACHE=/tmp/agent-registry-go-cache go test ./internal/protocol ./internal/store -count=1`。
+- [x] 运行 `GOCACHE=/tmp/zinta-go-cache go test ./internal/protocol ./internal/store -count=1`。
 
 ### Task 2: 内存与 GORM 存储实现及迁移
 
@@ -56,7 +56,7 @@
 - [x] 在 `projects_test.go` 写内存与 SQLite 共享用例：创建/读取/列出、版本冲突、相同创建请求幂等、一个项目同时只有一个活跃需求、成员/仓库校验、删除空闲组、活跃需求阻止删除、深拷贝隔离、项目会话引用查询。
 - [x] 运行测试观察接口未实现/表不存在失败。
 - [x] 实现内存与共享 GORM 方法及迁移，确保事务内保存聚合与项目会话引用。
-- [x] 运行 `GOCACHE=/tmp/agent-registry-go-cache go test ./internal/store -count=1`。
+- [x] 运行 `GOCACHE=/tmp/zinta-go-cache go test ./internal/store -count=1`。
 
 ### Task 3: ChatRunner workdir 覆盖与项目会话保护
 
@@ -74,7 +74,7 @@
 - [x] 先写失败测试：项目会话拒绝普通私聊 Turn；WS 帧携带 workdir；HTTP/WS 适配器看到覆盖后的 workdir。
 - [x] 运行相关测试确认失败。
 - [x] 扩展 Request/Frame/Hub Execute，并在 Runner 与 HTTP dispatch 构造适配器 config 时复制 native map 覆盖 `workdir`；不用 prompt 代替行为约束。
-- [x] 运行 `GOCACHE=/tmp/agent-registry-go-cache go test ./internal/chatrunner ./internal/hubws ./internal/runner -count=1`。
+- [x] 运行 `GOCACHE=/tmp/zinta-go-cache go test ./internal/chatrunner ./internal/hubws ./internal/runner -count=1`。
 
 ### Task 4: Git 与部署驱动
 
@@ -91,7 +91,7 @@
 - [x] 写部署 webhook 失败测试：成功记录部署 URL/ID、超时/非 2xx 返回明确错误。
 - [x] 运行测试确认失败。
 - [x] 实现受控 `exec.CommandContext`（参数数组、无 shell）、分支名校验、输出截断和仓库串行锁，以及 HTTP webhook 驱动。
-- [x] 运行 `GOCACHE=/tmp/agent-registry-go-cache go test ./internal/project -count=1`。
+- [x] 运行 `GOCACHE=/tmp/zinta-go-cache go test ./internal/project -count=1`。
 
 ### Task 5: 项目组与需求编排服务
 
@@ -119,7 +119,7 @@
   - 无进展预警/硬停滞、取消 Attempt/Task/Requirement、重启对账。
 - [x] 运行测试确认失败。
 - [x] 实现服务状态机、调度、审查与恢复，所有外部副作用以幂等键和重新校验保护。
-- [x] 运行 `GOCACHE=/tmp/agent-registry-go-cache go test -race ./internal/project -count=1`。
+- [x] 运行 `GOCACHE=/tmp/zinta-go-cache go test -race ./internal/project -count=1`。
 
 ### Task 6: Hub API 与启动接线
 
@@ -136,7 +136,7 @@
 - [x] 先写 API 失败测试：创建项目组、角色校验、需求生命周期、消息、计划确认、取消、冲突指定、验证、未授权访问隔离。
 - [x] 运行测试确认失败。
 - [x] 注册路由和服务生命周期（Recover/Close），将 Git 根目录接到本地/CLI 数据目录。
-- [x] 运行 `GOCACHE=/tmp/agent-registry-go-cache go test ./internal/hubapi ./internal/desktop ./internal/cli -count=1`。
+- [x] 运行 `GOCACHE=/tmp/zinta-go-cache go test ./internal/hubapi ./internal/desktop ./internal/cli -count=1`。
 
 ### Task 7: 桌面端 API、状态管理与管理界面
 
@@ -170,9 +170,9 @@
 
 - [x] 补充项目组定位、配置步骤、人工确认点、Git/Worktree 规则、部署 webhook、失败/重试/取消与已知边界。
 - [x] 运行：
-  - `GOCACHE=/tmp/agent-registry-go-cache go test -p 1 ./... -count=1 -timeout=180s`
+  - `GOCACHE=/tmp/zinta-go-cache go test -p 1 ./... -count=1 -timeout=180s`
   - 群聊/项目组相关 `go test -race`（需要时在允许回环监听的权限下运行）
-  - `GOCACHE=/tmp/agent-registry-go-cache go vet ./...`
+  - `GOCACHE=/tmp/zinta-go-cache go vet ./...`
   - `cd desktop && npm test -- --run && npm run build`
   - `git diff --check`
 - [x] 用无头浏览器检查项目组页面宽窄屏布局，记录未执行的 MySQL/真实 Agent/真实部署平台验证项。
@@ -186,9 +186,9 @@
 - 已新增桌面端「项目组」页面、项目组配置弹窗、需求对话与确认、任务计划编辑、任务/审查/冲突/部署/验收操作及功能说明文档。
 - 项目组仓库配置支持 `remoteUrl` 或 `localPath` 二选一：本地路径可在桌面端通过原生目录选择器选取，Hub 的 Git 适配器提供本地分支/临时 worktree 模式；远程地址继续用于跨主机 Git 交付。
 - 验证结果：
-  - `GOCACHE=/tmp/agent-registry-go-cache go test -p 1 ./... -count=1 -timeout=180s` 通过。
-  - `GOCACHE=/tmp/agent-registry-go-cache go test -race -p 1 ./internal/project ./internal/store ./internal/hubapi ./internal/hubws ./internal/chatrunner ./internal/runner -count=1 -timeout=180s` 通过。
-  - `GOCACHE=/tmp/agent-registry-go-cache go vet ./...` 通过。
+  - `GOCACHE=/tmp/zinta-go-cache go test -p 1 ./... -count=1 -timeout=180s` 通过。
+  - `GOCACHE=/tmp/zinta-go-cache go test -race -p 1 ./internal/project ./internal/store ./internal/hubapi ./internal/hubws ./internal/chatrunner ./internal/runner -count=1 -timeout=180s` 通过。
+  - `GOCACHE=/tmp/zinta-go-cache go vet ./...` 通过。
   - 桌面端 `npm test -- --run`：26 个测试文件、114 项通过；`npm run build` 通过（仅现有 Vite 大包提示）。
   - `git diff --check` 通过；使用无头 Chrome 对项目组主界面静态预览检查了布局与配色。
 - 未执行验证项：真实 MySQL DSN 集成、真实付费模型/多主机 Runner 联调、真实部署平台 webhook、原生 Tauri 窗口人工操作回归。这些不能由假 Turn、SQLite、临时 Git remote 和本地 HTTP webhook 测试替代。
@@ -203,9 +203,9 @@
 - [x] 新增后端与桌面端测试覆盖单仓库负责项、同 Agent 多负责项、统一工作目录默认继承与覆盖、子路径安全和任务绑定校验。
 
 - 验证结果（2026-12-20）：
-  - `GOCACHE=/tmp/agent-registry-go-cache go test -p 1 ./... -count=1 -timeout=180s` 通过。
-  - `GOCACHE=/tmp/agent-registry-go-cache go test -race ./internal/project ./internal/store -count=1 -timeout=180s` 通过。
-  - `GOCACHE=/tmp/agent-registry-go-cache go vet ./...` 通过。
+  - `GOCACHE=/tmp/zinta-go-cache go test -p 1 ./... -count=1 -timeout=180s` 通过。
+  - `GOCACHE=/tmp/zinta-go-cache go test -race ./internal/project ./internal/store -count=1 -timeout=180s` 通过。
+  - `GOCACHE=/tmp/zinta-go-cache go vet ./...` 通过。
   - 桌面端 `npm test -- --run`：26 个测试文件、114 项通过；`npm run build` 通过。
   - `git diff --check` 通过。
 
@@ -218,8 +218,8 @@
 - [x] 新 Agent 名称自动生成且可编辑；Binary 默认使用类型预设值；模型从 Runner 列表选择，列表不可用时允许手工输入；描述保存为 Agent 介绍。
 - [x] 更新桌面端团队提案编辑器、计划确认流程、协议、调度校验和自动化测试。
 - 验证结果（自动创建 Agent 与团队提案）：
-  - `GOCACHE=/tmp/agent-registry-go-cache go test -p 1 ./... -count=1 -timeout=180s` 通过。
-  - `GOCACHE=/tmp/agent-registry-go-cache go test -race ./internal/project ./internal/store -count=1 -timeout=180s` 通过。
-  - `GOCACHE=/tmp/agent-registry-go-cache go vet ./...` 通过。
+  - `GOCACHE=/tmp/zinta-go-cache go test -p 1 ./... -count=1 -timeout=180s` 通过。
+  - `GOCACHE=/tmp/zinta-go-cache go test -race ./internal/project ./internal/store -count=1 -timeout=180s` 通过。
+  - `GOCACHE=/tmp/zinta-go-cache go vet ./...` 通过。
   - 桌面端 `npm test -- --run`：26 个测试文件、114 项通过；`npm run build` 通过。
   - `git diff --check` 通过。

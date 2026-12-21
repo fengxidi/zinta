@@ -7,7 +7,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"agentregistry/internal/protocol"
+	"zinta/internal/protocol"
 )
 
 const outputLimit = 64 << 10

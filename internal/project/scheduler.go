@@ -6,8 +6,8 @@ import (
 	"strings"
 	"time"
 
-	"agentregistry/internal/chatrunner"
-	"agentregistry/internal/protocol"
+	"zinta/internal/chatrunner"
+	"zinta/internal/protocol"
 )
 
 func dependenciesSucceeded(r *protocol.ProjectRequirement, task *protocol.ProjectTask) bool {

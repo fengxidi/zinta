@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"agentregistry/internal/protocol"
+	"zinta/internal/protocol"
 )
 
 func TestPiStyleSessionListAndHistory(t *testing.T) {

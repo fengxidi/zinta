@@ -15,7 +15,7 @@ import (
 	"strings"
 	"time"
 
-	"agentregistry/internal/protocol"
+	"zinta/internal/protocol"
 )
 
 // APIError is a decoded {"error":{code,message}} response.

@@ -12,10 +12,10 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"agentregistry/internal/auth"
-	"agentregistry/internal/chatrunner"
-	"agentregistry/internal/protocol"
-	"agentregistry/internal/store"
+	"zinta/internal/auth"
+	"zinta/internal/chatrunner"
+	"zinta/internal/protocol"
+	"zinta/internal/store"
 )
 
 // New builds the MCP server with its tools registered. allowTurn enforces the
@@ -25,7 +25,7 @@ func New(st store.Store, chat *chatrunner.Service, log *slog.Logger, allowTurn f
 		log = slog.Default()
 	}
 	h := &handlers{st: st, chat: chat, log: log, allowTurn: allowTurn}
-	s := mcp.NewServer(&mcp.Implementation{Name: "agent-registry", Version: protocol.Version}, nil)
+	s := mcp.NewServer(&mcp.Implementation{Name: "zinta", Version: protocol.Version}, nil)
 	ro := &mcp.ToolAnnotations{ReadOnlyHint: true}
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "list_agents",

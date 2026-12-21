@@ -23,9 +23,9 @@ import (
 	"syscall"
 	"time"
 
-	"agentregistry/internal/adapter"
-	"agentregistry/internal/adapter/nativehistory"
-	"agentregistry/internal/protocol"
+	"zinta/internal/adapter"
+	"zinta/internal/adapter/nativehistory"
+	"zinta/internal/protocol"
 )
 
 // acpProtocolVersion is the ACP revision this client announces.
@@ -614,7 +614,7 @@ func (c *conn) handleRequest(m wireMessage) {
 	default:
 		// We advertise no fs/terminal capabilities, so anything else is a
 		// protocol extension we do not implement; answer politely.
-		c.reply(m.ID, nil, &wireError{Code: -32601, Message: "method not supported by agent-registry: " + m.Method})
+		c.reply(m.ID, nil, &wireError{Code: -32601, Message: "method not supported by Zinta: " + m.Method})
 	}
 }
 
@@ -1165,7 +1165,7 @@ func acpInitializeParams(elicitation bool) map[string]any {
 			"fs":       map[string]any{"readTextFile": false, "writeTextFile": false},
 			"terminal": false,
 		},
-		"clientInfo": map[string]any{"name": "agent-registry", "version": protocol.Version},
+		"clientInfo": map[string]any{"name": "zinta", "version": protocol.Version},
 	}
 	if elicitation {
 		// OMP uses form elicitation for non-bash tool approvals. Approval-shaped

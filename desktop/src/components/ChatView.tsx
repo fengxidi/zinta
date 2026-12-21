@@ -330,7 +330,7 @@ export function ChatView({
   if (agents.length === 0) {
     return (
       <div className="empty-state">
-        <div className="empty-orb">AR</div>
+        <div className="empty-orb">Z</div>
         <h2>还没有可用的 Agent</h2>
         <p>快捷启动一个本机 Agent，桌面端会自动完成注册、Runner reconcile，并打开对话。</p>
         <button className="primary-button" onClick={onQuickStart}><Icon name="plus" size={16} />快捷启动本地 Agent</button>
@@ -440,7 +440,7 @@ export function ChatView({
               >
                 <option value="">新会话</option>
                 {hubSessions.length > 0 && (
-                  <optgroup label="Agent Registry 会话">
+                  <optgroup label="Zinta 会话">
                     {hubSessions.map((session) => (
                       <option key={session.id} value={session.id}>
                         {session.title || session.id} · {session.turns} 轮

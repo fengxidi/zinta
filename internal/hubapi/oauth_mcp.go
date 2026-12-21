@@ -13,8 +13,8 @@ import (
 	"strings"
 	"time"
 
-	"agentregistry/internal/auth"
-	"agentregistry/internal/protocol"
+	"zinta/internal/auth"
+	"zinta/internal/protocol"
 )
 
 // OAuth 2.1 authorization-code + PKCE for MCP clients (design §8.2).
@@ -321,7 +321,7 @@ func (s *Server) writeConsentPage(w http.ResponseWriter, p authorizeParams) {
 	}
 	b.WriteString(`<label for="token">API token</label>`)
 	b.WriteString(`<input id="token" name="token" type="password" autocomplete="off" required placeholder="agt_…">`)
-	b.WriteString(`<p class="muted">Create one with <code>agentctl api-key create</code>. Nothing is stored except the resulting grant.</p>`)
+	b.WriteString(`<p class="muted">Create one with <code>zinta api-key create</code>. Nothing is stored except the resulting grant.</p>`)
 	b.WriteString(`<button type="submit">Authorize</button></form></body></html>`)
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write([]byte(b.String()))

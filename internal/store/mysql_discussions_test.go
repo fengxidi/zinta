@@ -6,7 +6,7 @@ import (
 	"sync"
 	"testing"
 
-	"agentregistry/internal/protocol"
+	"zinta/internal/protocol"
 )
 
 // Uses the existing opt-in scratch-MySQL fixture. SQLite exercises the same

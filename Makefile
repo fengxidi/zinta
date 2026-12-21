@@ -1,18 +1,18 @@
-# agent-registry 构建自动化。
+# Zinta 构建自动化。
 #
 #   make           # 显示所有目标
-#   make build     # 构建 bin/agentctl(含版本注入)
+#   make build     # 构建 bin/zinta(含版本注入)
 #   make ci        # 格式检查 + vet + 全部测试
 
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo v0.1.0)
 BINDIR  ?= bin
-BINARY  := $(BINDIR)/agentctl
+BINARY  := $(BINDIR)/zinta
 GO      ?= go
 # 镜像仓库前缀(从环境变量 REGISTRY 获取;也可用 make REGISTRY= 覆盖)
 REGISTRY  ?=
-IMAGE     ?= $(REGISTRY)/agent-hub:$(VERSION)
-WEB_IMAGE ?= $(REGISTRY)/agent-web:$(VERSION)
-LDFLAGS := -s -w -X agentregistry/internal/protocol.Version=$(VERSION)
+IMAGE     ?= $(REGISTRY)/zinta-hub:$(VERSION)
+WEB_IMAGE ?= $(REGISTRY)/zinta-web:$(VERSION)
+LDFLAGS := -s -w -X zinta/internal/protocol.Version=$(VERSION)
 
 .DEFAULT_GOAL := help
 
@@ -21,9 +21,9 @@ LDFLAGS := -s -w -X agentregistry/internal/protocol.Version=$(VERSION)
 help: ## 显示本帮助
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z_-]+:.*## / {printf "  \033[36m%-16s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
 
-build: ## 构建 agentctl(注入当前版本号)
+build: ## 构建 zinta(注入当前版本号)
 	@mkdir -p $(BINDIR)
-	$(GO) build -trimpath -ldflags '$(LDFLAGS)' -o $(BINARY) ./cmd/agentctl
+	$(GO) build -trimpath -ldflags '$(LDFLAGS)' -o $(BINARY) ./cmd/zinta
 	@$(BINARY) version
 
 test: ## 运行全部单元与 e2e 测试
@@ -83,18 +83,18 @@ desktop-test: ## 运行桌面端前端测试和 production build
 clean: ## 清理构建产物
 	rm -rf $(BINDIR)
 
-docker: ## 构建 Hub 镜像(<仓库>/agent-hub:<版本>)
+docker: ## 构建 Hub 镜像(<仓库>/zinta-hub:<版本>)
 	docker build --build-arg VERSION=$(VERSION) -t $(IMAGE) .
 
 docker-push: docker ## 构建并推送 Hub 镜像到仓库(REGISTRY= 可覆盖)
 	docker push $(IMAGE)
 
 docker-hub: ## 容器方式启动 hub(默认 SQLite;设置 MYSQL_DSN 可切换 MySQL)
-	docker run --rm -p 7788:7788 -v agent-registry-data:/var/lib/agentctl \
-	  $(IMAGE) hub --addr :7788 --data-dir /var/lib/agentctl \
+	docker run --rm -p 7788:7788 -v zinta-data:/var/lib/zinta \
+	  $(IMAGE) hub --addr :7788 --data-dir /var/lib/zinta \
 	  $(if $(MYSQL_DSN),--mysql-dsn "$(MYSQL_DSN)",)
 
-docker-web: ## 构建面板镜像(<仓库>/agent-web:<版本>,nginx 独立部署)
+docker-web: ## 构建面板镜像(<仓库>/zinta-web:<版本>,nginx 独立部署)
 	docker build --build-arg VERSION=$(VERSION) -t $(WEB_IMAGE) web
 
 docker-web-push: docker-web ## 构建并推送面板镜像到仓库

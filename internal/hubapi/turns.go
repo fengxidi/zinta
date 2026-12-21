@@ -7,8 +7,8 @@ import (
 	"net/http"
 	"strconv"
 
-	"agentregistry/internal/protocol"
-	"agentregistry/internal/store"
+	"zinta/internal/protocol"
+	"zinta/internal/store"
 )
 
 // Replay limits for GET /api/v1/turns/{id}/events.

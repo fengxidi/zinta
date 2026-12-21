@@ -1,6 +1,6 @@
-# Agent 注册中心 — 使用文档
+# Zinta — 使用文档
 
-> 适用版本:`agentctl 0.1.0-dev`。部署与运维见 [deployment.md](deployment.md)。
+> 适用版本:`zinta 0.1.0-dev`。部署与运维见 [deployment.md](deployment.md)。
 
 ## 1. 五分钟快速开始
 
@@ -8,45 +8,45 @@
 
 ```bash
 # ── 管理员(Hub 主机):先启动 Hub(默认使用本地 SQLite)────────
-agentctl hub --addr :7788 --data-dir ~/.agent-registry
+zinta hub --addr :7788 --data-dir ~/.zinta
 
 # 另开终端,一次性初始化用户和 runner key
 # ── 管理员(Hub 主机,一次性)──────────────────────────
-agentctl --hub http://hub:7788 hub admin create-user alice --data-dir ~/.agent-registry
+zinta --hub http://hub:7788 hub admin create-user alice --data-dir ~/.zinta
 #   → token: agt_xxx   (交给 alice)
-agentctl --hub http://hub:7788 hub admin runner-key alice --data-dir ~/.agent-registry
+zinta --hub http://hub:7788 hub admin runner-key alice --data-dir ~/.zinta
 #   → runner key        (交给 alice 的 agent 宿主机器)
 
 # ── 用户 A:把本机 claude 挂上中心 ─────────────────────
 # 1) 存 runner key
-mkdir -p ~/.agent-runner && printf '%s' 'agt_runner_xxx' > ~/.agent-runner/key && chmod 600 ~/.agent-runner/key
+mkdir -p ~/.zinta-runner && printf '%s' 'agt_runner_xxx' > ~/.zinta-runner/key && chmod 600 ~/.zinta-runner/key
 # 2) 起 runner(纯出站,保持运行)
-agentctl runner --hub http://hub:7788
+zinta runner --hub http://hub:7788
 # 3) 登录并注册 agent(另开终端)
-agentctl login http://hub:7788 --token agt_xxx
-agentctl register my-claude --type claudecode --visibility public \
+zinta login http://hub:7788 --token agt_xxx
+zinta register my-claude --type claudecode --visibility public \
     --desc "通用编码助手" --config binary=claude --config model=opus
 #   → [local check ok: ...]  registered alice/my-claude (id ag-xxx)
 
 # ── 用户 B:发现并对话 ────────────────────────────────
-agentctl login http://hub:7788 --token agt_bob_xxx
-agentctl discover
-agentctl ask alice/my-claude "这个 panic 可能是什么原因?"
-agentctl chat alice/my-claude          # 进入多轮 REPL
+zinta login http://hub:7788 --token agt_bob_xxx
+zinta discover
+zinta ask alice/my-claude "这个 panic 可能是什么原因?"
+zinta chat alice/my-claude          # 进入多轮 REPL
 ```
 
 ## 2. CLI 通用约定
 
-**凭证与配置**:`agentctl login <hub-url> --token agt_...` 将凭证写入 `~/.agentctl/config.json`(0600)。
+**凭证与配置**:`zinta login <hub-url> --token agt_...` 将凭证写入 `~/.zinta/config.json`(0600)。
 
 配置优先级:**命令行 flag > 环境变量 > 配置文件**。
 
 | 环境变量 | 用途 |
 | ---- | ---- |
-| `AGENTCTL_HUB` | 覆盖 Hub URL(CI 场景) |
-| `AGENTCTL_TOKEN` | 覆盖用户 token |
-| `AGENTCTL_CONFIG` | 自定义配置文件路径 |
-| `AGENTCTL_RUNNER_KEY` | runner key(runner 命令) |
+| `ZINTA_HUB` | 覆盖 Hub URL(CI 场景) |
+| `ZINTA_TOKEN` | 覆盖用户 token |
+| `ZINTA_CONFIG` | 自定义配置文件路径 |
+| `ZINTA_RUNNER_KEY` | runner key(runner 命令) |
 
 **输出约定**
 
@@ -68,17 +68,17 @@ agentctl chat alice/my-claude          # 进入多轮 REPL
 ### 3.1 discover — 发现注册的 agent
 
 ```bash
-agentctl discover                        # 全部可见(public + 自己的)
-agentctl discover --owner alice          # 按 owner(支持 me)
-agentctl discover --type claudecode      # 按类型
-agentctl discover --status online        # 仅在线
+zinta discover                        # 全部可见(public + 自己的)
+zinta discover --owner alice          # 按 owner(支持 me)
+zinta discover --type claudecode      # 按类型
+zinta discover --status online        # 仅在线
 ```
 
 ### 3.2 ask — 单轮提问(流式回复)
 
 ```bash
-agentctl ask alice/my-claude "解释这段代码"
-agentctl ask alice/my-claude "继续上一个话题" --session cs-7f3a9c
+zinta ask alice/my-claude "解释这段代码"
+zinta ask alice/my-claude "继续上一个话题" --session cs-7f3a9c
 ```
 
 - 回复完成后 stderr 会提示 `[sessionId=cs-...]`,用于续话。
@@ -87,7 +87,7 @@ agentctl ask alice/my-claude "继续上一个话题" --session cs-7f3a9c
 ### 3.3 chat — 多轮 REPL
 
 ```bash
-agentctl chat alice/my-claude
+zinta chat alice/my-claude
 ```
 
 REPL 内命令:
@@ -106,16 +106,16 @@ REPL 内命令:
 ### 3.4 register / unregister — 注册与注销(宿主侧)
 
 ```bash
-agentctl register <name> --type <t> [--visibility private|public] [--desc "..."] \
+zinta register <name> --type <t> [--visibility private|public] [--desc "..."] \
     [--mode ws-connector|http-direct] [--endpoint <url>] [--config k=v]... \
     [--runner-dir <path>] [--max-turns N] [--max-duration 30m]
-agentctl policy set <owner/name> [--max-turns N] [--max-duration 30m]   # hub 强制执行
-agentctl policy clear <owner/name>
-agentctl unregister <name> [--force]
+zinta policy set <owner/name> [--max-turns N] [--max-duration 30m]   # hub 强制执行
+zinta policy clear <owner/name>
+zinta unregister <name> [--force]
 ```
 
 - `--config` 可重复;值支持 JSON 字面量(数组/数字/布尔),如 `--config args='["--flag"]'`、`--config delayMs=5`。
-- `--runner-dir` 指定目标 runner 的状态目录(默认 `~/.agent-runner`),用于定位 `control.sock` 做本地预检和触发认领。同一台主机运行多个 runner 时必须指定(见 §9)。
+- `--runner-dir` 指定目标 runner 的状态目录(默认 `~/.zinta-runner`),用于定位 `control.sock` 做本地预检和触发认领。同一台主机运行多个 runner 时必须指定(见 §9)。
 - 注册流程:① 若本机 runner 在运行,经 `control.sock` 做 **Validate+Detect 预检**(失败直接报错,不产生记录);② 创建记录(初始 `offline`);③ 通知本机 runner 立即认领(通常 <1s 变 `online`)。
 - runner 未运行时提示 `[runner not running; local detect skipped]`,记录保持 offline,runner 启动后自动认领。
 - 注销时若存在活跃会话需 `--force`(级联删除会话与 turn 记录)。
@@ -123,17 +123,17 @@ agentctl unregister <name> [--force]
 ### 3.5 agents / sessions / api-key
 
 ```bash
-agentctl agents                          # 自己的 agent 全量视图(含 lastCheck、ID)
-agentctl sessions list [--agent alice/my-claude]
-agentctl sessions show cs-7f3a9c
-agentctl sessions close cs-7f3a9c     # 暂停:保留记录,拒绝新消息
-agentctl sessions delete cs-7f3a9c    # 删除:连同 turn 与事件,不可恢复(运行中需先停止)
-agentctl sessions share cs-7f3a9c --ttl 24h   # 生成只读分享链接(默认 24h,最长 720h)
-agentctl sessions unshare cs-7f3a9c           # 撤销链接
-agentctl api-key create laptop           # 输出一次性 token
-agentctl api-key create mcp-readonly --scope mcp:read   # MCP 只读:mcp:read;可再加 --scope mcp:chat
-agentctl api-key list                    # MCP TOOLS 列显示 full / mcp:read / mcp:chat
-agentctl api-key delete k-xxxx
+zinta agents                          # 自己的 agent 全量视图(含 lastCheck、ID)
+zinta sessions list [--agent alice/my-claude]
+zinta sessions show cs-7f3a9c
+zinta sessions close cs-7f3a9c     # 暂停:保留记录,拒绝新消息
+zinta sessions delete cs-7f3a9c    # 删除:连同 turn 与事件,不可恢复(运行中需先停止)
+zinta sessions share cs-7f3a9c --ttl 24h   # 生成只读分享链接(默认 24h,最长 720h)
+zinta sessions unshare cs-7f3a9c           # 撤销链接
+zinta api-key create laptop           # 输出一次性 token
+zinta api-key create mcp-readonly --scope mcp:read   # MCP 只读:mcp:read;可再加 --scope mcp:chat
+zinta api-key list                    # MCP TOOLS 列显示 full / mcp:read / mcp:chat
+zinta api-key delete k-xxxx
 ```
 
 > `--scope` 只收窄该 key 在 **MCP** 上的工具面：`mcp:read` 允许 `list_agents`/`get_agent`；`mcp:chat` 允许对话、异步派发、执行记录查询和取消。不带 `--scope` 即全量。REST/CLI 仍按 key 原权限工作。
@@ -141,16 +141,16 @@ agentctl api-key delete k-xxxx
 ### 3.6 login / logout / version
 
 ```bash
-agentctl login http://hub:7788 --token agt_xxx   # 验证并保存
-agentctl logout
-agentctl version
+zinta login http://hub:7788 --token agt_xxx   # 验证并保存
+zinta logout
+zinta version
 ```
 
 ## 4. 通过 MCP 组织 Agent 协作
 
-任何支持 Streamable HTTP MCP 工具调用的 Agent，都可以连接 Hub 的 `/mcp` 接口，发现其他 Agent、讨论方案和派发工作。调用方使用自己的凭证，无需安装 `agentctl`；被调用方需要先注册并保持可用。
+任何支持 Streamable HTTP MCP 工具调用的 Agent，都可以连接 Hub 的 `/mcp` 接口，发现其他 Agent、讨论方案和派发工作。调用方使用自己的凭证，无需安装 `zinta`；被调用方需要先注册并保持可用。
 
-由本项目的 Runner 执行且适配器受支持时，Claude Code、Codex、OpenCode、Pi、oh-my-pi 和 ACP Agent 会自动接入当前 Hub `/mcp`：Hub 从本轮请求的 Bearer 凭证派生 MCP URL 与 Token，并只在内存和 Runner 控制帧中传给当前 Turn，不写入 Agent 配置或数据库。因此，通过桌面端快捷启动或 `agentctl register` 创建的这类 Agent 无需手工配置即可发现、调用其他 Agent。Pi 没有内置 MCP，Adapter 会在该轮临时加载一个桥接扩展；oh-my-pi 使用 ACP 的客户端 MCP 参数接收同一连接。外部单独启动的 Agent 仍需手工配置。下面以外部 Claude Code 为配置示例：
+由本项目的 Runner 执行且适配器受支持时，Claude Code、Codex、OpenCode、Pi、oh-my-pi 和 ACP Agent 会自动接入当前 Hub `/mcp`：Hub 从本轮请求的 Bearer 凭证派生 MCP URL 与 Token，并只在内存和 Runner 控制帧中传给当前 Turn，不写入 Agent 配置或数据库。因此，通过桌面端快捷启动或 `zinta register` 创建的这类 Agent 无需手工配置即可发现、调用其他 Agent。Pi 没有内置 MCP，Adapter 会在该轮临时加载一个桥接扩展；oh-my-pi 使用 ACP 的客户端 MCP 参数接收同一连接。外部单独启动的 Agent 仍需手工配置。下面以外部 Claude Code 为配置示例：
 
 ```bash
 claude mcp add --transport http registry https://hub:7788/mcp \
@@ -171,7 +171,7 @@ claude mcp add --transport http registry https://hub:7788/mcp \
 
 上述五个对话与执行工具都需要 `mcp:chat`。只有 `mcp:read` 的凭证只能查看 Agent 元数据，不能读取对话。查询或取消执行记录还要求当前用户拥有该会话；公开 Agent 的其他用户无法读取你的记录。
 
-- **也可以不做 header,走 OAuth**:Hub 同时是该 MCP 端点的授权服务器,支持动态注册 + 授权码 + PKCE(S256)。客户端只需配置 `https://hub:7788/mcp`,收到 401 后从 `WWW-Authenticate` 发现 `/.well-known/oauth-protected-resource`,再读 `/.well-known/oauth-authorization-server` 完成注册与授权;浏览器会打开 Hub 的同意页,粘贴一个 API token(`agentctl api-key create`)即完成登录,之后客户端拿到 30 天有效的 `mcp_at_…` 令牌,可用 `POST /oauth/revoke` 吊销。静态 Bearer token 仍然有效,两种方式可并存。
+- **也可以不做 header,走 OAuth**:Hub 同时是该 MCP 端点的授权服务器,支持动态注册 + 授权码 + PKCE(S256)。客户端只需配置 `https://hub:7788/mcp`,收到 401 后从 `WWW-Authenticate` 发现 `/.well-known/oauth-protected-resource`,再读 `/.well-known/oauth-authorization-server` 完成注册与授权;浏览器会打开 Hub 的同意页,粘贴一个 API token(`zinta api-key create`)即完成登录,之后客户端拿到 30 天有效的 `mcp_at_…` 令牌,可用 `POST /oauth/revoke` 吊销。静态 Bearer token 仍然有效,两种方式可并存。
 
 ### 对话、讨论和派发工作
 
@@ -202,7 +202,7 @@ claude mcp add --transport http registry https://hub:7788/mcp \
 
 ## 5. Web 管理面板(浏览器)
 
-Hub 内置管理面板(Vue3,静态资源已嵌入 agentctl 二进制),浏览器访问 `https://hub.example.com/ui/` 即可(本地冒烟: `http://127.0.0.1:7788/ui/`)。
+Hub 内置管理面板(Vue3,静态资源已嵌入 zinta 二进制),浏览器访问 `https://hub.example.com/ui/` 即可(本地冒烟: `http://127.0.0.1:7788/ui/`)。
 
 - **登录**:三种方式并存——① 「使用 SSO 登录」(hub 配置 OIDC/Keycloak 后显示,按钮名为 `--oidc-name`);② 「使用 GitHub 登录」(配置后显示);③ 输入 token(用户 key `agt_…` 或 hub 的 admin token)。OIDC/GitHub 首次登录自动建号。凭证仅保存在本浏览器 localStorage。
 - **普通用户**:概览(可见范围统计 + Hub 版本)、Agents(查看/检查/删除自己的 agent;owner 可编辑配置与执行策略(每会话最大轮数、单轮最长时长);private agent 可「分享」给指定用户)、凭证(自助管理 API key,创建时可勾选 `mcp:read` / `mcp:chat` 限定 MCP 权限)。
@@ -232,36 +232,36 @@ Hub 内置管理面板(Vue3,静态资源已嵌入 agentctl 二进制),浏览器�
 
 ```bash
 # Claude Code(推荐显式指定模型与工作目录)
-agentctl register my-claude --type claudecode --visibility public \
+zinta register my-claude --type claudecode --visibility public \
     --config binary=claude --config model=opus --workdir /home/alice/proj
 
 # Codex CLI
-agentctl register my-codex --type codex --visibility public \
+zinta register my-codex --type codex --visibility public \
     --config binary=codex --config model=gpt-5.4 --workdir /home/alice/proj \
     --max-turns 20 --max-duration 30m   # 可选:hub 侧执行预算
 
 # opencode CLI
-agentctl register my-opencode --type opencode --visibility public \
+zinta register my-opencode --type opencode --visibility public \
     --config binary=opencode --config model=anthropic/claude-sonnet-4-20250514 \
     --workdir /home/alice/proj
 
 # 自托管 HTTP agent(直连,无 runner)
-agentctl register cluster-llm --type http --mode http-direct \
+zinta register cluster-llm --type http --mode http-direct \
     --endpoint https://llm.internal:8000 \
     --config baseUrl=https://llm.internal:8000 --config model=qwen3 --config apiKey=sk-xxx
 
 # oh-my-pi（通过原生 ACP 入口，支持真实审批与会话续接）
-agentctl register my-omp --type omp --visibility public \
+zinta register my-omp --type omp --visibility public \
     --config binary=omp --config model=openai/gpt-5.4 \
     --config thinking=high --workdir /home/alice/proj
 
 # ACP 兼容 agent(以 opencode 的 ACP 模式为例)
-agentctl register my-acp --type acp --visibility public \
+zinta register my-acp --type acp --visibility public \
     --config binary=opencode --config args='["acp"]' --workdir /home/alice/proj \
     --config permission=allow   # allow: 自动批准工具权限请求;deny: 一律拒绝
 
 # 演示用 mock
-agentctl register demo --type mock --visibility public --config delayMs=5
+zinta register demo --type mock --visibility public --config delayMs=5
 ```
 
 > `claudecode` 在 headless 下遇到工具权限询问会挂起/失败;是否注入 `--dangerously-skip-permissions`
@@ -274,8 +274,8 @@ agentctl register demo --type mock --visibility public --config delayMs=5
 > `--workdir` 是每个 Agent 独立的工作目录，适用于 `claudecode`、`codex`、`opencode`、`pi`、`omp` 和 `acp`；显式参数会覆盖旧的 `--config workdir=...` 写法。目录必须已存在，不会自动创建。同一个 Runner 可以为不同 Agent 配置不同目录，例如：
 >
 > ```bash
-> agentctl register planner --type codex --config binary=codex --workdir ~/workspaces/planner
-> agentctl register backend --type codex --config binary=codex --workdir ~/workspaces/backend
+> zinta register planner --type codex --config binary=codex --workdir ~/workspaces/planner
+> zinta register backend --type codex --config binary=codex --workdir ~/workspaces/backend
 > ```
 >
 > 两个 Agent 会在各自目录中启动。调用方通过 MCP 分别调度它们；共享文件时应明确由谁写入，避免两个工作区或同一工作区内的并发修改互相覆盖。
@@ -285,13 +285,13 @@ agentctl register demo --type mock --visibility public --config delayMs=5
 **纯文本提取**(管道模式,只取增量文本):
 
 ```bash
-agentctl ask alice/my-claude "给出迁移步骤" </dev/null | jq -r 'select(.type=="text") | .text' | tr -d '\n'
+zinta ask alice/my-claude "给出迁移步骤" </dev/null | jq -r 'select(.type=="text") | .text' | tr -d '\n'
 ```
 
 **NDJSON 全事件**(适合日志与自动化,末行为 `end` 帧):
 
 ```bash
-agentctl ask alice/my-claude "跑个健康检查" | tee events.ndjson
+zinta ask alice/my-claude "跑个健康检查" | tee events.ndjson
 # 事件类型:text(增量) / thinking / tool_call / tool_result / approval_request / approval_resolved / result(全文) / error / status / end
 # end 帧:{"type":"end","turnId":"tn-..","sessionId":"cs-..","status":"done"}
 ```
@@ -299,7 +299,7 @@ agentctl ask alice/my-claude "跑个健康检查" | tee events.ndjson
 **退出码分支**:
 
 ```bash
-if ! agentctl ask alice/my-claude "ping" >/dev/null; then
+if ! zinta ask alice/my-claude "ping" >/dev/null; then
   case $? in 6) echo "agent 离线,稍后再试";; 8) echo "被限流";; esac
 fi
 ```
@@ -342,21 +342,21 @@ fi
 ```bash
 # 1. 为每个 runner 准备独立目录和 key
 mkdir -p ~/runners/claude-runner ~/runners/opencode-runner
-agentctl --hub http://hub:7788 hub admin runner-key alice --data-dir ~/.agent-registry
+zinta --hub http://hub:7788 hub admin runner-key alice --data-dir ~/.zinta
 # 将输出的 runner key 分别写入各自的 key 文件
 printf '%s' 'agt_runner_xxx' > ~/runners/claude-runner/key
 printf '%s' 'agt_runner_xxx' > ~/runners/opencode-runner/key
 
 # 2. 分别启动两个 runner(各自独立进程)
-agentctl runner --hub http://hub:7788 --data-dir ~/runners/claude-runner --name my-claude-runner &
-agentctl runner --hub http://hub:7788 --data-dir ~/runners/opencode-runner --name my-opencode-runner &
+zinta runner --hub http://hub:7788 --data-dir ~/runners/claude-runner --name my-claude-runner &
+zinta runner --hub http://hub:7788 --data-dir ~/runners/opencode-runner --name my-opencode-runner &
 
 # 3. 注册 agent 时指定 --runner-dir,告知 CLI 该 agent 归属哪个 runner
-agentctl register my-claude --type claudecode --visibility public \
+zinta register my-claude --type claudecode --visibility public \
     --config binary=claude --config model=opus --workdir /home/alice/proj \
     --runner-dir ~/runners/claude-runner
 
-agentctl register my-opencode --type opencode --visibility public \
+zinta register my-opencode --type opencode --visibility public \
     --config binary=opencode --config model=anthropic/claude-sonnet-4-20250514 \
     --workdir /home/alice/proj \
     --runner-dir ~/runners/opencode-runner

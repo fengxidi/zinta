@@ -16,9 +16,9 @@ import (
 	"sync"
 	"time"
 
-	"agentregistry/internal/chatrunner"
-	"agentregistry/internal/protocol"
-	"agentregistry/internal/store"
+	"zinta/internal/chatrunner"
+	"zinta/internal/protocol"
+	"zinta/internal/store"
 )
 
 const (
@@ -99,7 +99,7 @@ func New(st store.Store, chat *chatrunner.Service, opts Options) *Service {
 		opts.Logger = slog.Default()
 	}
 	if opts.Git == nil {
-		opts.Git = NewCommandGit(filepath.Join(os.TempDir(), "agent-registry-projects"))
+		opts.Git = NewCommandGit(filepath.Join(os.TempDir(), "zinta-projects"))
 	}
 	if opts.Deploy == nil {
 		opts.Deploy = &WebhookDeploy{}

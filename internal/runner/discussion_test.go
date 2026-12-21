@@ -10,11 +10,11 @@ import (
 	"testing"
 	"time"
 
-	"agentregistry/internal/adapter"
-	_ "agentregistry/internal/adapter/claudecode"
-	_ "agentregistry/internal/adapter/codex"
-	"agentregistry/internal/protocol"
 	"github.com/gorilla/websocket"
+	"zinta/internal/adapter"
+	_ "zinta/internal/adapter/claudecode"
+	_ "zinta/internal/adapter/codex"
+	"zinta/internal/protocol"
 )
 
 func TestDiscussionRunnerRejectsUnsafeLocalConfig(t *testing.T) {

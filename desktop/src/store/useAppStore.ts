@@ -133,9 +133,9 @@ interface AppState {
   clearNotice: () => void
 }
 
-const MODE_KEY = 'agent-registry.desktop.mode'
-const PROFILE_KEY = 'agent-registry.desktop.profile'
-const HISTORY_STORAGE_KEY = 'agent-registry.desktop.historyStorage'
+const MODE_KEY = 'zinta.desktop.mode'
+const PROFILE_KEY = 'zinta.desktop.profile'
+const HISTORY_STORAGE_KEY = 'zinta.desktop.historyStorage'
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
 function initialHistoryStorage(): HistoryStorage {
@@ -1265,10 +1265,10 @@ export const useAppStore = create<AppState>((set, get) => {
           runnerService: null,
           error: '本地 Sidecar 已退出，可点击“重启本地服务”。',
         })
-        sendSystemNotification('Agent Registry · 服务已退出', '本地 Sidecar 已退出，可点击“重启本地服务”恢复连接。', 'error')
+        sendSystemNotification('Zinta · 服务已退出', '本地 Sidecar 已退出，可点击“重启本地服务”恢复连接。', 'error')
       } else if (state.runnerService) {
         set({ runnerService: null, runnerSignature: null, error: '远程 Runner Sidecar 已退出。' })
-        sendSystemNotification('Agent Registry · Runner 已退出', '远程 Runner Sidecar 已退出，请重新连接或检查服务状态。', 'error')
+        sendSystemNotification('Zinta · Runner 已退出', '远程 Runner Sidecar 已退出，请重新连接或检查服务状态。', 'error')
       }
     },
 

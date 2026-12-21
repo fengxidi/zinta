@@ -13,8 +13,8 @@ import (
 	"syscall"
 	"time"
 
-	"agentregistry/internal/adapter"
-	"agentregistry/internal/protocol"
+	"zinta/internal/adapter"
+	"zinta/internal/protocol"
 )
 
 // streamInteractive uses Claude Code's bidirectional stream-json mode. In this

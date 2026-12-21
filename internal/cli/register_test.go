@@ -8,8 +8,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"agentregistry/internal/client"
-	"agentregistry/internal/protocol"
+	"zinta/internal/client"
+	"zinta/internal/protocol"
 )
 
 // TestRegisterWorkdirFlag checks the explicit per-agent startup directory is

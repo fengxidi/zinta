@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"agentregistry/internal/client"
-	"agentregistry/internal/protocol"
+	"zinta/internal/client"
+	"zinta/internal/protocol"
 )
 
 // TestSessionShareTranscript: an owner can mint an expiring read-only link,

@@ -91,7 +91,7 @@ only by this adversarial native test; production rejects custom CLI arguments.
 Run this opt-in test with:
 
 ```sh
-AGENT_REGISTRY_TEST_NATIVE_CLAUDE=1 GOCACHE=/tmp/agent-registry-go-cache \
+ZINTA_TEST_NATIVE_CLAUDE=1 GOCACHE=/tmp/zinta-go-cache \
   go test ./internal/adapter/claudecode -run '^TestNativeDiscussionIsolation$' -count=1 -v
 ```
 

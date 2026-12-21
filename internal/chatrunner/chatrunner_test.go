@@ -8,9 +8,9 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"agentregistry/internal/adapter"
-	"agentregistry/internal/protocol"
-	"agentregistry/internal/store"
+	"zinta/internal/adapter"
+	"zinta/internal/protocol"
+	"zinta/internal/store"
 )
 
 func TestDigest(t *testing.T) {

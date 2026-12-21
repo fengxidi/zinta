@@ -1,10 +1,10 @@
-# agent-registry 管理面板(前端)— Kubernetes 部署清单(独立于 deploy/k8s.yaml)。
+# zinta 管理面板(前端)— Kubernetes 部署清单(独立于 deploy/k8s.yaml)。
 #
 # 说明:
 #   * 部署到同一 hub-test namespace(前置:已应用 deploy/k8s.yaml 创建 namespace 与 Hub)。
 #   * 面板由 Nginx 镜像(web/Dockerfile)托管静态资源 /ui/,并经网关对外暴露;
 #     /api/*、/ws/*、/mcp、/healthz 由 deploy/k8s.yaml 的 ApisixRoute 直连 Hub。
-#   * agent-web 无状态,可自由扩容与滚动更新,不受 Hub 单副本约束影响。
+#   * zinta-web 无状态,可自由扩容与滚动更新,不受 Hub 单副本约束影响。
 #
 # 部署步骤:
 #   1. 构建并推送镜像(仓库前缀见 Makefile REGISTRY):
@@ -18,29 +18,29 @@
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: agent-web
+  name: zinta-web
   namespace: hub-test
   labels:
-    app: agent-web
+    app: zinta-web
 spec:
   replicas: 1                                   # 无状态,可按需扩容
   selector:
     matchLabels:
-      app: agent-web
+      app: zinta-web
   template:
     metadata:
       labels:
-        app: agent-web
+        app: zinta-web
     spec:
       containers:
         - name: web
-          image: agent-web:v0.1.2   # TODO: 替换为你推送的 tag
+          image: zinta-web:v0.1.2   # TODO: 替换为你推送的 tag
           imagePullPolicy: IfNotPresent
           env:
             # nginx 启动时按此解析 /api 反代后端(网关侧已把 /api/* 直连 Hub,
             # 此处仅保证 nginx 配置可加载;须与 Hub Service 同名可用)
             - name: HUB_UPSTREAM
-              value: http://agent-hub.hub-test.svc.cluster.local:7788
+              value: http://zinta-hub.hub-test.svc.cluster.local:7788
           ports:
             - name: http
               containerPort: 80
@@ -69,25 +69,25 @@ spec:
 apiVersion: v1
 kind: Service
 metadata:
-  name: agent-web
+  name: zinta-web
   namespace: hub-test
 spec:
   type: ClusterIP
   selector:
-    app: agent-web
+    app: zinta-web
   ports:
     - name: http
       port: 80
       targetPort: http
 ---
-# ── APISIX 对外入口(面板域名 agent-registry.ai)──────────────────
+# ── APISIX 对外入口(面板域名 zinta.ai)──────────────────
 # ui: 静态页面 + /api 反代(nginx 代理到 Hub);
 # ws: runner 反向 WebSocket 通道直连 Hub(面板不承载 WS);
 # hub: /mcp、/oauth/*、/.well-known/*、/healthz 直连 Hub(MCP 客户端与 OAuth 发现端点)。
 apiVersion: apisix.apache.org/v2
 kind: ApisixRoute
 metadata:
-  name: agent-web
+  name: zinta-web
   namespace: hub-test
 spec:
   ingressClassName: apisix-internal
@@ -95,7 +95,7 @@ spec:
     - name: ui
       match:
         hosts:
-          - agent-registry.ai
+          - zinta.ai
         paths:
           - /
           - /ui
@@ -107,13 +107,13 @@ spec:
         read: 1h
         send: 1h
       backends:
-        - serviceName: agent-web
+        - serviceName: zinta-web
           servicePort: 80
           weight: 100
     - name: ws
       match:
         hosts:
-          - agent-registry.ai
+          - zinta.ai
         paths:
           - /ws/*
       websocket: true                       # runner 反向通道
@@ -122,13 +122,13 @@ spec:
         read: 1h
         send: 1h
       backends:
-        - serviceName: agent-hub
+        - serviceName: zinta-hub
           servicePort: 7788
           weight: 100
     - name: hub
       match:
         hosts:
-          - agent-registry.ai
+          - zinta.ai
         paths:
           - /mcp
           - /oauth/*
@@ -140,6 +140,6 @@ spec:
         read: 1h                             # chat 为阻塞调用(上限 10m),流式响应不设短超时
         send: 1h
       backends:
-        - serviceName: agent-hub
+        - serviceName: zinta-hub
           servicePort: 7788
           weight: 100

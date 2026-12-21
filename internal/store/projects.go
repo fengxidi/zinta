@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"time"
 
-	"agentregistry/internal/protocol"
+	"zinta/internal/protocol"
 )
 
 func cloneCheckCommands(in []protocol.CheckCommand) []protocol.CheckCommand {

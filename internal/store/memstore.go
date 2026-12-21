@@ -8,7 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"agentregistry/internal/protocol"
+	"zinta/internal/protocol"
 )
 
 // MemStore is an in-memory Store used by unit tests, the e2e suite and the

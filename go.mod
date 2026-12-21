@@ -1,4 +1,4 @@
-module agentregistry
+module zinta
 
 go 1.26.2
 

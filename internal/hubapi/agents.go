@@ -9,10 +9,10 @@ import (
 	"regexp"
 	"strconv"
 
-	"agentregistry/internal/adapter"
-	"agentregistry/internal/auth"
-	"agentregistry/internal/protocol"
-	"agentregistry/internal/store"
+	"zinta/internal/adapter"
+	"zinta/internal/auth"
+	"zinta/internal/protocol"
+	"zinta/internal/store"
 )
 
 // maxBodyBytes caps every JSON request body (design §9.1).

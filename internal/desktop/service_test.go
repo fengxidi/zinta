@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"agentregistry/internal/store"
+	"zinta/internal/store"
 )
 
 func TestLoadConfig(t *testing.T) {
@@ -43,7 +43,7 @@ func TestLoadConfig(t *testing.T) {
 func TestBootstrapLocalCredentialsReusesSecrets(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
-	st, err := store.OpenSQLite(ctx, filepath.Join(dir, "agentregistry.db"))
+	st, err := store.OpenSQLite(ctx, filepath.Join(dir, "zinta.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"agentregistry/internal/adapter"
-	"agentregistry/internal/protocol"
 	"gopkg.in/yaml.v3"
+	"zinta/internal/adapter"
+	"zinta/internal/protocol"
 )
 
 const storeCompatFixture = `providers:

@@ -15,9 +15,9 @@ import (
 
 	_ "github.com/glebarez/go-sqlite"
 
-	"agentregistry/internal/adapter"
-	"agentregistry/internal/adapter/nativehistory"
-	"agentregistry/internal/protocol"
+	"zinta/internal/adapter"
+	"zinta/internal/adapter/nativehistory"
+	"zinta/internal/protocol"
 )
 
 // Sessions reads OpenCode's local SQLite session index and filters it by the

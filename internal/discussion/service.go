@@ -14,10 +14,10 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"agentregistry/internal/adapter"
-	"agentregistry/internal/chatrunner"
-	"agentregistry/internal/protocol"
-	"agentregistry/internal/store"
+	"zinta/internal/adapter"
+	"zinta/internal/chatrunner"
+	"zinta/internal/protocol"
+	"zinta/internal/store"
 )
 
 type Options struct {

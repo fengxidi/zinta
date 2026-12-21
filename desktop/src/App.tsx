@@ -14,7 +14,7 @@ import { GroupChatView } from './components/GroupChatView'
 import { ProjectGroupsView } from './components/ProjectGroupsView'
 import { CompareView } from './components/CompareView'
 
-const SIDEBAR_COLLAPSED_KEY = 'agent-registry.desktop.sidebar.collapsed'
+const SIDEBAR_COLLAPSED_KEY = 'zinta.desktop.sidebar.collapsed'
 
 export function App() {
   const {
@@ -89,8 +89,8 @@ export function App() {
   if (!booted) {
     return (
       <div className="splash-screen">
-        <div className="brand-mark large">AR</div>
-        <h1>Agent Registry Desktop</h1>
+        <div className="brand-mark large">Z</div>
+        <h1>Zinta Desktop</h1>
         <p>正在读取连接配置并准备本地服务…</p>
       </div>
     )
@@ -99,7 +99,7 @@ export function App() {
   if (!isDesktopRuntime()) {
     return (
       <div className="splash-screen">
-        <div className="brand-mark large">AR</div>
+        <div className="brand-mark large">Z</div>
         <h1>请使用 Tauri 启动桌面端</h1>
         <p>{error || '当前页面运行在普通浏览器中，无法启动本地 Sidecar。'}</p>
         <code>cd desktop && npm install && npm run tauri dev</code>

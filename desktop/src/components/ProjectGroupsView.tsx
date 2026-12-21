@@ -44,7 +44,7 @@ export function ProjectGroupsView() {
   return <ProjectWorkspace key={resolved.scope} scope={resolved.scope} client={resolved.client} />
 }
 
-function navigationKey(scope: string) { return `agent-registry.project-groups.nav.${scope}` }
+function navigationKey(scope: string) { return `zinta.project-groups.nav.${scope}` }
 
 function ProjectWorkspace({ scope, client }: { scope: string; client: HubClient }) {
   const [groups, setGroups] = useState<ProjectGroup[]>([])

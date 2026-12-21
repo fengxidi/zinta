@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Add local Git Worktree management, real PTY terminals, and multi-Agent parallel comparison to Agent Registry Desktop without changing Hub authority or protocols.
+**Goal:** Add local Git Worktree management, real PTY terminals, and multi-Agent parallel comparison to Zinta Desktop without changing Hub authority or protocols.
 
 **Architecture:** Tauri/Rust commands own local Git and PTY operations; React views present worktrees, diffs, terminals, and concurrent agent runs. Agent execution continues through the existing Hub REST/NDJSON client, so local/remote permissions and approvals remain unchanged.
 
@@ -245,7 +245,7 @@ Run:
 - `cargo test --manifest-path desktop/src-tauri/Cargo.toml`
 - `cargo check --manifest-path desktop/src-tauri/Cargo.toml`
 - `cd desktop && npm test -- --run && npm run build`
-- `GOCACHE=/tmp/agent-registry-go-cache go test ./... -count=1`
+- `GOCACHE=/tmp/zinta-go-cache go test ./... -count=1`
 - `git diff --check`
 
 - [ ] **Step 3: Manual smoke test**

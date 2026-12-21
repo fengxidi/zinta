@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"agentregistry/internal/protocol"
+	"zinta/internal/protocol"
 )
 
 func discussionStores(t *testing.T, run func(*testing.T, Store)) {

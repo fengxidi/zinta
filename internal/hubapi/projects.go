@@ -6,8 +6,8 @@ import (
 	"net/http"
 	"strings"
 
-	"agentregistry/internal/protocol"
-	"agentregistry/internal/store"
+	"zinta/internal/protocol"
+	"zinta/internal/store"
 )
 
 func (s *Server) RecoverProjects(ctx context.Context) error {

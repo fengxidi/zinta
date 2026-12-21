@@ -49,7 +49,7 @@ export function CustomThemePreview({ tokens }: { tokens: CustomThemeTokens }) {
   return (
     <div className="custom-theme-preview" style={style} aria-hidden="true">
       <div className="custom-theme-preview-sidebar">
-        <div className="custom-theme-preview-brand"><span>AR</span><strong>Agent</strong></div>
+        <div className="custom-theme-preview-brand"><span>Z</span><strong>Zinta</strong></div>
         <div className="custom-theme-preview-nav active">界面主题</div>
         <div className="custom-theme-preview-nav">对话</div>
         <div className="custom-theme-preview-nav">群聊</div>

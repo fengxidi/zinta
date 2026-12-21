@@ -13,9 +13,9 @@ const (
 	MaxToolOutputBytes = 64 << 10
 	// MCPRegistryServerName is the standard server key injected into agent
 	// runtimes. MCPTokenEnv is used by adapters that keep secrets out of argv.
-	MCPRegistryServerName = "agent-registry"
-	MCPTokenEnv           = "AGENT_REGISTRY_MCP_TOKEN"
-	MCPAgentIDEnv         = "AGENT_REGISTRY_AGENT_ID"
+	MCPRegistryServerName = "zinta"
+	MCPTokenEnv           = "ZINTA_MCP_TOKEN"
+	MCPAgentIDEnv         = "ZINTA_AGENT_ID"
 )
 
 // EnvWithValue replaces (or adds) one environment variable in base.

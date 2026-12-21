@@ -461,20 +461,20 @@ fn spawn_sidecar(
 }
 
 fn resolve_sidecar_path() -> Result<PathBuf, String> {
-    if let Ok(path) = std::env::var("AGENTCTL_SIDECAR") {
+    if let Ok(path) = std::env::var("ZINTA_SIDECAR") {
         let path = PathBuf::from(path);
         if path.is_file() {
             return Ok(path);
         }
         return Err(format!(
-            "AGENTCTL_SIDECAR 指向的文件不存在: {}",
+            "ZINTA_SIDECAR 指向的文件不存在: {}",
             path.display()
         ));
     }
 
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
-            let candidate = dir.join("agentctl");
+            let candidate = dir.join("zinta");
             if candidate.is_file() {
                 return Ok(candidate);
             }
@@ -487,17 +487,17 @@ fn resolve_sidecar_path() -> Result<PathBuf, String> {
         for entry in entries.flatten() {
             let path = entry.path();
             let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-            if path.is_file() && name.starts_with("agentctl-") {
+            if path.is_file() && name.starts_with("zinta-") {
                 return Ok(path);
             }
         }
     }
 
-    let project_binary = manifest.join("../../bin/agentctl");
+    let project_binary = manifest.join("../../bin/zinta");
     if project_binary.is_file() {
         return Ok(project_binary.canonicalize().unwrap_or(project_binary));
     }
-    Err("找不到 Go Sidecar；请先执行 npm run sidecar 或设置 AGENTCTL_SIDECAR".into())
+    Err("找不到 Go Sidecar；请先执行 npm run sidecar 或设置 ZINTA_SIDECAR".into())
 }
 
 fn app_data_dir(app: &AppHandle) -> Result<PathBuf, String> {
@@ -628,7 +628,7 @@ pub fn run() {
             terminal::terminal_stop
         ])
         .build(tauri::generate_context!())
-        .expect("failed to build Agent Registry desktop application");
+        .expect("failed to build Zinta desktop application");
 
     app.run(move |app_handle, event| {
         if matches!(event, RunEvent::Exit | RunEvent::ExitRequested { .. }) {

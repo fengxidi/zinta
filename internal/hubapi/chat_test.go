@@ -4,7 +4,7 @@ import (
 	"errors"
 	"testing"
 
-	"agentregistry/internal/protocol"
+	"zinta/internal/protocol"
 )
 
 func TestValidateMessageAllowsAttachmentsOnly(t *testing.T) {

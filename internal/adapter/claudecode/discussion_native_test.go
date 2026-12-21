@@ -20,8 +20,8 @@ import (
 // and can send a tool call even though no tool has been offered. Ordinary unit
 // tests separately check that ChatStream installs these same args/environment.
 func TestNativeDiscussionIsolation(t *testing.T) {
-	if os.Getenv("AGENT_REGISTRY_TEST_NATIVE_CLAUDE") != "1" {
-		t.Skip("set AGENT_REGISTRY_TEST_NATIVE_CLAUDE=1 to probe the installed CLI")
+	if os.Getenv("ZINTA_TEST_NATIVE_CLAUDE") != "1" {
+		t.Skip("set ZINTA_TEST_NATIVE_CLAUDE=1 to probe the installed CLI")
 	}
 	binary, err := exec.LookPath("claude")
 	if err != nil {

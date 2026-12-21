@@ -331,7 +331,7 @@ fn start_terminal_session(
     command.cwd(&cwd);
     command.env("TERM", "xterm-256color");
     command.env("COLORTERM", "truecolor");
-    command.env("TERM_PROGRAM", "Agent Registry");
+    command.env("TERM_PROGRAM", "Zinta");
 
     let mut child = slave
         .spawn_command(command)

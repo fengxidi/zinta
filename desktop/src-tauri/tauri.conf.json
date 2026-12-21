@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Agent Registry",
+  "productName": "Zinta",
   "version": "0.1.0",
-  "identifier": "ai.agentregistry.desktop",
+  "identifier": "ai.zinta.desktop",
   "build": {
     "beforeDevCommand": "npm run sidecar && npm run dev",
     "devUrl": "http://localhost:1420",
@@ -13,7 +13,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "Agent Registry",
+        "title": "Zinta",
         "width": 1280,
         "height": 820,
         "minWidth": 960,
@@ -32,7 +32,7 @@
   "bundle": {
     "active": true,
     "targets": ["deb", "appimage"],
-    "externalBin": ["binaries/agentctl"],
+    "externalBin": ["binaries/zinta"],
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

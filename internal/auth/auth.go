@@ -11,7 +11,7 @@ import (
 	"math/big"
 	"strings"
 
-	"agentregistry/internal/protocol"
+	"zinta/internal/protocol"
 )
 
 // NewToken generates a fresh API key. It returns the plaintext (shown to the
@@ -34,7 +34,7 @@ func Hash(plain string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// LooksLikeToken reports whether s can possibly be an agentctl token; used to
+// LooksLikeToken reports whether s can possibly be an zinta token; used to
 // reject malformed Authorization headers before hitting the store.
 func LooksLikeToken(s string) bool {
 	return strings.HasPrefix(s, protocol.TokenPrefix) && len(s) > len(protocol.TokenPrefix)+16
@@ -78,14 +78,14 @@ func MCPAccessFrom(ctx context.Context) (MCPAccess, bool) {
 
 type mcpBindingKey struct{}
 
-// WithMCPBinding attaches the current request's Agent Registry MCP endpoint,
+// WithMCPBinding attaches the current request's Zinta MCP endpoint,
 // bearer token, and optional executing Agent identity. It is used only for the
 // lifetime of one request/turn.
 func WithMCPBinding(ctx context.Context, binding protocol.MCPBinding) context.Context {
 	return context.WithValue(ctx, mcpBindingKey{}, binding)
 }
 
-// MCPBindingFrom returns the request-scoped Agent Registry MCP binding.
+// MCPBindingFrom returns the request-scoped Zinta MCP binding.
 func MCPBindingFrom(ctx context.Context) (protocol.MCPBinding, bool) {
 	binding, ok := ctx.Value(mcpBindingKey{}).(protocol.MCPBinding)
 	return binding, ok

@@ -11,9 +11,9 @@ import (
 	"sync"
 	"time"
 
-	"agentregistry/internal/auth"
-	"agentregistry/internal/protocol"
-	"agentregistry/internal/store"
+	"zinta/internal/auth"
+	"zinta/internal/protocol"
+	"zinta/internal/store"
 
 	"github.com/gorilla/websocket"
 )
@@ -277,7 +277,7 @@ func (h *Hub) handleHello(ctx context.Context, c *conn, f *protocol.Frame) {
 	if f.ProtocolVersion != protocol.ProtocolVersion {
 		h.log.Warn("hubws: protocol mismatch", "runner", f.RunnerID, "got", f.ProtocolVersion)
 		_ = c.send(protocol.Frame{Type: protocol.FrameEnd, Kind: protocol.EndKindError,
-			Message: fmt.Sprintf("protocol version %d unsupported; please upgrade agentctl (hub speaks %d)",
+			Message: fmt.Sprintf("protocol version %d unsupported; please upgrade zinta (hub speaks %d)",
 				f.ProtocolVersion, protocol.ProtocolVersion)})
 		c.close()
 		return

@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"strings"
 
-	"agentregistry/internal/chatrunner"
-	"agentregistry/internal/protocol"
+	"zinta/internal/chatrunner"
+	"zinta/internal/protocol"
 )
 
 const (

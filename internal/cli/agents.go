@@ -10,20 +10,20 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"agentregistry/internal/client"
-	"agentregistry/internal/protocol"
-	"agentregistry/internal/runner"
+	"zinta/internal/client"
+	"zinta/internal/protocol"
+	"zinta/internal/runner"
 )
 
 // runnerSockPath returns the control socket path for the given runner
-// directory (default ~/.agent-runner).
+// directory (default ~/.zinta-runner).
 func runnerSockPath(runnerDir string) string {
 	if runnerDir == "" {
 		home, err := os.UserHomeDir()
 		if err != nil {
 			return ""
 		}
-		runnerDir = filepath.Join(home, ".agent-runner")
+		runnerDir = filepath.Join(home, ".zinta-runner")
 	}
 	return filepath.Join(runnerDir, "control.sock")
 }
@@ -164,7 +164,7 @@ func (a *app) registerCmd() *cobra.Command {
 	f.StringVar(&endpoint, "endpoint", "", "endpoint URL (http-direct only)")
 	f.StringArrayVar(&configs, "config", nil, "driver config as key=value (repeatable), e.g. --config binary=claude")
 	f.StringVar(&workdir, "workdir", "", "per-agent working directory (existing absolute path or ~/path; overrides --config workdir)")
-	f.StringVar(&runnerDir, "runner-dir", "", "runner state directory for control socket (default ~/.agent-runner)")
+	f.StringVar(&runnerDir, "runner-dir", "", "runner state directory for control socket (default ~/.zinta-runner)")
 	f.IntVar(&maxTurns, "max-turns", 0, "hub policy: stop a session after N turns (0 = unlimited)")
 	f.DurationVar(&maxDuration, "max-duration", 0, "hub policy: cap one turn's run time (0 = agent timeout only)")
 	_ = cmd.MarkFlagRequired("type")

@@ -19,9 +19,9 @@
 
 ## 验证记录
 
-- 完整 Go 测试：`GOCACHE=/tmp/agent-registry-go-cache go test -p 1 ./... -count=1 -timeout=180s` 通过。包含真实 Hub/Runner 群聊集成：两轮独立会话、主持人总结、NDJSON 回放、幂等重放、离线成员校验和运行中取消。
+- 完整 Go 测试：`GOCACHE=/tmp/zinta-go-cache go test -p 1 ./... -count=1 -timeout=180s` 通过。包含真实 Hub/Runner 群聊集成：两轮独立会话、主持人总结、NDJSON 回放、幂等重放、离线成员校验和运行中取消。
 - 竞态检测：`go test -race -p 1 ./internal/discussion ./internal/store ./internal/hubapi ./internal/hubws ./internal/chatrunner ./internal/runner -count=1 -timeout=180s` 通过。
-- 静态检查：`GOCACHE=/tmp/agent-registry-go-cache go vet ./...` 与 `git diff --check` 通过。
+- 静态检查：`GOCACHE=/tmp/zinta-go-cache go vet ./...` 与 `git diff --check` 通过。
 - 桌面端：`cd desktop && npm test -- --run` 的 13 个文件、66 个测试通过；`npm run build` 通过（Vite 仅有现有的大包提示）；`npm run sidecar` 构建通过。
 - 真实 CLI 隔离：使用已安装 Claude Code 2.1.92 和本地假 Anthropic 端点运行 `TestNativeDiscussionIsolation`，正向对照会执行恶意钩子/MCP，讨论模式不执行钩子、MCP、Git fsmonitor 以及 Bash/Write/Agent 工具调用；文本响应正常。此测试不验证外部模型服务或账号认证。
 - 审查修复已完成：阶段边界可显式继续且只调度缺失阶段；恢复时保留已完成总结；重新生成的总结单独计算重试额度；删除 Agent/Session 与建立群聊引用统一加锁并验证资源存在。

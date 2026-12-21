@@ -1,4 +1,4 @@
-export const QUICK_PROMPTS_STORAGE_KEY = 'agent-registry.desktop.quick-prompts'
+export const QUICK_PROMPTS_STORAGE_KEY = 'zinta.desktop.quick-prompts'
 export const DEFAULT_QUICK_PROMPTS = ['梳理当前项目结构', '检查最近的改动', '运行测试并修复失败']
 export const MAX_QUICK_PROMPTS = 3
 

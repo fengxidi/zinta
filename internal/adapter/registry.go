@@ -5,7 +5,7 @@ import (
 	"sort"
 	"sync"
 
-	"agentregistry/internal/protocol"
+	"zinta/internal/protocol"
 )
 
 // Factory builds a Driver from a registration payload.

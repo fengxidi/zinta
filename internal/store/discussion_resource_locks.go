@@ -4,9 +4,9 @@ import (
 	"fmt"
 	"sort"
 
-	"agentregistry/internal/protocol"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
+	"zinta/internal/protocol"
 )
 
 func sortedResourceIDs(ids map[string]struct{}) []string {

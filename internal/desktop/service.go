@@ -15,13 +15,13 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"agentregistry/internal/chatrunner"
-	"agentregistry/internal/hubapi"
-	"agentregistry/internal/hubmcp"
-	"agentregistry/internal/hubws"
-	"agentregistry/internal/protocol"
-	"agentregistry/internal/runner"
-	"agentregistry/internal/store"
+	"zinta/internal/chatrunner"
+	"zinta/internal/hubapi"
+	"zinta/internal/hubmcp"
+	"zinta/internal/hubws"
+	"zinta/internal/protocol"
+	"zinta/internal/runner"
+	"zinta/internal/store"
 )
 
 // Ready is the machine-readable first line written to stdout after the sidecar
@@ -64,7 +64,7 @@ func runLocal(parent context.Context, cfg Config, out io.Writer, log *slog.Logge
 	if err := ensurePrivateDir(cfg.DataDir); err != nil {
 		return err
 	}
-	base, err := store.OpenSQLite(ctx, filepath.Join(cfg.DataDir, "agentregistry.db"))
+	base, err := store.OpenSQLite(ctx, filepath.Join(cfg.DataDir, "zinta.db"))
 	if err != nil {
 		return fmt.Errorf("desktop: open local store: %w", err)
 	}

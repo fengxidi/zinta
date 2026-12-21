@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"agentregistry/internal/protocol"
 	"github.com/gorilla/websocket"
+	"zinta/internal/protocol"
 )
 
 // Wire round trips matter: old hello frames decode missing capabilities as

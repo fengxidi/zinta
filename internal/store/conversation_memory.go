@@ -5,7 +5,7 @@ import (
 	"errors"
 	"time"
 
-	"agentregistry/internal/protocol"
+	"zinta/internal/protocol"
 )
 
 // EphemeralConversations keeps registry/configuration records in the embedded

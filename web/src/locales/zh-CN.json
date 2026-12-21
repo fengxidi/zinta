@@ -19,7 +19,7 @@
     "no": "否"
   },
   "nav": {
-    "title": "Agent Registry",
+    "title": "Zinta",
     "subtitle": "管理面板",
     "overview": "概览",
     "agents": "Agents",
@@ -174,9 +174,9 @@
     "created": "用户 {name} 创建成功",
     "createdTitle": "用户 {name} 已创建({id})",
     "copyToken": "复制 token",
-    "tokenHint": "token 仅显示这一次,请立即交付用户(用于 agentctl login / MCP)。",
+    "tokenHint": "token 仅显示这一次,请立即交付用户(用于 zinta login / MCP)。",
     "issuedTitle": "Runner key 已签发",
-    "issuedHint": "存入 agent 宿主机的 ~/.agent-runner/key(0600),然后在该机运行 agentctl runner。",
+    "issuedHint": "存入 agent 宿主机的 ~/.zinta-runner/key(0600),然后在该机运行 zinta runner。",
     "issued": "已为 {user} 签发 runner key",
     "confirmDisable": "禁用用户 \"{name}\"?其所有 token 将立即失效(数据保留)。",
     "disabled": "已禁用 {name}",
@@ -207,7 +207,7 @@
     "inputRequired": "请输入 key 名称(用途备注)",
     "created": "API key 创建成功",
     "generatedTitle": "新 token 已生成",
-    "generatedHint": "仅显示这一次;用于 agentctl login、MCP 或浏览器登录。",
+    "generatedHint": "仅显示这一次;用于 zinta login、MCP 或浏览器登录。",
     "copyToken": "复制 token",
     "confirmDelete": "删除 key \"{name}\"({id})?使用该 key 的客户端将立即失效。",
     "deleted": "已删除 {id}",
@@ -297,7 +297,7 @@
     "notFound": "分享链接不存在、已过期或已被撤销",
     "invalid": "无效的分享链接",
     "empty": "此会话没有可展示的对话",
-    "readonly": "只读分享页面 · 由 Agent Registry 生成",
+    "readonly": "只读分享页面 · 由 Zinta 生成",
     "openConsole": "打开管理面板",
     "createdAt": "创建于 {at}"
   }
