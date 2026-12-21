@@ -58,7 +58,7 @@ jobs:
 
   desktop:
     name: Desktop (Linux)
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-22.04
     timeout-minutes: 60
     env:
       ZINTA_VERSION: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
