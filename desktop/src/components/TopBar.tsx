@@ -23,12 +23,25 @@ interface TopBarProps {
 }
 
 export function TopBar({ onQuickStart, onConnectRemote }: TopBarProps) {
-  const { page, mode, serviceState, theme, customThemes = [], setTheme } = useAppStore()
+  const {
+    page,
+    mode,
+    serviceState,
+    theme,
+    customThemes = [],
+    setTheme,
+    conversations = {},
+    selectedAgentId = null,
+    streaming = false,
+  } = useAppStore()
   const [docsOpen, setDocsOpen] = useState(false)
   const current = titles[page] ?? titles.chat
   const activeTheme = themeOption(theme, customThemes)
   const darkThemes = THEME_OPTIONS.filter((item) => item.mode === 'dark')
   const lightThemes = THEME_OPTIONS.filter((item) => item.mode === 'light')
+  const runningIds = new Set(Object.entries(conversations).filter(([, conversation]) => conversation.streaming).map(([id]) => id))
+  if (selectedAgentId && streaming) runningIds.add(selectedAgentId)
+  const runningCount = runningIds.size
   return (
     <>
       <header className={`topbar${page === 'workspace' ? ' is-workspace' : ''}`}>
@@ -46,6 +59,11 @@ export function TopBar({ onQuickStart, onConnectRemote }: TopBarProps) {
           </button>
         </div>
         <div className="topbar-actions">
+          {runningCount > 0 && (
+            <span className="topbar-running" title={`${runningCount} 个任务正在处理`}>
+              <span className="processing-spinner" />{runningCount} 个任务处理中
+            </span>
+          )}
           <span className={`connection-badge ${serviceState}`}>
             <span className={`status-dot ${serviceState === 'ready' ? 'online' : serviceState === 'error' ? 'error' : ''}`} />
             {mode === 'local' ? 'LOCAL' : 'REMOTE'} · {serviceState}

@@ -2,7 +2,12 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 import { TopBar } from './TopBar'
 
-const state = vi.hoisted(() => ({ page: 'workspace' }))
+const state = vi.hoisted(() => ({
+  page: 'workspace',
+  conversations: {} as Record<string, { streaming: boolean }>,
+  selectedAgentId: null as string | null,
+  streaming: false,
+}))
 
 vi.mock('../store/useAppStore', () => ({
   useAppStore: () => ({
@@ -10,6 +15,9 @@ vi.mock('../store/useAppStore', () => ({
     mode: 'local',
     serviceState: 'ready',
     theme: 'graphite',
+    conversations: state.conversations,
+    selectedAgentId: state.selectedAgentId,
+    streaming: state.streaming,
     customThemes: [{
       id: 'night-blue',
       name: '夜航蓝',
@@ -45,5 +53,14 @@ describe('TopBar', () => {
       const html = renderToStaticMarkup(<TopBar onQuickStart={() => undefined} onConnectRemote={() => undefined} />)
       expect(html).not.toContain('快捷启动 Agent')
     }
+  })
+
+  it('shows a global running indicator for background tasks', () => {
+    state.page = 'agents'
+    state.conversations = { 'ag-1': { streaming: true } }
+    const html = renderToStaticMarkup(<TopBar onQuickStart={() => undefined} onConnectRemote={() => undefined} />)
+    expect(html).toContain('1 个任务处理中')
+    expect(html).toContain('class="processing-spinner"')
+    state.conversations = {}
   })
 })

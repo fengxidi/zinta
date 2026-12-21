@@ -20,6 +20,7 @@ export function App() {
   const {
     booted,
     page,
+    workspaceRequest,
     serviceState,
     error,
     notice,
@@ -30,11 +31,11 @@ export function App() {
     handleServiceExit,
     boot,
     activateLocal,
+    openWorkspace,
   } = useAppStore()
   const [quickOpen, setQuickOpen] = useState(false)
   const [quickWorkdir, setQuickWorkdir] = useState<string | null>(null)
   const [quickKeepPage, setQuickKeepPage] = useState(false)
-  const [workspaceRequest, setWorkspaceRequest] = useState<{ path: string; token: number } | null>(null)
   const [connectOpen, setConnectOpen] = useState(false)
   const [workspaceMounted, setWorkspaceMounted] = useState(page === 'workspace')
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => window.localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === '1')
@@ -139,8 +140,7 @@ export function App() {
                 void useAppStore.getState().openAgentSession(agentId, sessionId).catch(() => undefined)
               }}
               onOpenWorkspace={(path) => {
-                setWorkspaceRequest({ path, token: Date.now() })
-                useAppStore.getState().setPage('workspace')
+                openWorkspace(path)
               }}
             />
           )}
@@ -152,6 +152,7 @@ export function App() {
               <WorkspaceView
                 onQuickStart={(workdir) => openQuickStart(workdir, { keepPage: true })}
                 requestPath={workspaceRequest?.path}
+                requestWorktreePath={workspaceRequest?.worktreePath}
                 requestToken={workspaceRequest?.token}
               />
             </div>

@@ -13,6 +13,9 @@ export function AgentsView({ onQuickStart }: AgentsViewProps) {
   const {
     agents,
     currentUser,
+    selectedAgentId = null,
+    streaming = false,
+    conversations = {},
     selectAgent,
     checkAgent,
     deleteAgent,
@@ -107,13 +110,17 @@ export function AgentsView({ onQuickStart }: AgentsViewProps) {
             <tbody>
               {filtered.map((agent) => {
                 const owned = agent.ownerId === currentUser?.id
+                const processing = Boolean(conversations[agent.id]?.streaming || (selectedAgentId === agent.id && streaming))
                 return (
                   <tr key={agent.id}>
                     <td>
                       <div className="agent-cell">
                         <span className={`status-dot ${agent.status === 'online' ? 'online' : agent.status === 'disabled' ? 'disabled' : ''}`} />
                         <div>
-                          <strong>{agent.owner ? `${agent.owner}/` : ''}{agent.name}</strong>
+                          <div className="agent-name-line">
+                            <strong>{agent.owner ? `${agent.owner}/` : ''}{agent.name}</strong>
+                            {processing && <span className="agent-processing"><span className="processing-spinner" />处理中</span>}
+                          </div>
                           <small>{agent.description || agent.id}</small>
                         </div>
                       </div>

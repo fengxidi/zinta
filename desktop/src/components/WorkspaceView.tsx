@@ -35,6 +35,7 @@ const TURN_CHANGES_STORAGE_KEY = 'agent-registry.desktop.workspace.turn-changes'
 interface WorkspaceViewProps {
   onQuickStart: (workdir: string) => void
   requestPath?: string
+  requestWorktreePath?: string
   requestToken?: number
 }
 
@@ -109,7 +110,7 @@ function newCheckpointId(): string {
   return `cp-${random}`
 }
 
-export function WorkspaceView({ onQuickStart, requestPath, requestToken }: WorkspaceViewProps) {
+export function WorkspaceView({ onQuickStart, requestPath, requestWorktreePath, requestToken }: WorkspaceViewProps) {
   const [projects, setProjects] = useState<GitWorkspace[]>([])
   const [activeRepoPath, setActiveRepoPath] = useState(() => window.localStorage.getItem(REPO_STORAGE_KEY) ?? '')
   const [selectedPath, setSelectedPath] = useState('')
@@ -135,10 +136,13 @@ export function WorkspaceView({ onQuickStart, requestPath, requestToken }: Works
   const [deleteTarget, setDeleteTarget] = useState<SessionDeleteTarget | null>(null)
   const agents = useAppStore((state) => state.agents)
   const selectedAgentId = useAppStore((state) => state.selectedAgentId)
-  const sessions = useAppStore((state) => state.sessions)
-  const nativeSessions = useAppStore((state) => state.nativeSessions)
+  const sessionsByAgent = useAppStore((state) => state.sessionsByAgent)
+  const nativeSessionsByAgent = useAppStore((state) => state.nativeSessionsByAgent)
   const activeSessionId = useAppStore((state) => state.activeSessionId)
   const streaming = useAppStore((state) => state.streaming)
+  const conversations = useAppStore((state) => state.conversations)
+  const selectAgent = useAppStore((state) => state.selectAgent)
+  const setActiveWorkspacePath = useAppStore((state) => state.setActiveWorkspacePath)
   const newSession = useAppStore((state) => state.newSession)
   const openSession = useAppStore((state) => state.openSession)
   const openNativeSession = useAppStore((state) => state.openNativeSession)
@@ -160,16 +164,33 @@ export function WorkspaceView({ onQuickStart, requestPath, requestToken }: Works
     window.localStorage.setItem(TURN_CHANGES_STORAGE_KEY, JSON.stringify(turnChanges))
   }, [turnChanges])
 
+  useEffect(() => {
+    setActiveWorkspacePath(selectedPath || null)
+  }, [selectedPath, setActiveWorkspacePath])
+
   const workspace = projects.find((item) => item.repoPath === activeRepoPath) ?? null
   const repoPath = activeRepoPath
   const selectedWorktree = workspace?.worktrees.find((item) => item.path === selectedPath) ?? null
   const mainWorktree = workspace?.worktrees.find((item) => item.isMain) ?? null
-  const selectedAgent = agents.find((agent) => agent.id === selectedAgentId)
-  const hubSessions = useMemo(() => sessions.filter((session) => !session.nativeHistory), [sessions])
-  const activeNativeSessionId = useMemo(
-    () => sessions.find((session) => session.id === activeSessionId && session.nativeHistory)?.nativeSessionId,
-    [activeSessionId, sessions],
-  )
+  const streamingStateByAgent = useMemo(() => {
+    const map = new Map<string, { sessionId?: string; nativeSessionId?: string }>()
+    for (const [id, conversation] of Object.entries(conversations)) {
+      if (!conversation.streaming) continue
+      const sessionId = conversation.activeSessionId ?? (id === selectedAgentId ? activeSessionId : null)
+      const nativeSessionId = sessionId
+        ? (sessionsByAgent[id] ?? []).find((session) => session.id === sessionId)?.nativeSessionId
+        : undefined
+      map.set(id, { sessionId: sessionId ?? undefined, nativeSessionId })
+    }
+    if (selectedAgentId && streaming && !map.has(selectedAgentId)) {
+      const sessionId = activeSessionId ?? undefined
+      const nativeSessionId = sessionId
+        ? (sessionsByAgent[selectedAgentId] ?? []).find((session) => session.id === sessionId)?.nativeSessionId
+        : undefined
+      map.set(selectedAgentId, { sessionId, nativeSessionId })
+    }
+    return map
+  }, [conversations, selectedAgentId, streaming, activeSessionId, sessionsByAgent])
 
   const loadDiff = useCallback(async (path: string) => {
     const request = diffRequest.current + 1
@@ -357,7 +378,7 @@ export function WorkspaceView({ onQuickStart, requestPath, requestToken }: Works
   }, [loadStoredProjects, requestPath])
 
   useEffect(() => {
-    if (requestPath) void openProject(requestPath)
+    if (requestPath) void openProject(requestPath, requestWorktreePath || requestPath)
   }, [requestToken])
 
   useEffect(() => {
@@ -753,7 +774,12 @@ export function WorkspaceView({ onQuickStart, requestPath, requestToken }: Works
               </div>
             </div>
             <div className="workspace-project-list">
-              {projects.map((project) => (
+              {projects.map((project) => {
+                const projectProcessing = agents.some((agent) => (
+                  streamingStateByAgent.has(agent.id)
+                  && project.worktrees.some((worktree) => agentMatchesWorkdir(agent, worktree.path))
+                ))
+                return (
                 <div
                   key={project.repoPath}
                   className={`workspace-project-item${project.repoPath === activeRepoPath ? ' active' : ''}`}
@@ -769,6 +795,11 @@ export function WorkspaceView({ onQuickStart, requestPath, requestToken }: Works
                       <strong>{project.repoName}</strong>
                       <code>{project.repoPath}</code>
                     </span>
+                    {projectProcessing && (
+                      <span className="workspace-project-processing" title="有任务正在处理">
+                        <span className="processing-spinner" />
+                      </span>
+                    )}
                     <small title={`${project.worktrees.length} 个 Worktree`}>{project.worktrees.length}</small>
                   </button>
                   <button
@@ -781,7 +812,8 @@ export function WorkspaceView({ onQuickStart, requestPath, requestToken }: Works
                     <Icon name="close" size={12} />
                   </button>
                 </div>
-              ))}
+                )
+              })}
               {projects.length === 0 && <div className="workspace-project-empty">还没有打开的项目</div>}
             </div>
             <div className="panel-heading workspace-worktrees-heading">
@@ -796,7 +828,23 @@ export function WorkspaceView({ onQuickStart, requestPath, requestToken }: Works
             <div className="worktree-list">
               {workspace?.worktrees.map((worktree) => {
                 const active = worktree.path === selectedPath
-                const ownsSessions = Boolean(selectedAgent && agentMatchesWorkdir(selectedAgent, worktree.path))
+                const worktreeAgents = agents.filter((agent) => agentMatchesWorkdir(agent, worktree.path))
+                const ownsSessions = worktreeAgents.length > 0
+                const selectedAgentInWorktree = Boolean(selectedAgentId && worktreeAgents.some((agent) => agent.id === selectedAgentId))
+                const worktreeProcessing = worktreeAgents.some((agent) => streamingStateByAgent.has(agent.id))
+                const worktreeHubSessions = worktreeAgents.flatMap((agent) => (
+                  (sessionsByAgent[agent.id] ?? [])
+                    .filter((session) => !session.nativeHistory)
+                    .map((session) => ({ agent, session }))
+                ))
+                const worktreeNativeSessions = worktreeAgents.flatMap((agent) => (
+                  (nativeSessionsByAgent[agent.id] ?? []).map((session) => ({ agent, session }))
+                ))
+                const openSessionFor = (agentId: string, open: () => Promise<void>) => {
+                  if (!active) selectWorktree(worktree)
+                  if (agentId === selectedAgentId) void open()
+                  else void selectAgent(agentId, { keepPage: true }).then(open)
+                }
                 return (
                   <div key={worktree.path} className={`workspace-worktree-group${active ? ' active' : ''}`}>
                     <div className="workspace-worktree-head">
@@ -811,6 +859,7 @@ export function WorkspaceView({ onQuickStart, requestPath, requestToken }: Works
                             <strong>{displayBranch(worktree)}</strong>
                             {worktree.isMain && <em>主</em>}
                             {worktree.isCurrent && <em>当前</em>}
+                            {worktreeProcessing && <em className="worktree-processing"><span className="processing-spinner" />处理中</em>}
                           </span>
                           <small className={worktree.dirty ? 'dirty' : 'clean'}>
                             {changeSummary(worktree)} <b>{shortHead(worktree.head)}</b>
@@ -820,11 +869,14 @@ export function WorkspaceView({ onQuickStart, requestPath, requestToken }: Works
                       </button>
                       {ownsSessions && (
                         <button
-                          className={`worktree-new-chat${!activeSessionId ? ' active' : ''}`}
+                          className={`worktree-new-chat${selectedAgentInWorktree && !activeSessionId ? ' active' : ''}`}
                           type="button"
                           onClick={() => {
                             if (!active) selectWorktree(worktree)
-                            newSession()
+                            const target = worktreeAgents.find((agent) => agent.id === selectedAgentId) ?? worktreeAgents[0]
+                            if (!target) return
+                            if (target.id === selectedAgentId) newSession()
+                            else void selectAgent(target.id, { keepPage: true }).then(() => newSession())
                           }}
                           disabled={!ownsSessions}
                           title="新建对话"
@@ -836,60 +888,68 @@ export function WorkspaceView({ onQuickStart, requestPath, requestToken }: Works
                     </div>
                     {ownsSessions && (
                       <div className="worktree-sessions" aria-label="当前分支会话">
-                        {hubSessions.map((session) => (
-                          <div key={session.id} className="worktree-session-row">
+                        {worktreeHubSessions.map(({ agent, session }) => {
+                          const processing = streamingStateByAgent.get(agent.id)?.sessionId === session.id
+                          const sessionActive = selectedAgentId === agent.id && activeSessionId === session.id
+                          const title = session.title || '未命名会话'
+                          return (
+                          <div key={`hub-${agent.id}-${session.id}`} className="worktree-session-row">
                             <button
                               type="button"
-                              className={`worktree-session${activeSessionId === session.id ? ' active' : ''}`}
-                              onClick={() => {
-                                if (!active) selectWorktree(worktree)
-                                void openSession(session.id)
-                              }}
-                              title={session.title || '未命名会话'}
+                              className={`worktree-session${sessionActive ? ' active' : ''}${processing ? ' processing' : ''}`}
+                              onClick={() => openSessionFor(agent.id, () => openSession(session.id))}
+                              title={worktreeAgents.length > 1 ? `${agent.name} · ${title}` : title}
                             >
                               <span className="worktree-session-dot" />
-                              <span className="worktree-session-title">{session.title || '未命名会话'}</span>
+                              <span className="worktree-session-title">{title}</span>
+                              {processing && <span className="worktree-session-processing"><span className="processing-spinner" />处理中</span>}
                             </button>
                             <button
                               type="button"
                               className="worktree-session-delete"
                               onClick={() => setDeleteTarget({ kind: 'hub', session })}
-                              disabled={streaming && activeSessionId === session.id}
-                              title={streaming && activeSessionId === session.id ? '请先停止当前回复' : '删除会话'}
-                              aria-label={`删除会话 ${session.title || '未命名会话'}`}
+                              disabled={processing}
+                              title={processing ? '请先停止当前回复' : '删除会话'}
+                              aria-label={`删除会话 ${title}`}
                             >
                               <Icon name="trash" size={12} />
                             </button>
                           </div>
-                        ))}
-                        {nativeSessions.map((session) => (
-                          <div key={`native-${session.id}`} className="worktree-session-row">
+                          )
+                        })}
+                        {worktreeNativeSessions.map(({ agent, session }) => {
+                          const processing = streamingStateByAgent.get(agent.id)?.nativeSessionId === session.id
+                          const sessionActive = selectedAgentId === agent.id && (sessionsByAgent[agent.id] ?? []).some((item) => (
+                            item.id === activeSessionId && item.nativeHistory && item.nativeSessionId === session.id
+                          ))
+                          const title = session.title || session.id
+                          return (
+                          <div key={`native-${agent.id}-${session.id}`} className="worktree-session-row">
                             <button
                               type="button"
-                              className={`worktree-session${activeNativeSessionId === session.id ? ' active' : ''}`}
-                              onClick={() => {
-                                if (!active) selectWorktree(worktree)
-                                void openNativeSession(session)
-                              }}
-                              title={session.title || session.id}
+                              className={`worktree-session${sessionActive ? ' active' : ''}${processing ? ' processing' : ''}`}
+                              onClick={() => openSessionFor(agent.id, () => openNativeSession(session))}
+                              title={worktreeAgents.length > 1 ? `${agent.name} · ${title}` : title}
                             >
                               <span className="worktree-session-dot native" />
-                              <span className="worktree-session-title">{session.title || session.id}</span>
+                              <span className="worktree-session-title">{title}</span>
+                              {processing && <span className="worktree-session-processing"><span className="processing-spinner" />处理中</span>}
                             </button>
                             {session.deletable !== false && (
                               <button
                                 type="button"
                                 className="worktree-session-delete"
                                 onClick={() => setDeleteTarget({ kind: 'native', session })}
-                                disabled={streaming && activeNativeSessionId === session.id}
-                                title={streaming && activeNativeSessionId === session.id ? '请先停止当前回复' : '删除本地会话'}
-                                aria-label={`删除会话 ${session.title || session.id}`}
+                                disabled={processing}
+                                title={processing ? '请先停止当前回复' : '删除本地会话'}
+                                aria-label={`删除会话 ${title}`}
                               >
                                 <Icon name="trash" size={12} />
                               </button>
                             )}
                           </div>
-                        ))}
+                          )
+                        })}
                       </div>
                     )}
                   </div>

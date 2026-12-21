@@ -992,42 +992,47 @@ export function ChatView({
               >
                 <Icon name="plus" size={15} /><span>新建会话</span>
               </button>
-              {hubSessions.map((session) => (
+              {hubSessions.map((session) => {
+                const processing = streaming && activeSessionId === session.id
+                return (
                 <div key={session.id} className="session-row">
                   <button
-                    className={`session-open${activeSessionId === session.id ? ' active' : ''}`}
+                    className={`session-open${activeSessionId === session.id ? ' active' : ''}${processing ? ' processing' : ''}`}
                     type="button"
                     onClick={() => void openSession(session.id)}
                   >
                     <span className={`session-state ${session.status}`} />
                     <span className="session-copy">
                       <strong>{session.title || '未命名会话'}</strong>
-                      <small>{session.turns} 轮 · {sessionStatusLabel(session.status)}</small>
+                      <small>{processing ? '处理中 · ' : ''}{session.turns} 轮 · {sessionStatusLabel(session.status)}</small>
                     </span>
                   </button>
                   <button
                     className="session-delete-button"
                     type="button"
                     onClick={() => setDeleteTarget({ kind: 'hub', session })}
-                    disabled={streaming && activeSessionId === session.id}
-                    title={streaming && activeSessionId === session.id ? '请先停止当前回复' : '删除会话'}
+                    disabled={processing}
+                    title={processing ? '请先停止当前回复' : '删除会话'}
                     aria-label={`删除会话 ${session.title || '未命名会话'}`}
                   >
                     <Icon name="trash" size={14} />
                   </button>
                 </div>
-              ))}
-              {nativeSessions.map((session) => (
+                )
+              })}
+              {nativeSessions.map((session) => {
+                const processing = streaming && activeNativeSessionId === session.id
+                return (
                 <div key={`native-${session.id}`} className="session-row">
                   <button
-                    className={`session-open${activeNativeSessionId === session.id ? ' active' : ''}`}
+                    className={`session-open${activeNativeSessionId === session.id ? ' active' : ''}${processing ? ' processing' : ''}`}
                     type="button"
                     onClick={() => void openNativeSession(session)}
                   >
                     <span className="session-state active" />
                     <span className="session-copy">
                       <strong>{session.title || session.id}</strong>
-                      <small>Agent 本地对话</small>
+                      <small>{processing ? '处理中 · ' : ''}Agent 本地对话</small>
                     </span>
                   </button>
                   {session.deletable !== false && (
@@ -1035,15 +1040,16 @@ export function ChatView({
                       className="session-delete-button"
                       type="button"
                       onClick={() => setDeleteTarget({ kind: 'native', session })}
-                      disabled={streaming && activeNativeSessionId === session.id}
-                      title={streaming && activeNativeSessionId === session.id ? '请先停止当前回复' : '删除本地会话'}
+                      disabled={processing}
+                      title={processing ? '请先停止当前回复' : '删除本地会话'}
                       aria-label={`删除会话 ${session.title || session.id}`}
                     >
                       <Icon name="trash" size={14} />
                     </button>
                   )}
                 </div>
-              ))}
+                )
+              })}
               {hubSessions.length === 0 && nativeSessions.length === 0 && (
                 <p className="muted">发送第一条消息后会创建会话。</p>
               )}

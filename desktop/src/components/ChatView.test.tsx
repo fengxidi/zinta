@@ -141,7 +141,8 @@ describe('ChatView', () => {
     expect(html).not.toContain('旧记录')
     expect(html).toContain('aria-label="删除会话 普通会话"')
     expect(html).toContain('aria-label="删除会话 真实本地会话"')
-    expect(html).toMatch(/<button class="session-open active" type="button"[^>]*>.*真实本地会话/s)
+    expect(html).toContain('处理中')
+    expect(html).toMatch(/<button class="session-open active(?: processing)?" type="button"[^>]*>.*真实本地会话/s)
   })
 
   it('hides deletion for native sessions whose adapter cannot delete them', () => {

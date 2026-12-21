@@ -17,6 +17,7 @@ import { buildNativeConfig, validateQuickAgent } from '../lib/agentPresets'
 import { applyChatEvent } from '../lib/chatEvents'
 import { finishTiming } from '../lib/chatTiming'
 import { deleteNativeSession as deleteNativeHistorySession, discoverNativeSessions, loadNativeHistory, newestLocalSessions } from '../lib/nativeHistory'
+import { sendSystemNotification } from '../lib/notifications'
 import {
   applyThemeToDocument,
   customThemeKey,
@@ -69,6 +70,8 @@ interface AppState {
   theme: Theme
   customThemes: CustomThemePreset[]
   page: PageName
+  workspaceRequest: { path: string; worktreePath?: string; token: number } | null
+  activeWorkspacePath: string | null
   settingsTab: SettingsTab
   profiles: Profile[]
   activeProfileId: string | null
@@ -97,6 +100,8 @@ interface AppState {
   activateRemote: (profile: Profile) => Promise<void>
   removeProfile: (id: string) => Promise<void>
   setPage: (page: PageName) => void
+  openWorkspace: (path: string, worktreePath?: string) => void
+  setActiveWorkspacePath: (path: string | null) => void
   setSettingsTab: (tab: SettingsTab) => void
   setTheme: (theme: Theme) => void
   createCustomTheme: (input: CustomThemeInput) => Theme
@@ -158,6 +163,39 @@ function newId(prefix: string): string {
     ? crypto.randomUUID()
     : `${Date.now()}-${Math.random().toString(36).slice(2)}`
   return `${prefix}-${random}`
+}
+
+function isViewingConversation(
+  state: Pick<AppState, 'page' | 'selectedAgentId' | 'activeSessionId' | 'activeWorkspacePath' | 'agents'>,
+  agentId: string,
+  sessionId?: string,
+): boolean {
+  if (typeof document !== 'undefined' && (document.visibilityState === 'hidden' || !document.hasFocus())) return false
+  if (state.selectedAgentId !== agentId) return false
+  if (state.page === 'workspace') {
+    const workdir = String(state.agents.find((agent) => agent.id === agentId)?.conn.native?.workdir ?? '')
+    if (!workdir || state.activeWorkspacePath !== workdir) return false
+  } else if (state.page !== 'chat') {
+    return false
+  }
+  return !sessionId || state.activeSessionId === sessionId
+}
+
+function notificationTitleFor(
+  state: Pick<AppState, 'sessionsByAgent' | 'sessions'>,
+  agentId: string,
+  sessionId: string | undefined,
+  fallback: string,
+): string {
+  const session = sessionId
+    ? (state.sessionsByAgent[agentId] ?? []).find((item) => item.id === sessionId)
+      ?? state.sessions.find((item) => item.id === sessionId)
+    : undefined
+  const title = session?.title?.trim()
+  if (title) return title
+  const compact = fallback.replace(/\s+/g, ' ').trim()
+  if (!compact) return '当前会话'
+  return compact.length > 48 ? `${compact.slice(0, 47)}…` : compact
 }
 
 let noticeTimer: ReturnType<typeof setTimeout> | null = null
@@ -265,6 +303,8 @@ export const useAppStore = create<AppState>((set, get) => {
     theme: initialTheme(initialCustomThemes),
     customThemes: initialCustomThemes,
     page: 'chat',
+    workspaceRequest: null,
+    activeWorkspacePath: null,
     settingsTab: 'general',
     profiles: [],
     activeProfileId: null,
@@ -337,6 +377,8 @@ export const useAppStore = create<AppState>((set, get) => {
           runnerSignature: 'local',
           serviceState: 'ready',
           page: 'chat',
+          workspaceRequest: null,
+          activeWorkspacePath: null,
           agents: [],
           selectedAgentId: null,
           sessions: [],
@@ -392,6 +434,8 @@ export const useAppStore = create<AppState>((set, get) => {
         set({
           currentUser: me,
           serviceState: 'ready',
+          workspaceRequest: null,
+          activeWorkspacePath: null,
           agents: [],
           selectedAgentId: null,
           sessions: [],
@@ -423,6 +467,11 @@ export const useAppStore = create<AppState>((set, get) => {
     },
 
     setPage: (page) => set({ page }),
+    openWorkspace: (path, worktreePath) => set({
+      page: 'workspace',
+      workspaceRequest: { path, ...(worktreePath ? { worktreePath } : {}), token: Date.now() },
+    }),
+    setActiveWorkspacePath: (activeWorkspacePath) => set({ activeWorkspacePath }),
     setSettingsTab: (settingsTab) => set({ settingsTab }),
     setTheme: (theme) => {
       applyTheme(theme)
@@ -731,7 +780,13 @@ export const useAppStore = create<AppState>((set, get) => {
 
     deleteNativeSession: async (nativeSession) => {
       const state = get()
-      const agentId = state.selectedAgentId
+      let agentId = state.selectedAgentId
+      for (const [id, items] of Object.entries(state.nativeSessionsByAgent)) {
+        if (items.some((session) => session.id === nativeSession.id)) {
+          agentId = id
+          break
+        }
+      }
       const agent = agentId ? state.agents.find((item) => item.id === agentId) : undefined
       if (!agentId || !agent) throw new Error('请先选择要删除本地会话的 Agent。')
       const linked = (state.sessionsByAgent[agentId] ?? []).filter((session) => (
@@ -818,6 +873,7 @@ export const useAppStore = create<AppState>((set, get) => {
         notify('error', '请先选择一个 Agent。')
         return
       }
+      const agentName = state.agents.find((agent) => agent.id === agentId)?.name || 'Agent'
       const text = prompt.trim()
       if (!text && attachments.length === 0) return
       const client = requireClient()
@@ -864,15 +920,28 @@ export const useAppStore = create<AppState>((set, get) => {
             updateMessage(set, assistantId, (message) => ({ ...message, turnId: meta.turnId }), agentId)
           },
           onEvent: (event: Parameters<typeof applyChatEvent>[1]) => {
+            if (event.type === 'approval_request') {
+              const sessionId = event.sessionId || get().activeSessionId || undefined
+              if (!isViewingConversation(get(), agentId, sessionId)) {
+                const detail = event.approval?.title || event.toolName || event.text || '敏感操作'
+                const sessionTitle = notificationTitleFor(get(), agentId, sessionId, text)
+                sendSystemNotification(
+                  `${agentName} · 需要审批`,
+                  `${sessionTitle} · 请求执行：${detail}`,
+                  'approval',
+                )
+              }
+            }
             updateMessage(set, assistantId, (message) => applyChatEvent(message, event), agentId)
           },
         }
         const result = activeSessionId
           ? await client.streamSessionMessage(activeSessionId, text, handlers, undefined, attachments)
           : await client.streamAgentMessage(agentId, text, null, handlers, undefined, attachments)
+        const status = statusFromEnd(result.end.status)
         updateMessage(set, assistantId, (message) => finishTiming({
           ...message,
-          status: statusFromEnd(result.end.status),
+          status,
           statusText: undefined,
           turnId: result.meta.turnId,
         }, new Date().toISOString()), agentId)
@@ -886,6 +955,19 @@ export const useAppStore = create<AppState>((set, get) => {
           })
         })
         await refreshSessions(agentId).catch(() => undefined)
+        const sessionId = result.meta.sessionId || activeSessionId || undefined
+        const sessionTitle = notificationTitleFor(get(), agentId, sessionId, text)
+        if (!isViewingConversation(get(), agentId, sessionId)) {
+          if (status === 'done') {
+            sendSystemNotification(`${agentName} · 回复完成`, sessionTitle, 'success')
+          } else if (status === 'error' || status === 'timeout') {
+            sendSystemNotification(
+              `${agentName} · ${status === 'timeout' ? '执行超时' : '回复失败'}`,
+              result.end.error ? `${sessionTitle} · ${result.end.error}` : sessionTitle,
+              'error',
+            )
+          }
+        }
         void refreshNativeSessions(agentId)
       } catch (error) {
         updateMessage(set, assistantId, (message) => finishTiming({
@@ -894,6 +976,11 @@ export const useAppStore = create<AppState>((set, get) => {
           content: message.content || `发送失败：${errText(error)}`,
         }, new Date().toISOString()), agentId)
         notify('error', errText(error))
+        const sessionId = get().activeSessionId || activeSessionId || undefined
+        if (!isViewingConversation(get(), agentId, sessionId)) {
+          const sessionTitle = notificationTitleFor(get(), agentId, sessionId, text)
+          sendSystemNotification(`${agentName} · 回复失败`, `${sessionTitle} · ${errText(error)}`, 'error')
+        }
       } finally {
         set((current) => {
           const conversation = conversationFor(current, agentId)
@@ -1178,8 +1265,10 @@ export const useAppStore = create<AppState>((set, get) => {
           runnerService: null,
           error: '本地 Sidecar 已退出，可点击“重启本地服务”。',
         })
+        sendSystemNotification('Agent Registry · 服务已退出', '本地 Sidecar 已退出，可点击“重启本地服务”恢复连接。', 'error')
       } else if (state.runnerService) {
         set({ runnerService: null, runnerSignature: null, error: '远程 Runner Sidecar 已退出。' })
+        sendSystemNotification('Agent Registry · Runner 已退出', '远程 Runner Sidecar 已退出，请重新连接或检查服务状态。', 'error')
       }
     },
 

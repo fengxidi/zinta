@@ -8,6 +8,10 @@ const nativeMocks = vi.hoisted(() => ({
   discoverNativeSessions: vi.fn(),
 }))
 
+const notificationMocks = vi.hoisted(() => ({
+  send: vi.fn(),
+}))
+
 vi.mock('../lib/nativeHistory', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../lib/nativeHistory')>()
   return {
@@ -16,6 +20,10 @@ vi.mock('../lib/nativeHistory', async (importOriginal) => {
     discoverNativeSessions: nativeMocks.discoverNativeSessions,
   }
 })
+
+vi.mock('../lib/notifications', () => ({
+  sendSystemNotification: notificationMocks.send,
+}))
 
 const agent: Agent = {
   id: 'ag-1',
@@ -59,6 +67,9 @@ const localService = { event: 'ready' as const, mode: 'local', url: 'http://hub'
 function setStore(partial: Partial<ReturnType<typeof useAppStore.getState>>) {
   useAppStore.setState({
     mode: 'local',
+    page: 'chat',
+    workspaceRequest: null,
+    activeWorkspacePath: null,
     localService,
     runnerService: null,
     agents: [agent],
@@ -81,6 +92,7 @@ beforeEach(() => {
   vi.useFakeTimers()
   nativeMocks.deleteNativeSession.mockReset()
   nativeMocks.discoverNativeSessions.mockReset()
+  notificationMocks.send.mockReset()
   setStore({})
 })
 
@@ -185,5 +197,54 @@ describe('session and agent actions', () => {
     expect(state.sessions).toEqual([])
     expect(state.activeSessionId).toBeNull()
     expect(state.messages).toEqual([])
+  })
+
+  it('sends system notifications for background approval and completion', async () => {
+    nativeMocks.discoverNativeSessions.mockResolvedValue([])
+    vi.spyOn(HubClient.prototype, 'listSessions').mockResolvedValue({
+      items: [{
+        ...sessionA,
+        id: 'cs-new',
+        title: '修复登录问题',
+        turns: 1,
+      }],
+    })
+    vi.spyOn(HubClient.prototype, 'streamAgentMessage').mockImplementation(async (_agentId, _prompt, _sessionId, handlers) => {
+      handlers.onMeta?.({ turnId: 'tn-1', sessionId: 'cs-new', replayed: false })
+      handlers.onEvent?.({
+        type: 'approval_request',
+        text: 'run command',
+        sessionId: 'cs-new',
+        toolName: 'bash',
+        approval: { id: 'ap-1', title: '运行命令' },
+      })
+      return {
+        meta: { turnId: 'tn-1', sessionId: 'cs-new', replayed: false },
+        end: { type: 'end', turnId: 'tn-1', sessionId: 'cs-new', status: 'done' },
+      }
+    })
+    setStore({ page: 'agents', activeSessionId: null, conversations: {} })
+
+    await useAppStore.getState().sendMessage('hello')
+
+    expect(notificationMocks.send).toHaveBeenNthCalledWith(1, 'alpha · 需要审批', 'hello · 请求执行：运行命令', 'approval')
+    expect(notificationMocks.send).toHaveBeenNthCalledWith(2, 'alpha · 回复完成', '修复登录问题', 'success')
+  })
+
+  it('does not send a notification while the matching conversation is visible', async () => {
+    nativeMocks.discoverNativeSessions.mockResolvedValue([])
+    vi.spyOn(HubClient.prototype, 'listSessions').mockResolvedValue({ items: [] })
+    vi.spyOn(HubClient.prototype, 'streamAgentMessage').mockImplementation(async (_agentId, _prompt, _sessionId, handlers) => {
+      handlers.onMeta?.({ turnId: 'tn-1', sessionId: 'cs-new', replayed: false })
+      return {
+        meta: { turnId: 'tn-1', sessionId: 'cs-new', replayed: false },
+        end: { type: 'end', turnId: 'tn-1', sessionId: 'cs-new', status: 'done' },
+      }
+    })
+    setStore({ page: 'chat', activeSessionId: null, conversations: {} })
+
+    await useAppStore.getState().sendMessage('hello')
+
+    expect(notificationMocks.send).not.toHaveBeenCalled()
   })
 })
