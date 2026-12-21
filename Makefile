@@ -69,13 +69,13 @@ desktop-install: ## 安装桌面端依赖
 	cd desktop && npm install
 
 desktop-sidecar: ## 构建桌面端 Go Sidecar
-	cd desktop && npm run sidecar
+	cd desktop && ZINTA_VERSION=$(VERSION) npm run sidecar
 
 desktop-dev: ## 启动桌面端开发模式
 	cd desktop && npm run tauri dev
 
 desktop-build: ## 构建 Linux 桌面安装包
-	cd desktop && npm run tauri build
+	cd desktop && ZINTA_VERSION=$(VERSION) npm run tauri build
 
 desktop-test: ## 运行桌面端前端测试和 production build
 	cd desktop && npm test && npm run build
