@@ -14,7 +14,7 @@ import (
 func TestNativeClaudeSessions(t *testing.T) {
 	root := t.TempDir()
 	workdir := t.TempDir()
-	project := filepath.Join(root, "projects", "-tmp-project")
+	project := filepath.Join(root, "projects", claudeProjectDirName(workdir))
 	if err := os.MkdirAll(project, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -44,6 +44,35 @@ func TestNativeClaudeSessions(t *testing.T) {
 	}
 }
 
+func TestNativeClaudeSessionsOnlyScanWorkdirProjectDir(t *testing.T) {
+	root := t.TempDir()
+	workdir := t.TempDir()
+	if got := claudeProjectDirName("/home/alice/.claude"); got != "-home-alice--claude" {
+		t.Fatalf("claudeProjectDirName = %q", got)
+	}
+	writeSession := func(dir, id string) {
+		t.Helper()
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		line := `{"type":"user","uuid":"u1","sessionId":"` + id + `","cwd":"` + workdir + `","timestamp":"2026-12-19T10:00:00Z","message":{"role":"user","content":"hello"}}` + "\n"
+		if err := os.WriteFile(filepath.Join(dir, id+".jsonl"), []byte(line), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeSession(filepath.Join(root, "projects", claudeProjectDirName(workdir)), "wanted")
+	writeSession(filepath.Join(root, "projects", "-totally-different-project"), "unrelated")
+
+	cfg := adapter.Config{Raw: map[string]any{"workdir": workdir, "env": map[string]any{"CLAUDE_CONFIG_DIR": root}}}
+	sessions, err := (&driver{}).Sessions(context.Background(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sessions) != 1 || sessions[0].ID != "wanted" {
+		t.Fatalf("sessions = %+v", sessions)
+	}
+}
+
 func TestDeleteNativeClaudeSession(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	root := t.TempDir()
@@ -67,7 +96,7 @@ func TestDeleteNativeClaudeSession(t *testing.T) {
 func TestNativeClaudeHistoryPreservesImages(t *testing.T) {
 	root := t.TempDir()
 	workdir := t.TempDir()
-	project := filepath.Join(root, "projects", "-tmp-images")
+	project := filepath.Join(root, "projects", claudeProjectDirName(workdir))
 	if err := os.MkdirAll(project, 0o755); err != nil {
 		t.Fatal(err)
 	}

@@ -71,6 +71,7 @@ export function ChatView({
     selectedAgentId,
     sessions,
     nativeSessions,
+    nativeSessionsLoading,
     activeSessionId,
     messages,
     streaming,
@@ -921,6 +922,12 @@ export function ChatView({
               >
                 <Icon name="plus" size={15} /><span>新建会话</span>
               </button>
+              {nativeSessionsLoading && (
+                <div className="session-loading" role="status" aria-live="polite">
+                  <span className="processing-spinner" />
+                  <span>正在加载本地会话…</span>
+                </div>
+              )}
               {hubSessions.map((session) => {
                 const processing = streaming && activeSessionId === session.id
                 return (
@@ -979,7 +986,7 @@ export function ChatView({
                 </div>
                 )
               })}
-              {hubSessions.length === 0 && nativeSessions.length === 0 && (
+              {!nativeSessionsLoading && hubSessions.length === 0 && nativeSessions.length === 0 && (
                 <p className="muted">发送第一条消息后会创建会话。</p>
               )}
             </div>

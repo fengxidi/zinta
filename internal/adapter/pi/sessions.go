@@ -11,12 +11,12 @@ import (
 	"zinta/internal/protocol"
 )
 
-func (d *driver) Sessions(_ context.Context, cfg adapter.Config) ([]adapter.SessionInfo, error) {
-	return nativehistory.ListPiStyleSessions(piSessionRoots(cfg), cfg.String("workdir", ""), 100)
+func (d *driver) Sessions(ctx context.Context, cfg adapter.Config) ([]adapter.SessionInfo, error) {
+	return nativehistory.ListPiStyleSessionsContext(ctx, piSessionRoots(cfg), cfg.String("workdir", ""), 100)
 }
 
-func (d *driver) SessionHistory(_ context.Context, cfg adapter.Config, sessionID string) ([]protocol.Event, error) {
-	return nativehistory.LoadPiStyleHistory(piSessionRoots(cfg), sessionID)
+func (d *driver) SessionHistory(ctx context.Context, cfg adapter.Config, sessionID string) ([]protocol.Event, error) {
+	return nativehistory.LoadPiStyleHistoryContext(ctx, piSessionRoots(cfg), sessionID)
 }
 
 func (d *driver) DeleteSession(_ context.Context, cfg adapter.Config, sessionID string) error {

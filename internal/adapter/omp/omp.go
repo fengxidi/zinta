@@ -128,7 +128,7 @@ func (d *driver) Models(ctx context.Context, cfg adapter.Config) ([]adapter.Mode
 // PI_CODING_AGENT_DIR at a temporary config and would hide the user's real
 // native conversation history.
 func (d *driver) Sessions(ctx context.Context, cfg adapter.Config) ([]adapter.SessionInfo, error) {
-	if sessions, err := nativehistory.ListPiStyleSessions(ompNativeSessionRoots(cfg), cfg.String("workdir", ""), 100); err == nil && len(sessions) > 0 {
+	if sessions, err := nativehistory.ListPiStyleSessionsContext(ctx, ompNativeSessionRoots(cfg), cfg.String("workdir", ""), 100); err == nil && len(sessions) > 0 {
 		return sessions, nil
 	}
 	discoverer, ok := acp.NewDriver().(adapter.SessionDiscoverer)
@@ -140,7 +140,7 @@ func (d *driver) Sessions(ctx context.Context, cfg adapter.Config) ([]adapter.Se
 
 // SessionHistory replays one OMP native conversation through ACP session/load.
 func (d *driver) SessionHistory(ctx context.Context, cfg adapter.Config, sessionID string) ([]protocol.Event, error) {
-	if events, err := nativehistory.LoadPiStyleHistory(ompNativeSessionRoots(cfg), sessionID); err == nil && len(events) > 0 {
+	if events, err := nativehistory.LoadPiStyleHistoryContext(ctx, ompNativeSessionRoots(cfg), sessionID); err == nil && len(events) > 0 {
 		return events, nil
 	}
 	loader, ok := acp.NewDriver().(adapter.SessionHistoryLoader)

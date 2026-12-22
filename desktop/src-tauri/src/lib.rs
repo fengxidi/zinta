@@ -182,14 +182,26 @@ fn service_status(manager: State<'_, ServiceManager>) -> Option<ReadyInfo> {
 }
 
 #[tauri::command]
-fn runner_control(manager: State<'_, ServiceManager>, request: Value) -> Result<Value, String> {
+async fn runner_control(
+    manager: State<'_, ServiceManager>,
+    request: Value,
+) -> Result<Value, String> {
     let ready = manager
         .ready()
         .ok_or_else(|| "本地 Runner 尚未启动".to_string())?;
     let sock = ready
         .control_socket
         .ok_or_else(|| "当前服务没有 Runner 控制通道".to_string())?;
-    let mut stream = UnixStream::connect(Path::new(&sock))
+    // Session discovery and history replay can scan large local transcript
+    // stores. Never run the blocking Unix-socket round-trip on Tauri's UI
+    // thread, otherwise selecting an Agent freezes the whole window.
+    tauri::async_runtime::spawn_blocking(move || runner_control_on_socket(&sock, &request))
+        .await
+        .map_err(|e| format!("Runner 控制后台任务执行失败: {e}"))?
+}
+
+fn runner_control_on_socket(sock: &str, payload: &Value) -> Result<Value, String> {
+    let mut stream = UnixStream::connect(Path::new(sock))
         .map_err(|e| format!("连接 Runner 控制通道失败: {e}"))?;
     stream
         .set_read_timeout(Some(Duration::from_secs(30)))
@@ -198,14 +210,13 @@ fn runner_control(manager: State<'_, ServiceManager>, request: Value) -> Result<
         .set_write_timeout(Some(Duration::from_secs(10)))
         .map_err(|e| e.to_string())?;
 
-    let payload = request;
     if !payload.is_object() {
         return Err("Runner 控制请求必须是 JSON 对象".into());
     }
     if payload.get("op").is_none() {
         return Err("Runner 控制请求缺少 op".into());
     }
-    let line = serde_json::to_string(&payload).map_err(|e| e.to_string())?;
+    let line = serde_json::to_string(payload).map_err(|e| e.to_string())?;
     stream
         .write_all(line.as_bytes())
         .and_then(|_| stream.write_all(b"\n"))
@@ -563,6 +574,41 @@ mod tests {
         assert_eq!(ready.url.as_deref(), Some("http://127.0.0.1:43121"));
         assert_eq!(ready.control_socket.as_deref(), Some("/tmp/control.sock"));
         assert_eq!(ready.pid, 42);
+    }
+
+    #[test]
+    fn runner_control_round_trips_json_over_unix_socket() {
+        use std::os::unix::net::UnixListener;
+
+        let path = std::env::temp_dir().join(format!(
+            "zinta-control-test-{}-{}.sock",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = fs::remove_file(&path);
+        let listener = UnixListener::bind(&path).unwrap();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut line = String::new();
+            BufReader::new(stream.try_clone().unwrap())
+                .read_line(&mut line)
+                .unwrap();
+            let request: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(request["op"], "status");
+            stream
+                .write_all(br#"{"ok":true,"status":{"connected":true}}"#)
+                .unwrap();
+            stream.write_all(b"\n").unwrap();
+        });
+
+        let response =
+            runner_control_on_socket(path.to_str().unwrap(), &json!({"op": "status"})).unwrap();
+        assert_eq!(response["ok"], true);
+        server.join().unwrap();
+        let _ = fs::remove_file(&path);
     }
 
     #[test]

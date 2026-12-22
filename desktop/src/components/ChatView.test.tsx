@@ -5,6 +5,7 @@ import { ChatView } from './ChatView'
 const store = vi.hoisted(() => ({
   sessions: [] as Array<Record<string, unknown>>,
   nativeSessions: [] as Array<Record<string, unknown>>,
+  nativeSessionsLoading: false,
   activeSessionId: null as string | null,
   messages: null as Array<Record<string, unknown>> | null,
   native: {} as Record<string, unknown>,
@@ -30,6 +31,7 @@ vi.mock('../store/useAppStore', () => {
       selectedAgentId: agent.id,
       sessions: store.sessions,
       nativeSessions: store.nativeSessions,
+      nativeSessionsLoading: store.nativeSessionsLoading,
       activeSessionId: store.activeSessionId,
       messages: store.messages ?? [{
         id: 'm-1',
@@ -73,6 +75,7 @@ describe('ChatView', () => {
   beforeEach(() => {
     store.sessions = []
     store.nativeSessions = []
+    store.nativeSessionsLoading = false
     store.activeSessionId = null
     store.messages = null
     for (const key of Object.keys(store.native)) delete store.native[key]
@@ -150,6 +153,14 @@ describe('ChatView', () => {
     expect(html).toContain('aria-label="删除会话 真实本地会话"')
     expect(html).toContain('处理中')
     expect(html).toMatch(/<button class="session-open active(?: processing)?" type="button"[^>]*>.*真实本地会话/s)
+  })
+
+  it('shows local session loading state without hiding cached sessions', () => {
+    store.nativeSessions = [{ id: 'native-1', title: '缓存会话' }]
+    store.nativeSessionsLoading = true
+    const html = renderToStaticMarkup(<ChatView onQuickStart={() => undefined} />)
+    expect(html).toContain('正在加载本地会话')
+    expect(html).toContain('缓存会话')
   })
 
   it('hides deletion for native sessions whose adapter cannot delete them', () => {

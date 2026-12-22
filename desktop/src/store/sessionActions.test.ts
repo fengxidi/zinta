@@ -199,6 +199,46 @@ describe('session and agent actions', () => {
     expect(state.messages).toEqual([])
   })
 
+  it('switches agents without waiting for native session discovery and coalesces refreshes', async () => {
+    const target: Agent = { ...agent, id: 'ag-native-select', name: 'beta' }
+    let resolveNative: (sessions: LocalSessionInfo[]) => void = () => undefined
+    nativeMocks.discoverNativeSessions.mockImplementation(() => new Promise((resolve) => {
+      resolveNative = resolve
+    }))
+    vi.spyOn(HubClient.prototype, 'listSessions').mockResolvedValue({ items: [] })
+    setStore({
+      agents: [agent, target],
+      selectedAgentId: agent.id,
+      sessions: [],
+      sessionsByAgent: {},
+      nativeSessions: [],
+      nativeSessionsByAgent: {},
+      activeSessionId: null,
+      messages: [],
+      conversations: {},
+    })
+
+    await useAppStore.getState().selectAgent(target.id, { keepPage: true })
+    expect(useAppStore.getState().selectedAgentId).toBe(target.id)
+    expect(useAppStore.getState().nativeSessionsLoading).toBe(true)
+    expect(nativeMocks.discoverNativeSessions).toHaveBeenCalledTimes(1)
+
+    await useAppStore.getState().selectAgent(target.id, { keepPage: true })
+    expect(nativeMocks.discoverNativeSessions).toHaveBeenCalledTimes(1)
+
+    const nativeSession: LocalSessionInfo = { id: 'native-1', title: '本地会话' }
+    resolveNative([nativeSession])
+    for (let i = 0; i < 4; i++) await Promise.resolve()
+
+    const state = useAppStore.getState()
+    expect(state.nativeSessionsLoading).toBe(false)
+    expect(state.nativeSessions).toEqual([nativeSession])
+    expect(state.nativeSessionsByAgent[target.id]).toEqual([nativeSession])
+
+    await useAppStore.getState().selectAgent(target.id, { keepPage: true })
+    expect(nativeMocks.discoverNativeSessions).toHaveBeenCalledTimes(1)
+  })
+
   it('sends system notifications for background approval and completion', async () => {
     nativeMocks.discoverNativeSessions.mockResolvedValue([])
     vi.spyOn(HubClient.prototype, 'listSessions').mockResolvedValue({

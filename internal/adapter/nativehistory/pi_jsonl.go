@@ -1,11 +1,14 @@
 package nativehistory
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"zinta/internal/adapter"
@@ -16,27 +19,45 @@ import (
 // adapter normally uses ACP session/list + session/load, while Pi has no ACP
 // server and relies on this reader.
 func ListPiStyleSessions(roots []string, workdir string, limit int) ([]adapter.SessionInfo, error) {
+	return ListPiStyleSessionsContext(context.Background(), roots, workdir, limit)
+}
+
+// ListPiStyleSessionsContext discovers Pi/OMP sessions for workdir. It reads
+// only the session header first so transcripts belonging to other workdirs
+// are never parsed in full.
+func ListPiStyleSessionsContext(ctx context.Context, roots []string, workdir string, limit int) ([]adapter.SessionInfo, error) {
 	if limit <= 0 {
 		limit = 100
 	}
 	seen := map[string]adapter.SessionInfo{}
 	files := make([]FileRef, 0)
 	for _, root := range roots {
-		refs, err := WalkFiles(root, ".jsonl")
+		refs, err := WalkFilesContext(ctx, root, ".jsonl")
 		if err != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
 			return nil, err
 		}
 		files = append(files, refs...)
 	}
 	sort.SliceStable(files, func(i, j int) bool { return files[i].ModTime.After(files[j].ModTime) })
 	for _, file := range files {
-		info, _, err := parsePiStyleFile(file.Path, false)
+		if ctx.Err() != nil {
+			break
+		}
+		header, err := parsePiStyleHeader(file.Path)
+		if err != nil || header.ID == "" || !SameWorkdir(header.Cwd, workdir) {
+			continue
+		}
+		if _, ok := seen[header.ID]; ok {
+			continue
+		}
+		info, err := parsePiStyleFileCached(file)
 		if err != nil || info.ID == "" || !SameWorkdir(info.Cwd, workdir) {
 			continue
 		}
-		if previous, ok := seen[info.ID]; !ok || info.UpdatedAt.After(previous.UpdatedAt) {
-			seen[info.ID] = info
-		}
+		seen[info.ID] = info
 		if len(seen) >= limit {
 			break
 		}
@@ -52,17 +73,60 @@ func ListPiStyleSessions(roots []string, workdir string, limit int) ([]adapter.S
 	return out, nil
 }
 
+type piStyleCacheEntry struct {
+	size    int64
+	modTime int64
+	info    adapter.SessionInfo
+}
+
+var piStyleSessionCache sync.Map
+
+func parsePiStyleFileCached(file FileRef) (adapter.SessionInfo, error) {
+	if raw, ok := piStyleSessionCache.Load(file.Path); ok {
+		cached := raw.(piStyleCacheEntry)
+		if cached.size == file.Size && cached.modTime == file.ModTime.UnixNano() {
+			return cached.info, nil
+		}
+	}
+	info, _, err := parsePiStyleFile(file.Path, false)
+	if err != nil {
+		return adapter.SessionInfo{}, err
+	}
+	piStyleSessionCache.Store(file.Path, piStyleCacheEntry{
+		size: file.Size, modTime: file.ModTime.UnixNano(), info: info,
+	})
+	return info, nil
+}
+
 func LoadPiStyleHistory(roots []string, sessionID string) ([]protocol.Event, error) {
+	return LoadPiStyleHistoryContext(context.Background(), roots, sessionID)
+}
+
+// LoadPiStyleHistoryContext finds one transcript by id using the filename and
+// header, then parses only that file in full.
+func LoadPiStyleHistoryContext(ctx context.Context, roots []string, sessionID string) ([]protocol.Event, error) {
 	files := make([]FileRef, 0)
 	for _, root := range roots {
-		refs, err := WalkFiles(root, ".jsonl")
+		refs, err := WalkFilesContext(ctx, root, ".jsonl")
 		if err != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
 			return nil, err
 		}
 		files = append(files, refs...)
 	}
 	sort.SliceStable(files, func(i, j int) bool { return files[i].ModTime.After(files[j].ModTime) })
 	for _, file := range files {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if piStyleFileSessionID(file.Path) != sessionID {
+			header, err := parsePiStyleHeader(file.Path)
+			if err != nil || header.ID != sessionID {
+				continue
+			}
+		}
 		info, events, err := parsePiStyleFile(file.Path, true)
 		if err == nil && info.ID == sessionID {
 			return events, nil
@@ -101,7 +165,7 @@ func DeletePiStyleSession(roots []string, sessionID string) error {
 				continue
 			}
 			for _, ref := range refs {
-				info, _, err := parsePiStyleFile(ref.Path, false)
+				info, err := parsePiStyleHeader(ref.Path)
 				if err != nil || info.ID != sessionID {
 					continue
 				}
@@ -116,6 +180,34 @@ func DeletePiStyleSession(roots []string, sessionID string) error {
 		return fmt.Errorf("session %q not found", sessionID)
 	}
 	return nil
+}
+
+var errPiStyleHeaderFound = errors.New("pi style session header found")
+
+// parsePiStyleHeader only reads until the session header line, which contains
+// the id and cwd needed to filter sessions before full parsing.
+func parsePiStyleHeader(path string) (adapter.SessionInfo, error) {
+	info := adapter.SessionInfo{}
+	fallbackID := piStyleFileSessionID(path)
+	err := ScanLines(path, func(line []byte) error {
+		record := ParseObject(line)
+		if record == nil || FieldString(record, "type") != "session" {
+			return nil
+		}
+		info.ID = EnsureSessionID(FieldString(record, "id"), fallbackID)
+		info.Cwd = FieldString(record, "cwd")
+		if at := TimeValue(record["timestamp"]); !at.IsZero() {
+			info.UpdatedAt = at
+		}
+		return errPiStyleHeaderFound
+	})
+	if err != nil && !errors.Is(err, errPiStyleHeaderFound) {
+		return adapter.SessionInfo{}, err
+	}
+	if info.ID == "" {
+		info.ID = fallbackID
+	}
+	return info, nil
 }
 
 func removePiStyleSessionFile(path string) error {

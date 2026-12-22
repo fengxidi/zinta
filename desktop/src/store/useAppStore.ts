@@ -85,6 +85,7 @@ interface AppState {
   sessionsByAgent: Record<string, Session[]>
   nativeSessions: LocalSessionInfo[]
   nativeSessionsByAgent: Record<string, LocalSessionInfo[]>
+  nativeSessionsLoading: boolean
   conversations: Record<string, AgentConversationState>
   activeSessionId: string | null
   messages: ChatMessage[]
@@ -223,23 +224,67 @@ export const useAppStore = create<AppState>((set, get) => {
     }))
   }
 
-  const refreshNativeSessions = async (agentId: string): Promise<void> => {
+  const nativeRefreshInFlight = new Map<string, Promise<void>>()
+  const nativeRefreshAt = new Map<string, number>()
+  const nativeRefreshVersion = new Map<string, number>()
+  const NATIVE_SESSION_REFRESH_TTL_MS = 10_000
+
+  const resetNativeRefreshState = () => {
+    for (const id of new Set([...nativeRefreshVersion.keys(), ...nativeRefreshInFlight.keys()])) {
+      nativeRefreshVersion.set(id, (nativeRefreshVersion.get(id) ?? 0) + 1)
+    }
+    nativeRefreshInFlight.clear()
+    nativeRefreshAt.clear()
+  }
+
+  const invalidateNativeSessions = (agentId: string) => {
+    nativeRefreshVersion.set(agentId, (nativeRefreshVersion.get(agentId) ?? 0) + 1)
+    nativeRefreshInFlight.delete(agentId)
+    nativeRefreshAt.delete(agentId)
+  }
+
+  const refreshNativeSessions = async (
+    agentId: string,
+    options: { force?: boolean } = {},
+  ): Promise<void> => {
     if (get().mode !== 'local') return
     const agent = get().agents.find((item) => item.id === agentId)
     if (!agent) return
-    try {
-      const sessions = newestLocalSessions(await discoverNativeSessions(agent))
-      set((state) => ({
-        nativeSessionsByAgent: { ...state.nativeSessionsByAgent, [agentId]: sessions },
-        ...(state.selectedAgentId === agentId ? { nativeSessions: sessions } : {}),
-      }))
-    } catch {
-      // Native history discovery is optional and must not block opening a chat.
-      set((state) => ({
-        nativeSessionsByAgent: { ...state.nativeSessionsByAgent, [agentId]: [] },
-        ...(state.selectedAgentId === agentId ? { nativeSessions: [] } : {}),
-      }))
+    const inFlight = nativeRefreshInFlight.get(agentId)
+    if (inFlight && !options.force) {
+      if (get().selectedAgentId === agentId) set({ nativeSessionsLoading: true })
+      return inFlight
     }
+    const refreshedAt = nativeRefreshAt.get(agentId) ?? 0
+    if (!options.force && Date.now() - refreshedAt < NATIVE_SESSION_REFRESH_TTL_MS) {
+      if (get().selectedAgentId === agentId) set({ nativeSessionsLoading: false })
+      return
+    }
+    if (options.force) invalidateNativeSessions(agentId)
+    const version = (nativeRefreshVersion.get(agentId) ?? 0) + 1
+    nativeRefreshVersion.set(agentId, version)
+    if (get().selectedAgentId === agentId) set({ nativeSessionsLoading: true })
+    const task = (async () => {
+      try {
+        const sessions = newestLocalSessions(await discoverNativeSessions(agent))
+        if (nativeRefreshVersion.get(agentId) !== version) return
+        nativeRefreshAt.set(agentId, Date.now())
+        set((state) => ({
+          nativeSessionsByAgent: { ...state.nativeSessionsByAgent, [agentId]: sessions },
+          ...(state.selectedAgentId === agentId ? { nativeSessions: sessions } : {}),
+        }))
+      } catch {
+        // Native history discovery is optional and must not block opening a chat.
+        // Keep any cached list so a transient scan failure does not blank the rail.
+      } finally {
+        if (nativeRefreshVersion.get(agentId) === version) {
+          nativeRefreshInFlight.delete(agentId)
+          if (get().selectedAgentId === agentId) set({ nativeSessionsLoading: false })
+        }
+      }
+    })()
+    nativeRefreshInFlight.set(agentId, task)
+    return task
   }
 
   const applyTheme = (theme: Theme, customThemes = get().customThemes): Theme => {
@@ -318,6 +363,7 @@ export const useAppStore = create<AppState>((set, get) => {
     sessionsByAgent: {},
     nativeSessions: [],
     nativeSessionsByAgent: {},
+    nativeSessionsLoading: false,
     conversations: {},
     activeSessionId: null,
     messages: [],
@@ -356,6 +402,7 @@ export const useAppStore = create<AppState>((set, get) => {
     },
 
     activateLocal: async () => {
+      resetNativeRefreshState()
       set({ mode: 'local', serviceState: 'starting', error: null, activeProfileId: null, currentUser: null })
       localStorage.setItem(MODE_KEY, 'local')
       try {
@@ -385,6 +432,7 @@ export const useAppStore = create<AppState>((set, get) => {
           sessionsByAgent: {},
           nativeSessions: [],
           nativeSessionsByAgent: {},
+          nativeSessionsLoading: false,
           conversations: {},
           activeSessionId: null,
           messages: [],
@@ -415,6 +463,7 @@ export const useAppStore = create<AppState>((set, get) => {
     },
 
     activateRemote: async (profile) => {
+      resetNativeRefreshState()
       set({
         mode: 'remote',
         activeProfileId: profile.id,
@@ -442,6 +491,7 @@ export const useAppStore = create<AppState>((set, get) => {
           sessionsByAgent: {},
           nativeSessions: [],
           nativeSessionsByAgent: {},
+          nativeSessionsLoading: false,
           conversations: {},
           activeSessionId: null,
           messages: [],
@@ -546,6 +596,7 @@ export const useAppStore = create<AppState>((set, get) => {
         ...(nextSelected ? {} : {
           sessions: [],
           nativeSessions: [],
+          nativeSessionsLoading: false,
           activeSessionId: null,
           messages: [],
           streaming: false,
@@ -566,6 +617,7 @@ export const useAppStore = create<AppState>((set, get) => {
         conversations,
         sessions: state.sessionsByAgent[id] ?? [],
         nativeSessions: state.nativeSessionsByAgent[id] ?? [],
+        nativeSessionsLoading: false,
         activeSessionId: next.activeSessionId,
         messages: next.messages,
         streaming: next.streaming,
@@ -858,7 +910,7 @@ export const useAppStore = create<AppState>((set, get) => {
           }
         })
         notify('success', '本地会话已删除。')
-        void refreshNativeSessions(agentId)
+        void refreshNativeSessions(agentId, { force: true })
       } catch (error) {
         notify('error', errText(error))
         throw error
@@ -955,6 +1007,7 @@ export const useAppStore = create<AppState>((set, get) => {
           })
         })
         await refreshSessions(agentId).catch(() => undefined)
+        void refreshNativeSessions(agentId, { force: true })
         const sessionId = result.meta.sessionId || activeSessionId || undefined
         const sessionTitle = notificationTitleFor(get(), agentId, sessionId, text)
         if (!isViewingConversation(get(), agentId, sessionId)) {
@@ -968,7 +1021,6 @@ export const useAppStore = create<AppState>((set, get) => {
             )
           }
         }
-        void refreshNativeSessions(agentId)
       } catch (error) {
         updateMessage(set, assistantId, (message) => finishTiming({
           ...message,
@@ -1136,6 +1188,7 @@ export const useAppStore = create<AppState>((set, get) => {
           activeSessionId: null,
           sessions: current.sessionsByAgent[agent.id] ?? [],
           nativeSessions: current.nativeSessionsByAgent[agent.id] ?? [],
+          nativeSessionsLoading: false,
           messages: [],
           streaming: false,
           activeTurnId: null,
@@ -1152,8 +1205,10 @@ export const useAppStore = create<AppState>((set, get) => {
 
     updateAgent: async (id, input) => {
       const updated = await requireClient().updateAgent(id, input)
+      invalidateNativeSessions(id)
       set((state) => ({
         agents: state.agents.map((agent) => agent.id === id ? updated : agent),
+        ...(state.selectedAgentId === id ? { nativeSessionsLoading: false } : {}),
       }))
       if (get().runnerService) {
         const reconciled = await runnerControl({ op: 'reconcile' }).catch((error) => ({
@@ -1195,6 +1250,7 @@ export const useAppStore = create<AppState>((set, get) => {
           await client.cancelTurn(get().activeTurnId!).catch(() => undefined)
         }
         await client.deleteAgent(id, true)
+        invalidateNativeSessions(id)
         set((state) => {
           const conversations = { ...state.conversations }
           const sessionsByAgent = { ...state.sessionsByAgent }
@@ -1212,6 +1268,7 @@ export const useAppStore = create<AppState>((set, get) => {
             messages: [],
             sessions: [],
             nativeSessions: [],
+            nativeSessionsLoading: false,
             streaming: false,
             activeTurnId: null,
           }

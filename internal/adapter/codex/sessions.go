@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"zinta/internal/adapter"
@@ -24,12 +25,15 @@ var (
 
 // Sessions reads Codex's native rollout files and filters them by the agent's
 // workdir. Plain JSONL and Codex's optional .jsonl.zst archives are supported.
-func (d *driver) Sessions(_ context.Context, cfg adapter.Config) ([]adapter.SessionInfo, error) {
+func (d *driver) Sessions(ctx context.Context, cfg adapter.Config) ([]adapter.SessionInfo, error) {
 	workdir := cfg.String("workdir", "")
 	files := make([]nativehistory.FileRef, 0)
 	for _, root := range codexSessionRoots(cfg) {
-		refs, err := nativehistory.WalkFiles(root, ".jsonl", ".jsonl.zst")
+		refs, err := nativehistory.WalkFilesContext(ctx, root, ".jsonl", ".jsonl.zst")
 		if err != nil {
+			if ctx.Err() != nil {
+				break
+			}
 			continue
 		}
 		files = append(files, refs...)
@@ -38,10 +42,13 @@ func (d *driver) Sessions(_ context.Context, cfg adapter.Config) ([]adapter.Sess
 	out := make([]adapter.SessionInfo, 0, 100)
 	seen := map[string]bool{}
 	for _, file := range files {
+		if ctx.Err() != nil {
+			break
+		}
 		if !strings.HasPrefix(strings.ToLower(filepath.Base(file.Path)), "rollout-") {
 			continue
 		}
-		info, internal, err := codexSessionMetadata(file.Path)
+		info, internal, err := codexSessionMetadataCached(file)
 		if err != nil || internal || info.ID == "" || !nativehistory.SameWorkdir(info.Cwd, workdir) || seen[info.ID] {
 			continue
 		}
@@ -62,6 +69,34 @@ func (d *driver) Sessions(_ context.Context, cfg adapter.Config) ([]adapter.Sess
 		}
 	}
 	return out, nil
+}
+
+type codexMetadataCacheEntry struct {
+	size     int64
+	modTime  int64
+	info     adapter.SessionInfo
+	internal bool
+}
+
+var codexSessionMetadataCache sync.Map
+
+// codexSessionMetadataCached keeps rollout headers warm across Agent switches.
+// The cache key includes size and mtime so changed rollout files are re-read.
+func codexSessionMetadataCached(file nativehistory.FileRef) (adapter.SessionInfo, bool, error) {
+	if raw, ok := codexSessionMetadataCache.Load(file.Path); ok {
+		cached := raw.(codexMetadataCacheEntry)
+		if cached.size == file.Size && cached.modTime == file.ModTime.UnixNano() {
+			return cached.info, cached.internal, nil
+		}
+	}
+	info, internal, err := codexSessionMetadata(file.Path)
+	if err != nil {
+		return adapter.SessionInfo{}, false, err
+	}
+	codexSessionMetadataCache.Store(file.Path, codexMetadataCacheEntry{
+		size: file.Size, modTime: file.ModTime.UnixNano(), info: info, internal: internal,
+	})
+	return info, internal, nil
 }
 
 func codexSessionMetadata(path string) (adapter.SessionInfo, bool, error) {
@@ -101,17 +136,23 @@ func isCodexInternalSession(payload map[string]any) bool {
 	return structuredSource
 }
 
-func (d *driver) SessionHistory(_ context.Context, cfg adapter.Config, sessionID string) ([]protocol.Event, error) {
+func (d *driver) SessionHistory(ctx context.Context, cfg adapter.Config, sessionID string) ([]protocol.Event, error) {
 	files := make([]nativehistory.FileRef, 0)
 	for _, root := range codexSessionRoots(cfg) {
-		refs, err := nativehistory.WalkFiles(root, ".jsonl", ".jsonl.zst")
+		refs, err := nativehistory.WalkFilesContext(ctx, root, ".jsonl", ".jsonl.zst")
 		if err != nil {
+			if ctx.Err() != nil {
+				return []protocol.Event{}, ctx.Err()
+			}
 			continue
 		}
 		files = append(files, refs...)
 	}
 	sort.SliceStable(files, func(i, j int) bool { return files[i].ModTime.After(files[j].ModTime) })
 	for _, file := range files {
+		if ctx.Err() != nil {
+			return []protocol.Event{}, ctx.Err()
+		}
 		if codexFileSessionID(file.Path) != sessionID && !strings.Contains(filepath.Base(file.Path), sessionID) {
 			continue
 		}
@@ -146,7 +187,7 @@ func (d *driver) DeleteSession(ctx context.Context, cfg adapter.Config, sessionI
 			cliErr = err
 		}
 	}
-	removed, err := deleteCodexSessionFiles(cfg, sessionID)
+	removed, err := deleteCodexSessionFiles(ctx, cfg, sessionID)
 	if err != nil {
 		return err
 	}
@@ -159,19 +200,22 @@ func (d *driver) DeleteSession(ctx context.Context, cfg adapter.Config, sessionI
 	return fmt.Errorf("codex: session %q not found", sessionID)
 }
 
-func deleteCodexSessionFiles(cfg adapter.Config, sessionID string) (bool, error) {
+func deleteCodexSessionFiles(ctx context.Context, cfg adapter.Config, sessionID string) (bool, error) {
 	removed := false
 	needle := strings.ToLower(sessionID)
 	for _, root := range codexSessionRoots(cfg) {
-		refs, err := nativehistory.WalkFiles(root, ".jsonl", ".jsonl.zst")
+		refs, err := nativehistory.WalkFilesContext(ctx, root, ".jsonl", ".jsonl.zst")
 		if err != nil {
 			continue
 		}
 		for _, file := range refs {
+			if ctx.Err() != nil {
+				return removed, ctx.Err()
+			}
 			if !strings.Contains(strings.ToLower(filepath.Base(file.Path)), needle) {
 				continue
 			}
-			info, _, err := codexSessionMetadata(file.Path)
+			info, _, err := codexSessionMetadataCached(file)
 			if err != nil || !strings.EqualFold(info.ID, sessionID) {
 				continue
 			}

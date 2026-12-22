@@ -7,6 +7,7 @@ package nativehistory
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -85,6 +86,13 @@ func ScanLines(path string, fn func([]byte) error) error {
 }
 
 func WalkFiles(root string, suffixes ...string) ([]FileRef, error) {
+	return WalkFilesContext(context.Background(), root, suffixes...)
+}
+
+// WalkFilesContext walks root like WalkFiles but stops promptly when ctx is
+// cancelled. Agent homes can contain tens of thousands of transcripts, and a
+// timed-out control request must not keep walking them in the background.
+func WalkFilesContext(ctx context.Context, root string, suffixes ...string) ([]FileRef, error) {
 	info, err := os.Stat(root)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -99,6 +107,9 @@ func WalkFiles(root string, suffixes ...string) ([]FileRef, error) {
 	err = filepath.WalkDir(root, func(path string, entry os.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return nil
+		}
+		if err := ctx.Err(); err != nil {
+			return err
 		}
 		if entry.IsDir() {
 			return nil

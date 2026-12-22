@@ -1505,6 +1505,7 @@ select:disabled { color: var(--faint); background-color: var(--bg-soft); }
 .session-list > button.active, .session-list .session-open.active { border-color: var(--accent); background: var(--accent-soft); box-shadow: inset 3px 0 0 var(--accent); }
 .session-list .new-session-button { display: flex; align-items: center; gap: 8px; min-height: 42px; color: var(--text-soft); border-color: var(--border); background: var(--inset-background); font-size: 12.5px; font-weight: 600; }
 .session-list .new-session-button:hover { color: var(--text); border-color: var(--border-strong); }
+.session-loading { display: flex; align-items: center; gap: 8px; padding: 7px 10px; color: var(--faint); font-size: 11px; }
 .session-list > button:not(.new-session-button), .session-list .session-open { display: flex; align-items: flex-start; gap: 10px; }
 .session-row { position: relative; }
 .session-row .session-open { padding-right: 40px; }

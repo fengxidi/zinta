@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"zinta/internal/adapter"
@@ -16,19 +17,27 @@ import (
 
 // Sessions discovers Claude Code's native JSONL conversations for this work
 // directory. Claude stores one file per session under
-// ~/.claude/projects/<encoded-cwd>/<session-id>.jsonl.
-func (d *driver) Sessions(_ context.Context, cfg adapter.Config) ([]adapter.SessionInfo, error) {
-	workdir := cfg.String("workdir", "")
+// ~/.claude/projects/<encoded-cwd>/<session-id>.jsonl, so we resolve the
+// workdir's project directory directly instead of walking every project and
+// parsing unrelated transcripts.
+func (d *driver) Sessions(ctx context.Context, cfg adapter.Config) ([]adapter.SessionInfo, error) {
+	workdir := strings.TrimSpace(cfg.String("workdir", ""))
+	if workdir == "" {
+		return []adapter.SessionInfo{}, nil
+	}
+	dirs := claudeProjectDirsForWorkdir(cfg, workdir)
 	files := make([]nativehistory.FileRef, 0)
-	for _, root := range claudeConfigRoots(cfg) {
-		projects := filepath.Join(root, "projects")
-		refs, err := nativehistory.WalkFiles(projects, ".jsonl")
+	for _, dir := range dirs {
+		refs, err := nativehistory.WalkFilesContext(ctx, dir, ".jsonl")
 		if err != nil {
+			if ctx.Err() != nil {
+				break
+			}
 			continue
 		}
 		for _, ref := range refs {
-			rel, err := filepath.Rel(projects, ref.Path)
-			if err != nil || strings.Count(rel, string(os.PathSeparator)) != 1 {
+			rel, err := filepath.Rel(dir, ref.Path)
+			if err != nil || strings.ContainsRune(rel, os.PathSeparator) {
 				continue
 			}
 			files = append(files, ref)
@@ -38,7 +47,10 @@ func (d *driver) Sessions(_ context.Context, cfg adapter.Config) ([]adapter.Sess
 	out := make([]adapter.SessionInfo, 0, 100)
 	seen := map[string]bool{}
 	for _, file := range files {
-		info, _, err := parseClaudeFile(file.Path, false)
+		if ctx.Err() != nil {
+			break
+		}
+		info, err := parseClaudeFileCached(file)
 		if err != nil || info.ID == "" || !nativehistory.SameWorkdir(info.Cwd, workdir) || seen[info.ID] {
 			continue
 		}
@@ -51,10 +63,40 @@ func (d *driver) Sessions(_ context.Context, cfg adapter.Config) ([]adapter.Sess
 	return out, nil
 }
 
-func (d *driver) SessionHistory(_ context.Context, cfg adapter.Config, sessionID string) ([]protocol.Event, error) {
-	for _, root := range claudeConfigRoots(cfg) {
-		refs, err := nativehistory.WalkFiles(filepath.Join(root, "projects"), ".jsonl")
+type claudeSessionCacheEntry struct {
+	size    int64
+	modTime int64
+	info    adapter.SessionInfo
+}
+
+var claudeSessionInfoCache sync.Map
+
+// parseClaudeFileCached avoids re-parsing unchanged transcripts each time the
+// user switches back to this Agent.
+func parseClaudeFileCached(file nativehistory.FileRef) (adapter.SessionInfo, error) {
+	if raw, ok := claudeSessionInfoCache.Load(file.Path); ok {
+		cached := raw.(claudeSessionCacheEntry)
+		if cached.size == file.Size && cached.modTime == file.ModTime.UnixNano() {
+			return cached.info, nil
+		}
+	}
+	info, _, err := parseClaudeFile(file.Path, false)
+	if err != nil {
+		return adapter.SessionInfo{}, err
+	}
+	claudeSessionInfoCache.Store(file.Path, claudeSessionCacheEntry{
+		size: file.Size, modTime: file.ModTime.UnixNano(), info: info,
+	})
+	return info, nil
+}
+
+func (d *driver) SessionHistory(ctx context.Context, cfg adapter.Config, sessionID string) ([]protocol.Event, error) {
+	for _, projects := range claudeProjectDirs(cfg) {
+		refs, err := nativehistory.WalkFilesContext(ctx, projects, ".jsonl")
 		if err != nil {
+			if ctx.Err() != nil {
+				return []protocol.Event{}, ctx.Err()
+			}
 			continue
 		}
 		for _, ref := range refs {
@@ -70,15 +112,18 @@ func (d *driver) SessionHistory(_ context.Context, cfg adapter.Config, sessionID
 	return []protocol.Event{}, nil
 }
 
-func (d *driver) DeleteSession(_ context.Context, cfg adapter.Config, sessionID string) error {
+func (d *driver) DeleteSession(ctx context.Context, cfg adapter.Config, sessionID string) error {
 	sessionID = strings.TrimSpace(sessionID)
 	if sessionID == "" || filepath.Base(sessionID) != sessionID {
 		return fmt.Errorf("claudecode: invalid session id")
 	}
 	removed := false
-	for _, root := range claudeConfigRoots(cfg) {
-		refs, err := nativehistory.WalkFiles(filepath.Join(root, "projects"), ".jsonl")
+	for _, projects := range claudeProjectDirs(cfg) {
+		refs, err := nativehistory.WalkFilesContext(ctx, projects, ".jsonl")
 		if err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
 			continue
 		}
 		for _, ref := range refs {
@@ -95,6 +140,83 @@ func (d *driver) DeleteSession(_ context.Context, cfg adapter.Config, sessionID 
 		return fmt.Errorf("claudecode: session %q not found", sessionID)
 	}
 	return nil
+}
+
+// claudeProjectDirName mirrors Claude Code's project directory encoding: every
+// character outside [A-Za-z0-9] becomes '-'. For example
+// /home/alice/.claude -> -home-alice--claude.
+func claudeProjectDirName(workdir string) string {
+	clean := filepath.Clean(strings.TrimSpace(workdir))
+	var out strings.Builder
+	out.Grow(len(clean))
+	for _, r := range clean {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') {
+			out.WriteRune(r)
+		} else {
+			out.WriteByte('-')
+		}
+	}
+	return out.String()
+}
+
+func claudeProjectDirsForWorkdir(cfg adapter.Config, workdir string) []string {
+	names := make([]string, 0, 2)
+	addName := func(path string) {
+		if strings.TrimSpace(path) == "" {
+			return
+		}
+		name := claudeProjectDirName(path)
+		for _, existing := range names {
+			if existing == name {
+				return
+			}
+		}
+		names = append(names, name)
+	}
+	addName(workdir)
+	if resolved, err := filepath.EvalSymlinks(filepath.Clean(workdir)); err == nil {
+		addName(resolved)
+	}
+	out := make([]string, 0, len(names))
+	for _, root := range claudeConfigRoots(cfg) {
+		projects := filepath.Join(root, "projects")
+		for _, name := range names {
+			dir := filepath.Join(projects, name)
+			if stat, err := os.Stat(dir); err != nil || !stat.IsDir() {
+				continue
+			}
+			exists := false
+			for _, existing := range out {
+				if filepath.Clean(existing) == filepath.Clean(dir) {
+					exists = true
+					break
+				}
+			}
+			if !exists {
+				out = append(out, dir)
+			}
+		}
+	}
+	return out
+}
+
+// claudeProjectDirs returns the workdir's project directories first (when the
+// workdir is known), followed by every configured Claude project directory as
+// a compatibility fallback for history lookup and deletion.
+func claudeProjectDirs(cfg adapter.Config) []string {
+	out := claudeProjectDirsForWorkdir(cfg, cfg.String("workdir", ""))
+	add := func(dir string) {
+		for _, existing := range out {
+			if filepath.Clean(existing) == filepath.Clean(dir) {
+				return
+			}
+		}
+		out = append(out, dir)
+	}
+	for _, root := range claudeConfigRoots(cfg) {
+		add(filepath.Join(root, "projects"))
+	}
+	return out
 }
 
 func claudeConfigRoots(cfg adapter.Config) []string {
