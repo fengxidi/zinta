@@ -163,6 +163,60 @@ describe('ChatView', () => {
     expect(html).toContain('缓存会话')
   })
 
+  it('keeps only the workspace menu and side-panel toggle at the top right', () => {
+    store.native.workdir = '/workspace/project'
+    const html = renderToStaticMarkup(<ChatView onQuickStart={() => undefined} />)
+    expect(html).toContain('class="chat-head-actions"')
+    expect(html).toContain('aria-label="工作区菜单"')
+    expect(html).toContain('title="工作区菜单：文件目录、文件变更、终端"')
+    expect(html).toContain('aria-label="隐藏侧边栏"')
+    expect(html).not.toContain('aria-label="会话菜单"')
+    expect(html).not.toContain('chat-terminal-toggle')
+    expect(html).not.toContain('chat-terminal-drawer')
+    expect(html).toContain('class="chat-side-tabs"')
+    expect(html).toContain('aria-label="侧边栏"')
+  })
+
+  it('disables the side-panel controls when the window cannot fit them', () => {
+    store.native.workdir = '/workspace/project'
+    const html = renderToStaticMarkup(
+      <ChatView
+        workspaceMode
+        workdir="/workspace/project"
+        workspacePanelOpen={false}
+        workspacePanelAvailable={false}
+        onWorkspacePanelOpenChange={() => undefined}
+        onWorkspacePanelTabChange={() => undefined}
+        onQuickStart={() => undefined}
+      />,
+    )
+    expect(html).toContain('aria-label="窗口宽度不足，侧边栏不可用"')
+    expect(html).toContain('title="窗口宽度不足，无法展开侧边栏"')
+  })
+
+  it('disables the workspace menu when the Agent has no workdir', () => {
+    const html = renderToStaticMarkup(<ChatView onQuickStart={() => undefined} />)
+    expect(html).toContain('title="当前 Agent 未配置工作目录，无法打开文件与终端"')
+    expect(html).toContain('aria-label="工作区菜单"')
+  })
+
+  it('uses the same top-right actions and sidebar toggle in workspace mode', () => {
+    store.native.workdir = '/workspace/project'
+    const html = renderToStaticMarkup(
+      <ChatView
+        workspaceMode
+        workdir="/workspace/project"
+        workspacePanelOpen
+        onWorkspacePanelOpenChange={() => undefined}
+        onWorkspacePanelTabChange={() => undefined}
+        onQuickStart={() => undefined}
+      />,
+    )
+    expect(html).toContain('aria-label="工作区菜单"')
+    expect(html).toContain('aria-label="隐藏侧边栏"')
+    expect(html).not.toContain('class="workspace-terminal-pane"')
+  })
+
   it('hides deletion for native sessions whose adapter cannot delete them', () => {
     store.nativeSessions = [{ id: 'native-1', title: '只读本地会话', deletable: false }]
     const html = renderToStaticMarkup(<ChatView onQuickStart={() => undefined} />)

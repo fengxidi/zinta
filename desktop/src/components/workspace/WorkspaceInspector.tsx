@@ -15,6 +15,7 @@ import {
   loadGitFileDiff,
   readProjectFile,
 } from '../../lib/tauri'
+import { useElementWidth } from '../../lib/layout'
 import {
   buildFileTree,
   diffFileLabel,
@@ -31,11 +32,14 @@ interface WorkspaceInspectorProps {
   diff: GitDiffSnapshot | null
   diffLoading: boolean
   openFileRequest?: { path: string | null; token: number } | null
+  initialTab?: InspectorTab
+  onTabChange?: (tab: InspectorTab) => void
+  hideTabs?: boolean
   onRefreshDiff: () => void
   onClosePanel?: () => void
 }
 
-type InspectorTab = 'changes' | 'files'
+export type InspectorTab = 'changes' | 'files'
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
@@ -66,8 +70,11 @@ function countFiles(node: FileTreeNode<GitDiffFile>): number {
   return node.children.reduce((sum, child) => sum + countFiles(child), 0)
 }
 
-function clampExplorerWidth(value: number): number {
-  const max = typeof window === 'undefined' ? 460 : Math.max(260, Math.min(460, window.innerWidth * 0.45))
+function clampExplorerWidth(value: number, containerWidth = 0): number {
+  const fallbackMax = typeof window === 'undefined' ? 460 : Math.max(260, Math.min(460, window.innerWidth * 0.45))
+  const max = containerWidth > 0
+    ? Math.max(160, Math.min(fallbackMax, containerWidth - 6 - 260))
+    : fallbackMax
   return Math.min(max, Math.max(160, value))
 }
 
@@ -82,10 +89,13 @@ export function WorkspaceInspector({
   diff,
   diffLoading,
   openFileRequest,
+  initialTab,
+  onTabChange,
+  hideTabs = false,
   onRefreshDiff,
   onClosePanel,
 }: WorkspaceInspectorProps) {
-  const [tab, setTab] = useState<InspectorTab>('changes')
+  const [tab, setTab] = useState<InspectorTab>(initialTab ?? 'changes')
   const [selectedDiffPath, setSelectedDiffPath] = useState<string | null>(null)
   const [collapsedDirs, setCollapsedDirs] = useState<Set<string>>(new Set())
   const [fileDiff, setFileDiff] = useState<GitFileDiff | null>(null)
@@ -113,6 +123,9 @@ export function WorkspaceInspector({
     return clampExplorerWidth(Number.isFinite(stored) && stored > 0 ? stored : 220)
   })
   const projectFileRequest = useRef(0)
+  const [inspectorRef, containerWidth] = useElementWidth<HTMLElement>()
+  const compactLayout = containerWidth > 0 && containerWidth < 480
+  const effectiveExplorerWidth = compactLayout ? explorerWidth : clampExplorerWidth(explorerWidth, containerWidth)
 
   const files = useMemo(() => diff?.files ?? [], [diff])
   const selectedFile = selectedDiffPath ? files.find((file) => file.path === selectedDiffPath) ?? null : null
@@ -153,13 +166,21 @@ export function WorkspaceInspector({
     setSelectedDiffPath(openFileRequest.path ?? '')
   }, [openFileRequest?.token])
 
+  useEffect(() => {
+    if (initialTab) setTab(initialTab)
+  }, [initialTab])
+
+  useEffect(() => {
+    onTabChange?.(tab)
+  }, [tab])
+
   const startExplorerResize = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return
     event.preventDefault()
     const startX = event.clientX
-    const startWidth = explorerWidth
+    const startWidth = effectiveExplorerWidth
     const move = (moveEvent: PointerEvent) => {
-      setExplorerWidth(clampExplorerWidth(startWidth + (moveEvent.clientX - startX)))
+      setExplorerWidth(clampExplorerWidth(startWidth + (moveEvent.clientX - startX), containerWidth))
     }
     const stop = () => {
       window.removeEventListener('pointermove', move)
@@ -172,10 +193,10 @@ export function WorkspaceInspector({
   const resizeExplorerWithKeyboard = (event: React.KeyboardEvent<HTMLDivElement>) => {
     if (event.key === 'ArrowLeft') {
       event.preventDefault()
-      setExplorerWidth((width) => clampExplorerWidth(width - 20))
+      setExplorerWidth((width) => clampExplorerWidth(width - 20, containerWidth))
     } else if (event.key === 'ArrowRight') {
       event.preventDefault()
-      setExplorerWidth((width) => clampExplorerWidth(width + 20))
+      setExplorerWidth((width) => clampExplorerWidth(width + 20, containerWidth))
     }
   }
 
@@ -471,27 +492,29 @@ export function WorkspaceInspector({
   const selectedProjectChanged = changedByPath.get(selectedProjectPath)
 
   return (
-    <section className="workspace-inspector">
+    <section ref={inspectorRef} className={`workspace-inspector${compactLayout ? ' is-compact' : ''}`}>
       <header className="workspace-inspector-head">
-        <div className="workspace-inspector-tabs">
-          <button
-            className={`workspace-inspector-tab${tab === 'changes' ? ' active' : ''}`}
-            type="button"
-            onClick={() => setTab('changes')}
-          >
-            <Icon name="workspace" size={14} />
-            项目变更
-            <span className="workspace-tab-count">{files.length}</span>
-          </button>
-          <button
-            className={`workspace-inspector-tab${tab === 'files' ? ' active' : ''}`}
-            type="button"
-            onClick={() => setTab('files')}
-          >
-            <Icon name="folder" size={14} />
-            项目目录
-          </button>
-        </div>
+        {!hideTabs && (
+          <div className="workspace-inspector-tabs">
+            <button
+              className={`workspace-inspector-tab${tab === 'changes' ? ' active' : ''}`}
+              type="button"
+              onClick={() => setTab('changes')}
+            >
+              <Icon name="workspace" size={14} />
+              项目变更
+              <span className="workspace-tab-count">{files.length}</span>
+            </button>
+            <button
+              className={`workspace-inspector-tab${tab === 'files' ? ' active' : ''}`}
+              type="button"
+              onClick={() => setTab('files')}
+            >
+              <Icon name="folder" size={14} />
+              项目目录
+            </button>
+          </div>
+        )}
         <div className="workspace-git-context">
           <span className="workspace-git-branch" title="当前分支">
             <Icon name="git-branch" size={14} />
@@ -535,7 +558,7 @@ export function WorkspaceInspector({
         ) : (
           <div
             className="workspace-inspector-grid"
-            style={{ '--explorer-width': `${explorerWidth}px` } as CSSProperties}
+            style={{ '--explorer-width': `${effectiveExplorerWidth}px` } as CSSProperties}
           >
             <aside className="workspace-explorer">
               <div className="workspace-explorer-head">
@@ -599,7 +622,7 @@ export function WorkspaceInspector({
       ) : (
         <div
           className="workspace-inspector-grid is-files"
-          style={{ '--explorer-width': `${explorerWidth}px` } as CSSProperties}
+          style={{ '--explorer-width': `${effectiveExplorerWidth}px` } as CSSProperties}
         >
           <aside className="workspace-explorer">
             <div className="workspace-explorer-head">

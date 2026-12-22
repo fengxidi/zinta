@@ -13,10 +13,16 @@ import {
   restoreGitCheckpoint,
 } from '../lib/tauri'
 import { agentMatchesWorkdir, changeSummary, displayBranch, shortHead } from '../lib/workspace'
+import {
+  canShowWorkspaceRightPanel,
+  clampWorkspaceRightPanelWidth,
+  shouldExpandWorkspaceLeftPanel,
+  useViewportWidth,
+  WORKSPACE_RIGHT_MIN_WIDTH,
+} from '../lib/layout'
 import { ConfirmDialog } from './ConfirmDialog'
 import { Icon } from './Icon'
 import { Modal } from './Modal'
-import { TerminalPane } from './TerminalPane'
 import { ChatView } from './ChatView'
 import { WorkspaceInspector } from './workspace/WorkspaceInspector'
 import { useAppStore } from '../store/useAppStore'
@@ -64,11 +70,6 @@ function storedProjectPaths(): string[] {
 
 function persistProjectPaths(paths: string[]): void {
   window.localStorage.setItem(PROJECTS_STORAGE_KEY, JSON.stringify([...new Set(paths)]))
-}
-
-function clampRightPanelWidth(value: number): number {
-  const max = typeof window === 'undefined' ? 900 : Math.max(420, Math.min(1000, window.innerWidth * 0.72))
-  return Math.min(max, Math.max(360, value))
 }
 
 function fileFingerprint(file: GitDiffFile): string {
@@ -127,8 +128,7 @@ export function WorkspaceView({ onQuickStart, requestPath, requestWorktreePath, 
   const [removeTarget, setRemoveTarget] = useState<GitWorktree | null>(null)
   const [mergeOpen, setMergeOpen] = useState(false)
   const [mergeResult, setMergeResult] = useState<GitMergeResult | null>(null)
-  const [terminalOpen, setTerminalOpen] = useState(false)
-  const [terminalMounted, setTerminalMounted] = useState(false)
+  const [inspectorTab, setInspectorTab] = useState<'changes' | 'files'>('changes')
   const [changeRequest, setChangeRequest] = useState<{ path: string | null; token: number } | null>(null)
   const [conversationChangedPaths, setConversationChangedPaths] = useState<Set<string>>(new Set())
   const [turnChanges, setTurnChanges] = useState<Record<string, TurnChange>>(loadTurnChanges)
@@ -152,8 +152,10 @@ export function WorkspaceView({ onQuickStart, requestPath, requestWorktreePath, 
   const [rightPanelOpen, setRightPanelOpen] = useState(() => window.localStorage.getItem(RIGHT_PANEL_OPEN_KEY) !== '0')
   const [rightPanelWidth, setRightPanelWidth] = useState(() => {
     const stored = Number(window.localStorage.getItem(RIGHT_PANEL_WIDTH_KEY))
-    return clampRightPanelWidth(Number.isFinite(stored) && stored > 0 ? stored : 480)
+    const base = Number.isFinite(stored) && stored > 0 ? stored : 480
+    return Math.max(WORKSPACE_RIGHT_MIN_WIDTH, base)
   })
+  const viewportWidth = useViewportWidth()
   const initialLoadStarted = useRef(false)
   const diffRequest = useRef(0)
   const turnBaselineRef = useRef<Map<string, string> | null>(null)
@@ -172,6 +174,11 @@ export function WorkspaceView({ onQuickStart, requestPath, requestWorktreePath, 
   const repoPath = activeRepoPath
   const selectedWorktree = workspace?.worktrees.find((item) => item.path === selectedPath) ?? null
   const mainWorktree = workspace?.worktrees.find((item) => item.isMain) ?? null
+  const canExpandLeftPanel = shouldExpandWorkspaceLeftPanel(viewportWidth)
+  const leftPanelExpanded = leftPanelOpen && canExpandLeftPanel
+  const workspacePanelAvailable = canShowWorkspaceRightPanel(viewportWidth, leftPanelExpanded)
+  const workspaceRightWidth = clampWorkspaceRightPanelWidth(viewportWidth, rightPanelWidth, leftPanelExpanded)
+  const rightPanelVisible = rightPanelOpen && Boolean(selectedWorktree) && workspaceRightWidth > 0
   const streamingStateByAgent = useMemo(() => {
     const map = new Map<string, { sessionId?: string; nativeSessionId?: string }>()
     for (const [id, conversation] of Object.entries(conversations)) {
@@ -247,8 +254,6 @@ export function WorkspaceView({ onQuickStart, requestPath, requestWorktreePath, 
       setDiff(selected?.path ? workspaceDiffCache.get(selected.path) ?? null : null)
       setSelectedPath(selected?.path ?? '')
       setSelectedByRepo((current) => ({ ...current, [next.repoPath]: selected?.path ?? '' }))
-      setTerminalOpen(false)
-      setTerminalMounted(false)
       setChangeRequest(null)
       setMergeResult(null)
       await loadDiff(selected?.path ?? '')
@@ -357,8 +362,6 @@ export function WorkspaceView({ onQuickStart, requestPath, requestWorktreePath, 
         window.localStorage.setItem(REPO_STORAGE_KEY, active.repoPath)
         setSelectedPath(selected?.path ?? '')
         setDiff(selected?.path ? workspaceDiffCache.get(selected.path) ?? null : null)
-        setTerminalOpen(false)
-        setTerminalMounted(false)
         setChangeRequest(null)
         setMergeResult(null)
         await loadDiff(selected?.path ?? '')
@@ -402,9 +405,9 @@ export function WorkspaceView({ onQuickStart, requestPath, requestWorktreePath, 
     if (event.button !== 0) return
     event.preventDefault()
     const startX = event.clientX
-    const startWidth = rightPanelWidth
+    const startWidth = workspaceRightWidth || rightPanelWidth
     const move = (moveEvent: PointerEvent) => {
-      setRightPanelWidth(clampRightPanelWidth(startWidth + (startX - moveEvent.clientX)))
+      setRightPanelWidth(clampWorkspaceRightPanelWidth(viewportWidth, startWidth + (startX - moveEvent.clientX), leftPanelExpanded) || WORKSPACE_RIGHT_MIN_WIDTH)
     }
     const stop = () => {
       window.removeEventListener('pointermove', move)
@@ -417,10 +420,20 @@ export function WorkspaceView({ onQuickStart, requestPath, requestWorktreePath, 
   const resizeRightPanelWithKeyboard = (event: React.KeyboardEvent<HTMLDivElement>) => {
     if (event.key === 'ArrowLeft') {
       event.preventDefault()
-      setRightPanelWidth((width) => clampRightPanelWidth(width + 20))
+      setRightPanelWidth((width) => clampWorkspaceRightPanelWidth(viewportWidth, width + 20, leftPanelExpanded) || WORKSPACE_RIGHT_MIN_WIDTH)
     } else if (event.key === 'ArrowRight') {
       event.preventDefault()
-      setRightPanelWidth((width) => clampRightPanelWidth(width - 20))
+      setRightPanelWidth((width) => clampWorkspaceRightPanelWidth(viewportWidth, width - 20, leftPanelExpanded) || WORKSPACE_RIGHT_MIN_WIDTH)
+    }
+  }
+
+  const handleWorkspacePanelOpenChange = (open: boolean) => {
+    if (!open) {
+      setRightPanelOpen(false)
+      return
+    }
+    if (canShowWorkspaceRightPanel(viewportWidth, leftPanelExpanded)) {
+      setRightPanelOpen(true)
     }
   }
 
@@ -448,8 +461,6 @@ export function WorkspaceView({ onQuickStart, requestPath, requestWorktreePath, 
     setDiff(selected?.path ? workspaceDiffCache.get(selected.path) ?? null : null)
     setSelectedPath(selected?.path ?? '')
     setSelectedByRepo((current) => ({ ...current, [project.repoPath]: selected?.path ?? '' }))
-    setTerminalOpen(false)
-    setTerminalMounted(false)
     setChangeRequest(null)
     setMergeResult(null)
     void loadDiff(selected?.path ?? '')
@@ -468,8 +479,6 @@ export function WorkspaceView({ onQuickStart, requestPath, requestWorktreePath, 
     if (workspace) {
       setSelectedByRepo((current) => ({ ...current, [workspace.repoPath]: worktree.path }))
     }
-    setTerminalOpen(false)
-    setTerminalMounted(false)
     setChangeRequest(null)
     setMergeResult(null)
     void loadDiff(worktree.path)
@@ -487,8 +496,6 @@ export function WorkspaceView({ onQuickStart, requestPath, requestWorktreePath, 
       window.localStorage.removeItem(REPO_STORAGE_KEY)
       setSelectedPath('')
       setDiff(null)
-      setTerminalOpen(false)
-      setTerminalMounted(false)
       setChangeRequest(null)
       setMergeResult(null)
       return
@@ -499,8 +506,6 @@ export function WorkspaceView({ onQuickStart, requestPath, requestWorktreePath, 
     setDiff(selected?.path ? workspaceDiffCache.get(selected.path) ?? null : null)
     setSelectedPath(selected?.path ?? '')
     setSelectedByRepo((current) => ({ ...current, [next.repoPath]: selected?.path ?? '' }))
-    setTerminalOpen(false)
-    setTerminalMounted(false)
     setChangeRequest(null)
     setMergeResult(null)
     void loadDiff(selected?.path ?? '')
@@ -646,8 +651,24 @@ export function WorkspaceView({ onQuickStart, requestPath, requestWorktreePath, 
     setError(null)
   }
 
+  const projectStartWorktree = (project: GitWorkspace): GitWorktree | null => {
+    if (project.repoPath === activeRepoPath && selectedWorktree) return selectedWorktree
+    return project.worktrees.find((item) => item.isCurrent)
+      ?? project.worktrees.find((item) => item.isMain)
+      ?? project.worktrees[0]
+      ?? null
+  }
+
+  const startProjectAgent = (project: GitWorkspace) => {
+    const target = projectStartWorktree(project)
+    if (!target) return
+    if (project.repoPath !== activeRepoPath) selectProject(project)
+    onQuickStart(target.path)
+  }
+
   const openWorkspaceChanges = (filePath?: string) => {
-    setRightPanelOpen(true)
+    setInspectorTab('changes')
+    handleWorkspacePanelOpenChange(true)
     setChangeRequest({ path: filePath ?? null, token: Date.now() })
   }
 
@@ -741,7 +762,7 @@ export function WorkspaceView({ onQuickStart, requestPath, requestWorktreePath, 
       {error && <div className="inline-error workspace-error">{error}</div>}
 
       <div className="workspace-workbench">
-        {leftPanelOpen ? (
+        {leftPanelExpanded ? (
           <aside className="workspace-side panel">
             <div className="panel-heading">
               <div>
@@ -802,15 +823,26 @@ export function WorkspaceView({ onQuickStart, requestPath, requestWorktreePath, 
                     )}
                     <small title={`${project.worktrees.length} 个 Worktree`}>{project.worktrees.length}</small>
                   </button>
-                  <button
-                    className="workspace-project-remove"
-                    type="button"
-                    onClick={() => removeProject(project)}
-                    title="从列表移除（不删除磁盘文件）"
-                    aria-label={`从列表移除 ${project.repoName}`}
-                  >
-                    <Icon name="close" size={12} />
-                  </button>
+                  <div className="workspace-project-actions">
+                    <button
+                      className="workspace-project-start"
+                      type="button"
+                      onClick={() => startProjectAgent(project)}
+                      title={`为 ${project.repoName} 启动 Agent`}
+                      aria-label={`为 ${project.repoName} 启动 Agent`}
+                    >
+                      <Icon name="plus" size={14} />
+                    </button>
+                    <button
+                      className="workspace-project-remove"
+                      type="button"
+                      onClick={() => removeProject(project)}
+                      title="从列表移除（不删除磁盘文件）"
+                      aria-label={`从列表移除 ${project.repoName}`}
+                    >
+                      <Icon name="close" size={12} />
+                    </button>
+                  </div>
                 </div>
                 )
               })}
@@ -867,6 +899,20 @@ export function WorkspaceView({ onQuickStart, requestPath, requestWorktreePath, 
                           <code title={worktree.path}>{worktree.path}</code>
                         </span>
                       </button>
+                      {!worktree.isMain && mainWorktree && (
+                        <button
+                          className="worktree-merge"
+                          type="button"
+                          onClick={() => {
+                            if (!active) selectWorktree(worktree)
+                            setMergeOpen(true)
+                          }}
+                          title="合并到主 Worktree"
+                          aria-label={`合并 ${displayBranch(worktree)} 到主 Worktree`}
+                        >
+                          <Icon name="merge" size={14} />
+                        </button>
+                      )}
                       {ownsSessions && (
                         <button
                           className={`worktree-new-chat${selectedAgentInWorktree && !activeSessionId ? ' active' : ''}`}
@@ -964,8 +1010,9 @@ export function WorkspaceView({ onQuickStart, requestPath, requestWorktreePath, 
               className="icon-button workspace-rail-button"
               type="button"
               onClick={() => setLeftPanelOpen(true)}
-              title="展开项目栏"
-              aria-label="展开项目栏"
+              disabled={!canExpandLeftPanel}
+              title={canExpandLeftPanel ? '展开项目栏' : '窗口宽度不足，项目栏已自动收起'}
+              aria-label={canExpandLeftPanel ? '展开项目栏' : '窗口宽度不足，项目栏已自动收起'}
             >
               <Icon name="chevron-right" size={15} />
             </button>
@@ -977,71 +1024,6 @@ export function WorkspaceView({ onQuickStart, requestPath, requestWorktreePath, 
         <section className="workspace-center">
           {selectedWorktree ? (
             <>
-              <header className="workspace-detail-head panel">
-                <div className="workspace-detail-title">
-                  <div className="workspace-detail-name-row">
-                    <span className="workspace-detail-branch-mark"><Icon name="git-branch" size={16} /></span>
-                    <h2>{displayBranch(selectedWorktree)}</h2>
-                    {selectedWorktree.isMain && <em>主 Worktree</em>}
-                    <span className="workspace-detail-path" title={selectedWorktree.path}>{selectedWorktree.path}</span>
-                  </div>
-                  <div className="workspace-detail-meta">
-                    <span className={`workspace-detail-chip ${selectedWorktree.dirty ? 'dirty' : 'clean'}`}>
-                      <span className={`status-dot ${selectedWorktree.dirty ? '' : 'online'}`} />
-                      {changeSummary(selectedWorktree)}
-                    </span>
-                    {((selectedWorktree.ahead ?? 0) > 0 || (selectedWorktree.behind ?? 0) > 0) && (
-                      <span className="workspace-detail-chip sync" title="与上游分支的同步状态">
-                        {(selectedWorktree.ahead ?? 0) > 0 && <b>↑ {selectedWorktree.ahead}</b>}
-                        {(selectedWorktree.behind ?? 0) > 0 && <b>↓ {selectedWorktree.behind}</b>}
-                      </span>
-                    )}
-                  </div>
-                </div>
-                <div className="workspace-detail-actions">
-                  <button
-                    className="primary-button"
-                    type="button"
-                    onClick={() => onQuickStart(selectedWorktree.path)}
-                    title="为当前 Worktree 启动 Agent"
-                  >
-                    <Icon name="play" size={15} />启动 Agent
-                  </button>
-                  <button
-                    className={`secondary-button${terminalOpen ? ' active' : ''}`}
-                    type="button"
-                    onClick={() => {
-                      if (terminalOpen) {
-                        setTerminalOpen(false)
-                      } else {
-                        setTerminalMounted(true)
-                        setTerminalOpen(true)
-                      }
-                    }}
-                    title={terminalOpen ? '返回对话' : '打开终端'}
-                  >
-                    <Icon name="terminal" size={15} />{terminalOpen ? '对话' : '终端'}
-                  </button>
-                  <button
-                    className={`secondary-button${rightPanelOpen ? ' active' : ''}`}
-                    type="button"
-                    onClick={() => setRightPanelOpen((open) => !open)}
-                    title={rightPanelOpen ? '收起变更侧栏' : '显示变更侧栏'}
-                  >
-                    <Icon name="workspace" size={15} />变更
-                  </button>
-                  {!selectedWorktree.isMain && mainWorktree && (
-                    <button
-                      className="secondary-button"
-                      type="button"
-                      onClick={() => setMergeOpen(true)}
-                      title="合并到主 Worktree"
-                    >
-                      <Icon name="merge" size={15} />合并
-                    </button>
-                  )}
-                </div>
-              </header>
 
               {mergeResult && (
                 <div className={`merge-result ${mergeResult.ok ? 'success' : mergeResult.conflict ? 'conflict' : 'error'}`}>
@@ -1060,10 +1042,15 @@ export function WorkspaceView({ onQuickStart, requestPath, requestWorktreePath, 
               )}
 
               <div className="workspace-center-body">
-                <div className={`workspace-center-pane${terminalOpen ? ' is-hidden' : ''}`}>
+                <div className="workspace-center-pane">
                   <ChatView
                     workspaceMode
                     workdir={selectedWorktree.path}
+                    workspacePanelOpen={rightPanelVisible}
+                    workspacePanelAvailable={workspacePanelAvailable}
+                    onWorkspacePanelOpenChange={handleWorkspacePanelOpenChange}
+                    onWorkspacePanelTabChange={setInspectorTab}
+                    openFileRequest={changeRequest}
                     changedFiles={conversationChangedFiles}
                     onBeforeSend={beforeConversationSend}
                     onAfterSend={afterConversationSend}
@@ -1078,15 +1065,6 @@ export function WorkspaceView({ onQuickStart, requestPath, requestWorktreePath, 
                     onQuickStart={() => onQuickStart(selectedWorktree.path)}
                   />
                 </div>
-                {terminalMounted && (
-                  <div className={`workspace-center-pane workspace-terminal-pane${terminalOpen ? '' : ' is-hidden'}`}>
-                    <TerminalPane
-                      cwd={selectedWorktree.path}
-                      active={terminalOpen}
-                      onClose={() => setTerminalOpen(false)}
-                    />
-                  </div>
-                )}
               </div>
 
               {!selectedWorktree.isMain && (
@@ -1104,8 +1082,8 @@ export function WorkspaceView({ onQuickStart, requestPath, requestWorktreePath, 
           )}
         </section>
 
-        {rightPanelOpen && selectedWorktree && (
-          <aside className="workspace-right" style={{ width: rightPanelWidth }}>
+        {rightPanelVisible && selectedWorktree && (
+          <aside className="workspace-right" style={{ width: workspaceRightWidth }}>
             <div
               className="workspace-right-resize"
               role="separator"
@@ -1124,6 +1102,8 @@ export function WorkspaceView({ onQuickStart, requestPath, requestWorktreePath, 
                 diff={diff}
                 diffLoading={diffLoading}
                 openFileRequest={changeRequest}
+                initialTab={inspectorTab}
+                onTabChange={setInspectorTab}
                 onRefreshDiff={() => void loadDiff(selectedWorktree.path)}
                 onClosePanel={() => setRightPanelOpen(false)}
               />

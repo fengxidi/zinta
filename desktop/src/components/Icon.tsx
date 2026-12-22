@@ -31,6 +31,8 @@ export type IconName =
   | 'sun'
   | 'moon'
   | 'star'
+  | 'overview'
+  | 'panel'
 
 const paths: Record<IconName, ReactNode> = {
   chat: <><path d="M5 6.5A2.5 2.5 0 0 1 7.5 4h9A2.5 2.5 0 0 1 19 6.5v7a2.5 2.5 0 0 1-2.5 2.5H10l-4.2 3.2a.6.6 0 0 1-.96-.48V16.4A2.5 2.5 0 0 1 3 14V8" /><path d="M8 9h8M8 12h5" /></>,
@@ -63,6 +65,8 @@ const paths: Record<IconName, ReactNode> = {
   sun: <><circle cx="12" cy="12" r="3.5" /><path d="M12 2.8v2M12 19.2v2M2.8 12h2M19.2 12h2M5.5 5.5l1.4 1.4M17.1 17.1l1.4 1.4M18.5 5.5l-1.4 1.4M6.9 17.1l-1.4 1.4" /></>,
   moon: <path d="M20 15.2A8.5 8.5 0 0 1 8.8 4 8.5 8.5 0 1 0 20 15.2Z" />,
   star: <path d="m12 3.6 2.6 5.3 5.8.8-4.2 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8-4.2-4.1 5.8-.8L12 3.6Z" />,
+  overview: <><rect x="4" y="4" width="16" height="16" rx="2" /><path d="M8 8h8M8 12h8M8 16h5" /></>,
+  panel: <><rect x="4" y="4" width="16" height="16" rx="2" /><path d="M14.5 4v16" /></>,
 }
 
 interface IconProps extends SVGProps<SVGSVGElement> {

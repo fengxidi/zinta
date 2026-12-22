@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react'
 import { useAppStore } from '../store/useAppStore'
 import { Markdown } from './Markdown'
 import { ActivityDetails } from './ActivityDetails'
@@ -14,6 +14,9 @@ import { formatDuration, toolSummary } from '../lib/chatTiming'
 import { agentMatchesWorkdir } from '../lib/workspace'
 import { localFileUrl, pickAttachments } from '../lib/tauri'
 import { loadQuickPrompts, saveQuickPrompts } from '../lib/quickPrompts'
+import { canShowChatSidePanel, clampChatSidePanelWidth, shouldShowChatSidePanel, useViewportHeight, useViewportWidth } from '../lib/layout'
+import { TerminalPane } from './TerminalPane'
+import { ChatWorkPanel } from './ChatWorkPanel'
 import type { ApprovalPolicy, ChatAttachment, GitDiffFile, LocalSessionInfo, Session, TurnChange } from '../types'
 
 interface PermissionOption {
@@ -33,10 +36,55 @@ const PERMISSION_OPTIONS: PermissionOption[] = [
   { value: 'never', label: '完全访问', icon: 'play' },
 ]
 
+const CHAT_TERMINAL_HEIGHT_KEY = 'zinta.desktop.chat.terminalHeight'
+const MIN_CHAT_TERMINAL_HEIGHT = 140
+const DEFAULT_CHAT_TERMINAL_HEIGHT = 280
+
+function clampChatTerminalHeight(value: number, viewportHeight: number): number {
+  const max = Math.max(200, viewportHeight - 220)
+  return Math.min(max, Math.max(MIN_CHAT_TERMINAL_HEIGHT, value))
+}
+
+function initialChatTerminalHeight(): number {
+  if (typeof window === 'undefined') return DEFAULT_CHAT_TERMINAL_HEIGHT
+  try {
+    const saved = Number(window.localStorage.getItem(CHAT_TERMINAL_HEIGHT_KEY))
+    if (Number.isFinite(saved) && saved > 0) return clampChatTerminalHeight(saved, window.innerHeight)
+  } catch {
+    // Fall back to the default height when localStorage is unavailable.
+  }
+  return DEFAULT_CHAT_TERMINAL_HEIGHT
+}
+
+const CHAT_SIDE_PANEL_KEY = 'zinta.desktop.chat.sidePanelOpen'
+
+function initialSidePanelOpen(): boolean {
+  if (typeof window === 'undefined') return true
+  return window.localStorage.getItem(CHAT_SIDE_PANEL_KEY) !== '0'
+}
+
+const CHAT_SIDE_WIDTH_KEY = 'zinta.desktop.chat.sideWidth'
+
+function initialChatSideWidth(): number {
+  const viewport = typeof window === 'undefined' ? 1440 : window.innerWidth
+  try {
+    const saved = typeof window === 'undefined' ? 0 : Number(window.localStorage.getItem(CHAT_SIDE_WIDTH_KEY))
+    return clampChatSidePanelWidth(viewport, Number.isFinite(saved) && saved > 0 ? saved : 320)
+  } catch {
+    // Fall back to the default width when localStorage is unavailable.
+  }
+  return clampChatSidePanelWidth(viewport, 320)
+}
+
 interface ChatViewProps {
   onQuickStart: () => void
   workspaceMode?: boolean
   workdir?: string
+  workspacePanelOpen?: boolean
+  workspacePanelAvailable?: boolean
+  onWorkspacePanelOpenChange?: (open: boolean) => void
+  onWorkspacePanelTabChange?: (tab: 'files' | 'changes') => void
+  openFileRequest?: { path: string | null; token: number } | null
   changedFiles?: GitDiffFile[]
   onBeforeSend?: () => Promise<void> | void
   onAfterSend?: () => Promise<void> | void
@@ -54,6 +102,11 @@ export function ChatView({
   onQuickStart,
   workspaceMode = false,
   workdir = '',
+  workspacePanelOpen,
+  workspacePanelAvailable = true,
+  onWorkspacePanelOpenChange,
+  onWorkspacePanelTabChange,
+  openFileRequest,
   changedFiles = [],
   onBeforeSend,
   onAfterSend,
@@ -103,6 +156,18 @@ export function ChatView({
   const [editingQuickPrompts, setEditingQuickPrompts] = useState(false)
   const [quickPromptDraft, setQuickPromptDraft] = useState<string[]>(['', '', ''])
   const [deleteTarget, setDeleteTarget] = useState<SessionDeleteTarget | null>(null)
+  const [terminalOpen, setTerminalOpen] = useState(false)
+  const [terminalMounted, setTerminalMounted] = useState(false)
+  const [terminalHeight, setTerminalHeight] = useState(initialChatTerminalHeight)
+  const [headerMenu, setHeaderMenu] = useState<'workspace' | null>(null)
+  const [sidePanelOpen, setSidePanelOpen] = useState(initialSidePanelOpen)
+  const [sidePanelWidth, setSidePanelWidth] = useState(initialChatSideWidth)
+  const [sideTab, setSideTab] = useState<'sessions' | 'files' | 'changes'>('sessions')
+  const viewportWidth = useViewportWidth()
+  const viewportHeight = useViewportHeight()
+  const effectiveSidePanelWidth = clampChatSidePanelWidth(viewportWidth, sidePanelWidth)
+  const effectiveTerminalHeight = clampChatTerminalHeight(terminalHeight, viewportHeight)
+  const headerActionsRef = useRef<HTMLDivElement>(null)
   const composerActionsRef = useRef<HTMLDivElement>(null)
   const composingRef = useRef(false)
   const scrollRef = useRef<HTMLDivElement>(null)
@@ -181,15 +246,192 @@ export function ChatView({
   }, [openMenu])
 
   useEffect(() => {
+    if (!headerMenu) return
+    const close = (event: PointerEvent) => {
+      if (!headerActionsRef.current?.contains(event.target as Node)) setHeaderMenu(null)
+    }
+    const key = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setHeaderMenu(null)
+    }
+    document.addEventListener('pointerdown', close)
+    document.addEventListener('keydown', key)
+    return () => {
+      document.removeEventListener('pointerdown', close)
+      document.removeEventListener('keydown', key)
+    }
+  }, [headerMenu])
+
+  useEffect(() => {
     if (!workspaceMode || !workdir || availableAgents.length === 0) return
     if (selectedAgentId && availableAgents.some((agent) => agent.id === selectedAgentId)) return
     void selectAgent(availableAgents[0].id, { keepPage: true })
   }, [availableAgents, selectedAgentId, selectAgent, workdir, workspaceMode])
 
+  useEffect(() => {
+    if (!selectedAgentWorkdir && terminalOpen) setTerminalOpen(false)
+  }, [selectedAgentWorkdir, terminalOpen])
+
+  useEffect(() => {
+    if (!openFileRequest) return
+    if (workspaceMode) {
+      onWorkspacePanelTabChange?.('changes')
+      onWorkspacePanelOpenChange?.(true)
+    } else {
+      setSideTab('changes')
+      setSidePanelOpen(true)
+      if (typeof window !== 'undefined') {
+        try {
+          window.localStorage.setItem(CHAT_SIDE_PANEL_KEY, '1')
+        } catch {
+          // Side-panel persistence is optional.
+        }
+      }
+    }
+  }, [openFileRequest?.token])
+
+  useEffect(() => {
+    const onTerminalShortcut = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing || event.repeat || deleteTarget) return
+      if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return
+      if (event.key.toLowerCase() !== 'j') return
+      if (!selectedAgentWorkdir) return
+      event.preventDefault()
+      event.stopImmediatePropagation()
+      setTerminalOpen((open) => {
+        if (!open) setTerminalMounted(true)
+        return !open
+      })
+    }
+    window.addEventListener('keydown', onTerminalShortcut, true)
+    return () => window.removeEventListener('keydown', onTerminalShortcut, true)
+  }, [deleteTarget, selectedAgentWorkdir])
+
   const handleMessageScroll = () => {
     const el = scrollRef.current
     if (!el) return
     followOutputRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48
+  }
+
+  const setTerminalVisibility = (open: boolean) => {
+    if (open && !selectedAgentWorkdir) return
+    if (open) setTerminalMounted(true)
+    setTerminalOpen(open)
+  }
+
+  const toggleTerminal = () => {
+    setTerminalVisibility(!terminalOpen)
+  }
+
+  const persistSidePanelOpen = (open: boolean) => {
+    if (typeof window === 'undefined') return
+    try {
+      window.localStorage.setItem(CHAT_SIDE_PANEL_KEY, open ? '1' : '0')
+    } catch {
+      // Side-panel persistence is optional.
+    }
+  }
+
+  const updateSidePanelOpen = (open: boolean) => {
+    setSidePanelOpen(open)
+    persistSidePanelOpen(open)
+  }
+
+  const toggleSidePanel = () => {
+    updateSidePanelOpen(!sidePanelOpen)
+  }
+
+  const openSidePanelTab = (tab: 'files' | 'changes') => {
+    setSideTab(tab)
+    updateSidePanelOpen(true)
+  }
+
+  const startSidePanelResize = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return
+    event.preventDefault()
+    const startX = event.clientX
+    const startWidth = effectiveSidePanelWidth
+    const move = (moveEvent: PointerEvent) => {
+      setSidePanelWidth(clampChatSidePanelWidth(viewportWidth, startWidth + (startX - moveEvent.clientX)))
+    }
+    const stop = (upEvent: PointerEvent) => {
+      window.removeEventListener('pointermove', move)
+      window.removeEventListener('pointerup', stop)
+      const next = clampChatSidePanelWidth(viewportWidth, startWidth + (startX - upEvent.clientX))
+      setSidePanelWidth(next)
+      try {
+        window.localStorage.setItem(CHAT_SIDE_WIDTH_KEY, String(Math.round(next)))
+      } catch {
+        // Width persistence is optional.
+      }
+    }
+    window.addEventListener('pointermove', move)
+    window.addEventListener('pointerup', stop, { once: true })
+  }
+
+  const resizeSidePanelWithKeyboard = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (event.key === 'ArrowLeft') {
+      event.preventDefault()
+      setSidePanelWidth((width) => {
+        const next = clampChatSidePanelWidth(viewportWidth, width + 20)
+        try {
+          window.localStorage.setItem(CHAT_SIDE_WIDTH_KEY, String(Math.round(next)))
+        } catch {
+          // Width persistence is optional.
+        }
+        return next
+      })
+    } else if (event.key === 'ArrowRight') {
+      event.preventDefault()
+      setSidePanelWidth((width) => {
+        const next = clampChatSidePanelWidth(viewportWidth, width - 20)
+        try {
+          window.localStorage.setItem(CHAT_SIDE_WIDTH_KEY, String(Math.round(next)))
+        } catch {
+          // Width persistence is optional.
+        }
+        return next
+      })
+    }
+  }
+
+  const sidePanelVisible = sidePanelOpen && shouldShowChatSidePanel(viewportWidth, effectiveSidePanelWidth)
+  const panelAvailable = workspaceMode ? workspacePanelAvailable : canShowChatSidePanel(viewportWidth)
+  const activeWorkspacePanelOpen = workspaceMode ? Boolean(workspacePanelOpen) : sidePanelVisible
+  const openWorkspacePanelTab = (tab: 'files' | 'changes') => {
+    if (!panelAvailable) return
+    if (workspaceMode) {
+      onWorkspacePanelTabChange?.(tab)
+      onWorkspacePanelOpenChange?.(true)
+    } else {
+      openSidePanelTab(tab)
+    }
+  }
+  const toggleWorkspacePanel = () => {
+    if (!panelAvailable) return
+    if (workspaceMode) onWorkspacePanelOpenChange?.(!workspacePanelOpen)
+    else toggleSidePanel()
+  }
+
+  const startTerminalResize = (event: ReactPointerEvent<HTMLDivElement>) => {
+    event.preventDefault()
+    const startY = event.clientY
+    const startHeight = event.currentTarget.parentElement?.getBoundingClientRect().height ?? terminalHeight
+    const move = (moveEvent: PointerEvent) => {
+      setTerminalHeight(clampChatTerminalHeight(startHeight + startY - moveEvent.clientY, viewportHeight))
+    }
+    const finish = (upEvent: PointerEvent) => {
+      window.removeEventListener('pointermove', move)
+      window.removeEventListener('pointerup', finish)
+      const next = clampChatTerminalHeight(startHeight + startY - upEvent.clientY, viewportHeight)
+      setTerminalHeight(next)
+      try {
+        window.localStorage.setItem(CHAT_TERMINAL_HEIGHT_KEY, String(Math.round(next)))
+      } catch {
+        // Height persistence is optional.
+      }
+    }
+    window.addEventListener('pointermove', move)
+    window.addEventListener('pointerup', finish)
   }
 
   const addAttachments = async () => {
@@ -324,7 +566,7 @@ export function ChatView({
     else if (selectedHubSession) setDeleteTarget({ kind: 'hub', session: selectedHubSession })
   }
 
-  if (agents.length === 0) {
+  if (!workspaceMode && agents.length === 0) {
     return (
       <div className="empty-state">
         <div className="empty-orb">Z</div>
@@ -335,20 +577,89 @@ export function ChatView({
     )
   }
 
-  if (workspaceMode && availableAgents.length === 0) {
-    return (
-      <div className="empty-state workspace-agent-empty">
-        <span className="empty-agent-icon"><Icon name="agents" size={26} /></span>
-        <h2>当前工作区还没有 Agent</h2>
-        <p>工作区只显示工作目录为 <code>{workdir}</code> 的 Agent。请为这个 Worktree 启动一个 Agent。</p>
-        <button className="primary-button" onClick={onQuickStart}><Icon name="plus" size={16} />为当前工作区启动 Agent</button>
-      </div>
-    )
-  }
+  const headerActions = (
+          <div className="chat-head-actions" ref={headerActionsRef}>
+            <button
+              className={`icon-button chat-head-action${headerMenu === 'workspace' ? ' active' : ''}`}
+              type="button"
+              onClick={() => setHeaderMenu((menu) => menu === 'workspace' ? null : 'workspace')}
+              disabled={!selectedAgentWorkdir}
+              aria-haspopup="menu"
+              aria-expanded={headerMenu === 'workspace'}
+              aria-label="工作区菜单"
+              title={!selectedAgentWorkdir
+                ? '当前 Agent 未配置工作目录，无法打开文件与终端'
+                : '工作区菜单：文件目录、文件变更、终端'}
+            >
+              <Icon name="overview" size={18} />
+            </button>
+            <button
+              className={`icon-button chat-head-action${activeWorkspacePanelOpen ? ' active' : ''}`}
+              type="button"
+              onClick={toggleWorkspacePanel}
+              disabled={!panelAvailable}
+              aria-pressed={activeWorkspacePanelOpen}
+              aria-label={!panelAvailable ? '窗口宽度不足，侧边栏不可用' : activeWorkspacePanelOpen ? '隐藏侧边栏' : '显示侧边栏'}
+              title={!panelAvailable
+                ? '窗口宽度不足，无法展开侧边栏'
+                : activeWorkspacePanelOpen ? '隐藏侧边栏' : '显示侧边栏'}
+            >
+              <Icon name="panel" size={18} />
+            </button>
+            {headerMenu === 'workspace' && (
+              <div className="chat-head-menu" role="menu" aria-label="工作区菜单">
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={!panelAvailable}
+                  title={!panelAvailable ? '窗口宽度不足，无法展开侧边栏' : undefined}
+                  onClick={() => {
+                    setHeaderMenu(null)
+                    openWorkspacePanelTab('files')
+                  }}
+                >
+                  <Icon name="folder" size={15} />
+                  <span>打开文件目录</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={!panelAvailable}
+                  title={!panelAvailable ? '窗口宽度不足，无法展开侧边栏' : undefined}
+                  onClick={() => {
+                    setHeaderMenu(null)
+                    openWorkspacePanelTab('changes')
+                  }}
+                >
+                  <Icon name="workspace" size={15} />
+                  <span>文件变更</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  aria-keyshortcuts="Control+J Meta+J"
+                  onClick={() => {
+                    setHeaderMenu(null)
+                    toggleTerminal()
+                  }}
+                >
+                  <Icon name="terminal" size={15} />
+                  <span>{terminalOpen ? '隐藏终端' : '终端'}</span>
+                  <kbd>Ctrl/⌘+J</kbd>
+                </button>
+              </div>
+            )}
+          </div>
+  )
 
   return (
     <>
-    <div className={workspaceMode ? 'workspace-chat-layout' : 'chat-layout'}>
+    <div
+      className={workspaceMode
+        ? 'workspace-chat-layout'
+        : `chat-layout${sidePanelVisible ? '' : ' side-hidden'}${sideTab === 'sessions' ? '' : ' work-panel'}`}
+      style={!workspaceMode ? { '--chat-side-width': `${effectiveSidePanelWidth}px` } as CSSProperties : undefined}
+    >
       <div className={`chat-main panel${workspaceMode ? ' workspace-chat-main' : ''}`}>
         {workspaceMode ? (
           <div className="workspace-chat-toolbar">
@@ -393,6 +704,7 @@ export function ChatView({
                   {changedFiles.length} 个变更
                 </button>
               )}
+              {headerActions}
             </div>
           </div>
         ) : (
@@ -470,6 +782,7 @@ export function ChatView({
               <Icon name="trash" size={14} />
             </button>
           </div>
+          {headerActions}
         </div>
         )}
 
@@ -484,8 +797,21 @@ export function ChatView({
         >
           {!selectedAgent && (
             <div className="chat-empty">
-              <strong>选择一个 Agent 开始对话</strong>
-              <span>也可从左侧 Agent 列表直接进入。</span>
+              {workspaceMode && availableAgents.length === 0 ? (
+                <>
+                  <span className="empty-agent-icon"><Icon name="agents" size={26} /></span>
+                  <strong>当前工作区还没有 Agent</strong>
+                  <span>工作区只显示工作目录为 <code>{workdir}</code> 的 Agent。请为这个 Worktree 启动一个 Agent。</span>
+                  <button className="primary-button" type="button" onClick={onQuickStart}>
+                    <Icon name="plus" size={16} />为当前工作区启动 Agent
+                  </button>
+                </>
+              ) : (
+                <>
+                  <strong>选择一个 Agent 开始对话</strong>
+                  <span>也可从左侧 Agent 列表直接进入。</span>
+                </>
+              )}
             </div>
           )}
           {selectedAgent && messages.length === 0 && (
@@ -903,95 +1229,177 @@ export function ChatView({
             {attachmentError && <span className="composer-context-error" title={attachmentError}>附件添加失败</span>}
           </div>
         </div>
+
+        {terminalMounted && selectedAgentWorkdir && (
+          <section
+            className={`chat-terminal-drawer${terminalOpen ? '' : ' is-hidden'}`}
+            style={{ height: effectiveTerminalHeight }}
+            aria-label="终端抽屉"
+            aria-hidden={!terminalOpen}
+          >
+            <div
+              className="chat-terminal-grip"
+              role="separator"
+              aria-orientation="horizontal"
+              aria-label="调整终端高度"
+              onPointerDown={startTerminalResize}
+            />
+            <TerminalPane
+              cwd={selectedAgentWorkdir}
+              active={terminalOpen}
+              onClose={() => setTerminalVisibility(false)}
+            />
+          </section>
+        )}
       </div>
 
       {!workspaceMode && (
         <aside className="chat-side panel">
-          <div className="panel-heading">
-            <div>
-              <h3>最近会话</h3>
-              <p>{hubSessions.length + nativeSessions.length} 个会话</p>
-            </div>
+          <div
+            className="chat-side-resize"
+            role="separator"
+            tabIndex={0}
+            aria-orientation="vertical"
+            aria-label="调整侧边栏宽度"
+            title="拖动调整宽度，双击收起"
+            onPointerDown={startSidePanelResize}
+            onKeyDown={resizeSidePanelWithKeyboard}
+            onDoubleClick={() => updateSidePanelOpen(false)}
+          />
+          <div className="chat-side-tabs" role="tablist" aria-label="侧边栏">
+            <button
+              className={sideTab === 'sessions' ? 'active' : ''}
+              type="button"
+              role="tab"
+              aria-selected={sideTab === 'sessions'}
+              onClick={() => setSideTab('sessions')}
+            >
+              会话
+            </button>
+            <button
+              className={sideTab === 'files' ? 'active' : ''}
+              type="button"
+              role="tab"
+              aria-selected={sideTab === 'files'}
+              onClick={() => openSidePanelTab('files')}
+            >
+              文件
+            </button>
+            <button
+              className={sideTab === 'changes' ? 'active' : ''}
+              type="button"
+              role="tab"
+              aria-selected={sideTab === 'changes'}
+              onClick={() => openSidePanelTab('changes')}
+            >
+              变更
+            </button>
+            <button
+              className="chat-side-collapse"
+              type="button"
+              onClick={() => updateSidePanelOpen(false)}
+              aria-label="收起侧边栏"
+              title="收起侧边栏"
+            >
+              <Icon name="chevron-right" size={14} />
+            </button>
           </div>
-          {selectedAgent ? (
-            <div className="session-list">
-              <button
-                className={`new-session-button${!activeSessionId ? ' active' : ''}`}
-                type="button"
-                onClick={newSession}
-              >
-                <Icon name="plus" size={15} /><span>新建会话</span>
-              </button>
-              {nativeSessionsLoading && (
-                <div className="session-loading" role="status" aria-live="polite">
-                  <span className="processing-spinner" />
-                  <span>正在加载本地会话…</span>
+          {sideTab === 'sessions' ? (
+            <>
+              <div className="panel-heading">
+                <div>
+                  <h3>最近会话</h3>
+                  <p>{hubSessions.length + nativeSessions.length} 个会话</p>
                 </div>
-              )}
-              {hubSessions.map((session) => {
-                const processing = streaming && activeSessionId === session.id
-                return (
-                <div key={session.id} className="session-row">
+              </div>
+              {selectedAgent ? (
+                <div className="session-list">
                   <button
-                    className={`session-open${activeSessionId === session.id ? ' active' : ''}${processing ? ' processing' : ''}`}
+                    className={`new-session-button${!activeSessionId ? ' active' : ''}`}
                     type="button"
-                    onClick={() => void openSession(session.id)}
+                    onClick={newSession}
                   >
-                    <span className={`session-state ${session.status}`} />
-                    <span className="session-copy">
-                      <strong>{session.title || '未命名会话'}</strong>
-                      <small>{processing ? '处理中 · ' : ''}{session.turns} 轮 · {sessionStatusLabel(session.status)}</small>
-                    </span>
+                    <Icon name="plus" size={15} /><span>新建会话</span>
                   </button>
-                  <button
-                    className="session-delete-button"
-                    type="button"
-                    onClick={() => setDeleteTarget({ kind: 'hub', session })}
-                    disabled={processing}
-                    title={processing ? '请先停止当前回复' : '删除会话'}
-                    aria-label={`删除会话 ${session.title || '未命名会话'}`}
-                  >
-                    <Icon name="trash" size={14} />
-                  </button>
-                </div>
-                )
-              })}
-              {nativeSessions.map((session) => {
-                const processing = streaming && activeNativeSessionId === session.id
-                return (
-                <div key={`native-${session.id}`} className="session-row">
-                  <button
-                    className={`session-open${activeNativeSessionId === session.id ? ' active' : ''}${processing ? ' processing' : ''}`}
-                    type="button"
-                    onClick={() => void openNativeSession(session)}
-                  >
-                    <span className="session-state active" />
-                    <span className="session-copy">
-                      <strong>{session.title || session.id}</strong>
-                      <small>{processing ? '处理中 · ' : ''}Agent 本地对话</small>
-                    </span>
-                  </button>
-                  {session.deletable !== false && (
-                    <button
-                      className="session-delete-button"
-                      type="button"
-                      onClick={() => setDeleteTarget({ kind: 'native', session })}
-                      disabled={processing}
-                      title={processing ? '请先停止当前回复' : '删除本地会话'}
-                      aria-label={`删除会话 ${session.title || session.id}`}
-                    >
-                      <Icon name="trash" size={14} />
-                    </button>
+                  {nativeSessionsLoading && (
+                    <div className="session-loading" role="status" aria-live="polite">
+                      <span className="processing-spinner" />
+                      <span>正在加载本地会话…</span>
+                    </div>
+                  )}
+                  {hubSessions.map((session) => {
+                    const processing = streaming && activeSessionId === session.id
+                    return (
+                    <div key={session.id} className="session-row">
+                      <button
+                        className={`session-open${activeSessionId === session.id ? ' active' : ''}${processing ? ' processing' : ''}`}
+                        type="button"
+                        onClick={() => void openSession(session.id)}
+                      >
+                        <span className={`session-state ${session.status}`} />
+                        <span className="session-copy">
+                          <strong>{session.title || '未命名会话'}</strong>
+                          <small>{processing ? '处理中 · ' : ''}{session.turns} 轮 · {sessionStatusLabel(session.status)}</small>
+                        </span>
+                      </button>
+                      <button
+                        className="session-delete-button"
+                        type="button"
+                        onClick={() => setDeleteTarget({ kind: 'hub', session })}
+                        disabled={processing}
+                        title={processing ? '请先停止当前回复' : '删除会话'}
+                        aria-label={`删除会话 ${session.title || '未命名会话'}`}
+                      >
+                        <Icon name="trash" size={14} />
+                      </button>
+                    </div>
+                    )
+                  })}
+                  {nativeSessions.map((session) => {
+                    const processing = streaming && activeNativeSessionId === session.id
+                    return (
+                    <div key={`native-${session.id}`} className="session-row">
+                      <button
+                        className={`session-open${activeNativeSessionId === session.id ? ' active' : ''}${processing ? ' processing' : ''}`}
+                        type="button"
+                        onClick={() => void openNativeSession(session)}
+                      >
+                        <span className="session-state active" />
+                        <span className="session-copy">
+                          <strong>{session.title || session.id}</strong>
+                          <small>{processing ? '处理中 · ' : ''}Agent 本地对话</small>
+                        </span>
+                      </button>
+                      {session.deletable !== false && (
+                        <button
+                          className="session-delete-button"
+                          type="button"
+                          onClick={() => setDeleteTarget({ kind: 'native', session })}
+                          disabled={processing}
+                          title={processing ? '请先停止当前回复' : '删除本地会话'}
+                          aria-label={`删除会话 ${session.title || session.id}`}
+                        >
+                          <Icon name="trash" size={14} />
+                        </button>
+                      )}
+                    </div>
+                    )
+                  })}
+                  {!nativeSessionsLoading && hubSessions.length === 0 && nativeSessions.length === 0 && (
+                    <p className="muted">发送第一条消息后会创建会话。</p>
                   )}
                 </div>
-                )
-              })}
-              {!nativeSessionsLoading && hubSessions.length === 0 && nativeSessions.length === 0 && (
-                <p className="muted">发送第一条消息后会创建会话。</p>
+              ) : (
+                <p className="muted">选择 Agent 后显示会话记录。</p>
               )}
-            </div>
+            </>
           ) : (
-            <p className="muted">选择 Agent 后显示会话记录。</p>
+            <ChatWorkPanel
+              workdir={selectedAgentWorkdir}
+              tab={sideTab}
+              openFileRequest={openFileRequest}
+              onClosePanel={() => updateSidePanelOpen(false)}
+            />
           )}
         </aside>
       )}
