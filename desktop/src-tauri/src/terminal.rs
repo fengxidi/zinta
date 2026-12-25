@@ -23,6 +23,16 @@ const READ_BUFFER_SIZE: usize = 16 * 1024;
 const MAX_OUTPUT_BATCH: usize = 64 * 1024;
 const OUTPUT_BATCH_WINDOW: Duration = Duration::from_millis(8);
 
+async fn blocking<T, F>(operation: F) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, String> + Send + 'static,
+{
+    tauri::async_runtime::spawn_blocking(operation)
+        .await
+        .map_err(|error| format!("终端后台任务执行失败: {error}"))?
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct TerminalStartResult {
@@ -385,7 +395,7 @@ fn start_terminal_session(
 }
 
 #[tauri::command]
-pub fn terminal_start(
+pub async fn terminal_start(
     manager: tauri::State<'_, TerminalManager>,
     cwd: String,
     cols: Option<u16>,
@@ -393,34 +403,44 @@ pub fn terminal_start(
     on_output: Channel<TerminalOutputEvent>,
     on_exit: Channel<TerminalExitEvent>,
 ) -> Result<TerminalStartResult, String> {
-    start_terminal_session(manager.inner(), cwd, cols, rows, on_output, on_exit)
+    let manager = manager.inner().clone();
+    blocking(move || start_terminal_session(&manager, cwd, cols, rows, on_output, on_exit)).await
 }
 
 #[tauri::command]
-pub fn terminal_write(
+pub async fn terminal_write(
     manager: tauri::State<'_, TerminalManager>,
     id: String,
     data: String,
 ) -> Result<(), String> {
-    manager.get(&id)?.write(&data)
+    let manager = manager.inner().clone();
+    blocking(move || manager.get(&id)?.write(&data)).await
 }
 
 #[tauri::command]
-pub fn terminal_resize(
+pub async fn terminal_resize(
     manager: tauri::State<'_, TerminalManager>,
     id: String,
     cols: u16,
     rows: u16,
 ) -> Result<(), String> {
-    manager.get(&id)?.resize(cols, rows)
+    let manager = manager.inner().clone();
+    blocking(move || manager.get(&id)?.resize(cols, rows)).await
 }
 
 #[tauri::command]
-pub fn terminal_stop(manager: tauri::State<'_, TerminalManager>, id: String) -> Result<(), String> {
-    let session = manager
-        .remove(&id)
-        .ok_or_else(|| "终端会话不存在或已关闭".to_string())?;
-    session.kill()
+pub async fn terminal_stop(
+    manager: tauri::State<'_, TerminalManager>,
+    id: String,
+) -> Result<(), String> {
+    let manager = manager.inner().clone();
+    blocking(move || {
+        let session = manager
+            .remove(&id)
+            .ok_or_else(|| "终端会话不存在或已关闭".to_string())?;
+        session.kill()
+    })
+    .await
 }
 
 #[cfg(test)]

@@ -23,42 +23,54 @@ func (s *Service) normalizeAndValidateGroup(ctx context.Context, g *protocol.Pro
 	if g.Status != protocol.ProjectGroupStatusActive && g.Status != protocol.ProjectGroupStatusArchived {
 		return fmt.Errorf("%w: invalid project group status", protocol.ErrBadRequest)
 	}
-	repos := map[string]protocol.ProjectRepository{}
-	for i := range g.Repositories {
-		repo := &g.Repositories[i]
-		repo.ID = strings.TrimSpace(repo.ID)
-		if repo.ID == "" {
-			repo.ID = protocol.NewID("repo")
-		}
-		repo.Name = strings.TrimSpace(repo.Name)
-		repo.RemoteURL = strings.TrimSpace(repo.RemoteURL)
-		if _, dup := repos[repo.ID]; dup {
-			return fmt.Errorf("%w: duplicate repository id %q", protocol.ErrBadRequest, repo.ID)
-		}
-		if repo.Name == "" {
-			return fmt.Errorf("%w: repository name is required", protocol.ErrBadRequest)
-		}
-		repo.RemoteURL = strings.TrimSpace(repo.RemoteURL)
-		repo.LocalPath = strings.TrimSpace(repo.LocalPath)
-		if (repo.RemoteURL == "") == (repo.LocalPath == "") {
-			return fmt.Errorf("%w: repository must provide exactly one of remoteUrl or localPath", protocol.ErrBadRequest)
-		}
-		if repo.DefaultBranch == "" {
-			repo.DefaultBranch = "main"
-		}
-		if repo.IntegrationBranch == "" {
-			repo.IntegrationBranch = repo.DefaultBranch
-		}
-		if err := validateGitBranch(repo.DefaultBranch); err != nil {
-			return err
-		}
-		if err := validateGitBranch(repo.IntegrationBranch); err != nil {
-			return err
-		}
-		repos[repo.ID] = *repo
+	g.ProjectType = normalizeProjectType(g.ProjectType)
+	if g.ProjectType != protocol.ProjectTypeSoftware && g.ProjectType != protocol.ProjectTypeBusiness {
+		return fmt.Errorf("%w: unsupported project type %q", protocol.ErrBadRequest, g.ProjectType)
 	}
-	if len(repos) == 0 {
-		return fmt.Errorf("%w: at least one repository is required", protocol.ErrBadRequest)
+	if g.ProjectType == protocol.ProjectTypeBusiness && g.WorkspaceRoot == "" {
+		return fmt.Errorf("%w: business project requires workspaceRoot", protocol.ErrBadRequest)
+	}
+	repos := map[string]protocol.ProjectRepository{}
+	if g.ProjectType == protocol.ProjectTypeBusiness {
+		g.Repositories = []protocol.ProjectRepository{}
+		g.Environments = nil
+	} else {
+		for i := range g.Repositories {
+			repo := &g.Repositories[i]
+			repo.ID = strings.TrimSpace(repo.ID)
+			if repo.ID == "" {
+				repo.ID = protocol.NewID("repo")
+			}
+			repo.Name = strings.TrimSpace(repo.Name)
+			repo.RemoteURL = strings.TrimSpace(repo.RemoteURL)
+			if _, dup := repos[repo.ID]; dup {
+				return fmt.Errorf("%w: duplicate repository id %q", protocol.ErrBadRequest, repo.ID)
+			}
+			if repo.Name == "" {
+				return fmt.Errorf("%w: repository name is required", protocol.ErrBadRequest)
+			}
+			repo.RemoteURL = strings.TrimSpace(repo.RemoteURL)
+			repo.LocalPath = strings.TrimSpace(repo.LocalPath)
+			if (repo.RemoteURL == "") == (repo.LocalPath == "") {
+				return fmt.Errorf("%w: repository must provide exactly one of remoteUrl or localPath", protocol.ErrBadRequest)
+			}
+			if repo.DefaultBranch == "" {
+				repo.DefaultBranch = "main"
+			}
+			if repo.IntegrationBranch == "" {
+				repo.IntegrationBranch = repo.DefaultBranch
+			}
+			if err := validateGitBranch(repo.DefaultBranch); err != nil {
+				return err
+			}
+			if err := validateGitBranch(repo.IntegrationBranch); err != nil {
+				return err
+			}
+			repos[repo.ID] = *repo
+		}
+		if len(repos) == 0 {
+			return fmt.Errorf("%w: at least one repository is required", protocol.ErrBadRequest)
+		}
 	}
 
 	leaders, reviewers, developers := 0, 0, 0
@@ -87,7 +99,7 @@ func (s *Service) normalizeAndValidateGroup(ctx context.Context, g *protocol.Pro
 		switch m.Role {
 		case protocol.ProjectRoleLeader:
 			if s.opts.ValidateAgent != nil {
-				if err := s.opts.ValidateAgent(ctx, g.OwnerUserID, m.AgentID, false); err != nil {
+				if err := s.opts.ValidateAgent(ctx, g.OwnerUserID, m.AgentID, true); err != nil {
 					return err
 				}
 			}
@@ -97,7 +109,7 @@ func (s *Service) normalizeAndValidateGroup(ctx context.Context, g *protocol.Pro
 			}
 		case protocol.ProjectRoleReviewer:
 			if s.opts.ValidateAgent != nil {
-				if err := s.opts.ValidateAgent(ctx, g.OwnerUserID, m.AgentID, false); err != nil {
+				if err := s.opts.ValidateAgent(ctx, g.OwnerUserID, m.AgentID, true); err != nil {
 					return err
 				}
 			}
@@ -112,6 +124,10 @@ func (s *Service) normalizeAndValidateGroup(ctx context.Context, g *protocol.Pro
 				}
 			}
 			developers++
+			if g.ProjectType == protocol.ProjectTypeBusiness {
+				m.Repositories = nil
+				break
+			}
 			if len(m.Repositories) != 1 {
 				return fmt.Errorf("%w: each developer assignment must bind exactly one repository", protocol.ErrBadRequest)
 			}
@@ -150,9 +166,6 @@ func (s *Service) normalizeAndValidateGroup(ctx context.Context, g *protocol.Pro
 		return fmt.Errorf("%w: project group can have at most one reviewer", protocol.ErrBadRequest)
 	}
 	_ = developers
-	if len(g.Environments) == 0 {
-		return fmt.Errorf("%w: at least one deployment environment is required", protocol.ErrBadRequest)
-	}
 	seenEnvs := map[string]bool{}
 	for i := range g.Environments {
 		env := &g.Environments[i]
@@ -206,6 +219,14 @@ func normalizeDeveloperBinding(binding *protocol.RepoBinding) error {
 	return nil
 }
 
+func normalizeProjectType(raw string) string {
+	kind := strings.ToLower(strings.TrimSpace(raw))
+	if kind == "" {
+		return protocol.ProjectTypeSoftware
+	}
+	return kind
+}
+
 func normalizeWorkspaceRoot(root string) string {
 	root = strings.TrimSpace(root)
 	if root == "" || root == "/" || root == "\\" || (len(root) == 3 && root[1] == ':' && (root[2] == '/' || root[2] == '\\')) {
@@ -223,6 +244,9 @@ func normalizeProjectSubpath(raw string) (string, error) {
 		return "", fmt.Errorf("projectSubpath must be a relative path")
 	}
 	normalized = strings.TrimRight(normalized, "/")
+	if normalized == "." {
+		return ".", nil
+	}
 	if normalized == "" {
 		return "", fmt.Errorf("projectSubpath cannot be empty")
 	}
@@ -252,7 +276,7 @@ func joinWorkspacePath(root, subpath string) string {
 	if root == "" {
 		return subpath
 	}
-	if subpath == "" {
+	if subpath == "" || subpath == "." {
 		return root
 	}
 	sep := "/"
@@ -369,6 +393,12 @@ func normalizeTeamProposals(g protocol.ProjectGroup, proposals []protocol.Projec
 					return nil, fmt.Errorf("%w: new developer proposal %q requires an agent type", protocol.ErrBadRequest, proposal.ID)
 				}
 			}
+			if g.ProjectType == protocol.ProjectTypeBusiness {
+				proposal.RepositoryID = ""
+				proposal.ProjectSubpath = ""
+				proposal.WorkspaceRoot = normalizeWorkspaceRoot(g.WorkspaceRoot)
+				break
+			}
 			repo, ok := repos[proposal.RepositoryID]
 			if !ok || proposal.RepositoryID == "" {
 				return nil, fmt.Errorf("%w: developer proposal %q references unknown repository %q", protocol.ErrBadRequest, proposal.ID, proposal.RepositoryID)
@@ -412,9 +442,11 @@ func normalizeTeamProposals(g protocol.ProjectGroup, proposals []protocol.Projec
 			if existingReviewerID != "" && proposal.ExistingAgentID != existingReviewerID {
 				return nil, fmt.Errorf("%w: project group already has reviewer %q; reuse it instead of proposing another reviewer", protocol.ErrBadRequest, existingReviewerID)
 			}
-			if proposal.RepositoryID != "" || proposal.ProjectSubpath != "" {
-				return nil, fmt.Errorf("%w: reviewer proposal %q cannot have repository bindings", protocol.ErrBadRequest, proposal.ID)
-			}
+			// Repository bindings only have meaning for developers. LLM-authored
+			// plans often copy the developer schema onto reviewer entries; drop
+			// those fields instead of failing an otherwise valid plan.
+			proposal.RepositoryID = ""
+			proposal.ProjectSubpath = ""
 			if proposal.ExistingAgentID == "" {
 				if proposal.Name == "" {
 					proposal.Name = fmt.Sprintf("%s-%d", protocol.ProjectRoleReviewer, i+1)
@@ -436,9 +468,12 @@ func normalizeTeamProposals(g protocol.ProjectGroup, proposals []protocol.Projec
 	return out, nil
 }
 
-func (s *Service) normalizeAndValidatePlan(_ context.Context, g protocol.ProjectGroup, requirementID string, tasks []protocol.ProjectTask, proposals []protocol.ProjectAgentProposal, requireProvisioned bool) ([]protocol.ProjectTask, []protocol.ProjectAgentProposal, error) {
+func (s *Service) normalizeAndValidatePlan(ctx context.Context, g protocol.ProjectGroup, requirementID string, tasks []protocol.ProjectTask, proposals []protocol.ProjectAgentProposal, requireProvisioned bool) ([]protocol.ProjectTask, []protocol.ProjectAgentProposal, error) {
 	if len(tasks) == 0 {
 		return nil, nil, fmt.Errorf("%w: plan must contain at least one task", protocol.ErrBadRequest)
+	}
+	if g.ProjectType == protocol.ProjectTypeBusiness {
+		return normalizeBusinessPlan(g, requirementID, tasks, proposals)
 	}
 	repos := map[string]protocol.ProjectRepository{}
 	for _, repo := range g.Repositories {
@@ -454,22 +489,48 @@ func (s *Service) normalizeAndValidatePlan(_ context.Context, g protocol.Project
 		}
 	}
 	developerWorktrees := map[string]string{}
+	usedWorktreePaths := map[string]string{}
 	for _, member := range g.Members {
 		if member.Role != protocol.ProjectRoleDeveloper {
 			continue
 		}
 		for _, binding := range member.Repositories {
 			developerWorktrees[member.AgentID+"\x00"+binding.RepositoryID] = binding.WorktreePath
+			if binding.WorktreePath != "" {
+				usedWorktreePaths[binding.WorktreePath] = member.AgentID + "/" + binding.RepositoryID
+			}
 		}
 	}
 	proposalByID := map[string]protocol.ProjectAgentProposal{}
-	for _, proposal := range normalizedProposals {
+	for i := range normalizedProposals {
+		proposal := &normalizedProposals[i]
 		if proposal.Role != protocol.ProjectRoleDeveloper {
 			continue
 		}
-		proposalByID[proposal.ID] = proposal
+		if proposal.ExistingAgentID != "" {
+			if binding, ok := findDeveloperBinding(g, proposal.ExistingAgentID, proposal.RepositoryID); ok {
+				proposal.WorkspaceRoot = binding.WorkspaceRoot
+				proposal.ProjectSubpath = binding.ProjectSubpath
+			}
+		}
 		workspaceRoot := normalizeWorkspaceRoot(proposal.WorkspaceRoot)
 		worktreePath := joinWorkspacePath(workspaceRoot, proposal.ProjectSubpath)
+		owner := proposal.ID + "/" + proposal.RepositoryID
+		if proposal.ExistingAgentID != "" {
+			owner = proposal.ExistingAgentID + "/" + proposal.RepositoryID
+		}
+		if existingOwner, used := usedWorktreePaths[worktreePath]; used && existingOwner != owner {
+			segment := safeDeveloperPathSegment(proposal.ExistingAgentID)
+			if segment == "developer" {
+				segment = safeDeveloperPathSegment(proposal.ID)
+			}
+			proposal.ProjectSubpath = uniqueProjectSubpath(proposal.ProjectSubpath, segment, workspaceRoot, usedWorktreePaths, owner)
+			worktreePath = joinWorkspacePath(workspaceRoot, proposal.ProjectSubpath)
+		}
+		if worktreePath != "" {
+			usedWorktreePaths[worktreePath] = owner
+		}
+		proposalByID[proposal.ID] = *proposal
 		if proposal.ExistingAgentID != "" {
 			key := proposal.ExistingAgentID + "\x00" + proposal.RepositoryID
 			if _, exists := developerWorktrees[key]; !exists {
@@ -510,7 +571,63 @@ func (s *Service) normalizeAndValidatePlan(_ context.Context, g protocol.Project
 		}
 		worktreePath, bindingOK := developerWorktrees[task.AssigneeAgentID+"\x00"+repo.ID]
 		if !bindingOK {
-			return nil, nil, fmt.Errorf("%w: task %q assignee %q is not a project developer or developer proposal for repository %q", protocol.ErrBadRequest, task.ID, task.AssigneeAgentID, repo.ID)
+			// Leaders sometimes identify an existing developer by its real Agent ID
+			// when that Agent is not yet bound to the task repository. Turn that
+			// assumption into an explicit developer proposal for human confirmation
+			// instead of discarding the whole plan.
+			member := findMember(g, task.AssigneeAgentID)
+			if member != nil && member.Role != protocol.ProjectRoleDeveloper {
+				return nil, nil, fmt.Errorf("%w: task %q assignee %q is the project %s and cannot execute tasks", protocol.ErrBadRequest, task.ID, task.AssigneeAgentID, member.Role)
+			}
+			assigneeName := ""
+			if member != nil {
+				assigneeName = member.Name
+			} else {
+				agent, agentErr := s.st.AgentByID(ctx, task.AssigneeAgentID)
+				if agentErr != nil || agent.OwnerID != g.OwnerUserID {
+					return nil, nil, fmt.Errorf("%w: task %q assignee %q is not a project developer or developer proposal for repository %q", protocol.ErrBadRequest, task.ID, task.AssigneeAgentID, repo.ID)
+				}
+				assigneeName = agent.Name
+			}
+			workspaceRoot := ""
+			if member != nil {
+				for _, binding := range member.Repositories {
+					if binding.WorkspaceRoot != "" {
+						workspaceRoot = binding.WorkspaceRoot
+						break
+					}
+				}
+			}
+			if workspaceRoot == "" {
+				workspaceRoot = normalizeWorkspaceRoot(g.WorkspaceRoot)
+			}
+			subpath := repo.ID
+			if normalized, subpathErr := normalizeProjectSubpath(subpath); subpathErr == nil {
+				subpath = normalized
+			} else {
+				subpath = "repo"
+			}
+			if workspaceRoot == "" {
+				return nil, nil, fmt.Errorf("%w: task %q assignee %q has no workspace root for repository %q", protocol.ErrBadRequest, task.ID, task.AssigneeAgentID, repo.ID)
+			}
+			proposalID := uniqueDeveloperProposalID(normalizedProposals, g.Members, task.AssigneeAgentID, repo.ID)
+			owner := task.AssigneeAgentID + "/" + repo.ID
+			worktreePath = joinWorkspacePath(workspaceRoot, subpath)
+			if existingOwner, used := usedWorktreePaths[worktreePath]; used && existingOwner != owner {
+				subpath = uniqueProjectSubpath(subpath, safeDeveloperPathSegment(task.AssigneeAgentID), workspaceRoot, usedWorktreePaths, owner)
+				worktreePath = joinWorkspacePath(workspaceRoot, subpath)
+			}
+			auto := protocol.ProjectAgentProposal{
+				ID: proposalID, Role: protocol.ProjectRoleDeveloper, ExistingAgentID: task.AssigneeAgentID, Name: assigneeName,
+				Description:  fmt.Sprintf("负责人计划让现有开发 Agent 负责仓库 %s，请确认新增仓库绑定。", repo.ID),
+				RepositoryID: repo.ID, WorkspaceRoot: workspaceRoot, ProjectSubpath: subpath,
+			}
+			normalizedProposals = append(normalizedProposals, auto)
+			proposalByID[proposalID] = auto
+			if worktreePath != "" {
+				usedWorktreePaths[worktreePath] = owner
+			}
+			developerWorktrees[task.AssigneeAgentID+"\x00"+repo.ID] = worktreePath
 		}
 		if task.BaseBranch == "" {
 			task.BaseBranch = repo.IntegrationBranch
@@ -529,6 +646,127 @@ func (s *Service) normalizeAndValidatePlan(_ context.Context, g protocol.Project
 		return nil, nil, err
 	}
 	return out, normalizedProposals, nil
+}
+
+func normalizeBusinessPlan(g protocol.ProjectGroup, requirementID string, tasks []protocol.ProjectTask, proposals []protocol.ProjectAgentProposal) ([]protocol.ProjectTask, []protocol.ProjectAgentProposal, error) {
+	normalizedProposals, err := normalizeTeamProposals(g, proposals)
+	if err != nil {
+		return nil, nil, err
+	}
+	developers := map[string]bool{}
+	for _, member := range g.Members {
+		if member.Role == protocol.ProjectRoleDeveloper {
+			developers[member.AgentID] = true
+		}
+	}
+	for _, proposal := range normalizedProposals {
+		if proposal.Role != protocol.ProjectRoleDeveloper {
+			continue
+		}
+		ref := proposal.ExistingAgentID
+		if ref == "" {
+			ref = proposal.ID
+		}
+		developers[ref] = true
+	}
+	ids := map[string]bool{}
+	out := make([]protocol.ProjectTask, len(tasks))
+	for i, task := range tasks {
+		task.ID = strings.TrimSpace(task.ID)
+		if task.ID == "" {
+			task.ID = fmt.Sprintf("T%d", i+1)
+		}
+		if ids[task.ID] {
+			return nil, nil, fmt.Errorf("%w: duplicate task id %q", protocol.ErrBadRequest, task.ID)
+		}
+		ids[task.ID] = true
+		if task.Kind == "" {
+			task.Kind = protocol.ProjectTaskKindDevelopment
+		}
+		if task.Kind != protocol.ProjectTaskKindDevelopment && task.Kind != protocol.ProjectTaskKindConflictFix {
+			return nil, nil, fmt.Errorf("%w: unsupported task kind %q", protocol.ErrBadRequest, task.Kind)
+		}
+		task.Title = strings.TrimSpace(task.Title)
+		task.Description = strings.TrimSpace(task.Description)
+		if task.Title == "" || task.Description == "" {
+			return nil, nil, fmt.Errorf("%w: task %q needs title and description", protocol.ErrBadRequest, task.ID)
+		}
+		task.AssigneeAgentID = strings.TrimSpace(task.AssigneeAgentID)
+		if !developers[task.AssigneeAgentID] {
+			return nil, nil, fmt.Errorf("%w: task %q assignee %q is not a project developer or developer proposal", protocol.ErrBadRequest, task.ID, task.AssigneeAgentID)
+		}
+		if !validTaskPathSegment(task.ID) {
+			return nil, nil, fmt.Errorf("%w: task id %q must be a safe path segment", protocol.ErrBadRequest, task.ID)
+		}
+		task.RepositoryID = ""
+		task.BaseBranch = ""
+		task.BranchName = ""
+		task.WorktreePath = ""
+		task.WorkDir = normalizeWorkspaceRoot(g.WorkspaceRoot)
+		task.OutputDir = "outputs/" + requirementID + "/" + task.ID
+		out[i] = task
+	}
+	if err := validateNoDependencyCycle(out); err != nil {
+		return nil, nil, err
+	}
+	return out, normalizedProposals, nil
+}
+
+func validTaskPathSegment(id string) bool {
+	return id != "" && id != "." && id != ".." && !strings.ContainsAny(id, "/\\\x00")
+}
+
+func uniqueDeveloperProposalID(proposals []protocol.ProjectAgentProposal, members []protocol.ProjectMember, agentID, repositoryID string) string {
+	used := map[string]bool{}
+	for _, proposal := range proposals {
+		used[proposal.ID] = true
+	}
+	for _, member := range members {
+		used[member.AgentID] = true
+	}
+	base := "developer-" + agentID + "-" + repositoryID
+	if !used[base] {
+		return base
+	}
+	for i := 2; ; i++ {
+		candidate := fmt.Sprintf("%s-%d", base, i)
+		if !used[candidate] {
+			return candidate
+		}
+	}
+}
+
+func safeDeveloperPathSegment(raw string) string {
+	s := strings.TrimSpace(raw)
+	s = strings.NewReplacer("/", "-", "\\", "-", "\x00", "").Replace(s)
+	s = strings.Trim(s, ". ")
+	if s == "" {
+		return "developer"
+	}
+	return s
+}
+
+func uniqueProjectSubpath(base, segment, workspaceRoot string, used map[string]string, owner string) string {
+	base = strings.TrimSpace(base)
+	if base == "." {
+		base = ""
+	}
+	segment = safeDeveloperPathSegment(segment)
+	candidate := segment
+	if base != "" {
+		candidate = strings.TrimRight(base, "/") + "/" + segment
+	}
+	for i := 2; ; i++ {
+		if path := joinWorkspacePath(workspaceRoot, candidate); path == "" {
+			return candidate
+		} else if existing, exists := used[path]; !exists || existing == owner {
+			return candidate
+		}
+		candidate = fmt.Sprintf("%s-%d", segment, i)
+		if base != "" {
+			candidate = strings.TrimRight(base, "/") + "/" + candidate
+		}
+	}
 }
 
 func findDeveloperBinding(g protocol.ProjectGroup, agentID, repositoryID string) (protocol.RepoBinding, bool) {
@@ -562,6 +800,68 @@ type planResponse struct {
 	Tasks   []protocol.ProjectTask          `json:"tasks"`
 }
 
+// planResponseWire accepts the common leniency needed for LLM-authored plans:
+// list fields may be returned as a single string instead of a JSON array.
+type planResponseWire struct {
+	Summary string                          `json:"summary"`
+	Agents  []protocol.ProjectAgentProposal `json:"agents,omitempty"`
+	Tasks   []planTaskWire                  `json:"tasks"`
+}
+
+type planTaskWire struct {
+	ID                 string     `json:"id"`
+	Kind               string     `json:"kind"`
+	Title              string     `json:"title"`
+	Description        string     `json:"description"`
+	RepositoryID       string     `json:"repositoryId"`
+	AssigneeAgentID    string     `json:"assigneeAgentId"`
+	WorktreePath       string     `json:"worktreePath"`
+	BaseBranch         string     `json:"baseBranch"`
+	BranchName         string     `json:"branchName"`
+	DependsOn          stringList `json:"dependsOn"`
+	AcceptanceCriteria stringList `json:"acceptanceCriteria"`
+}
+
+type stringList []string
+
+func (s *stringList) UnmarshalJSON(data []byte) error {
+	trimmed := strings.TrimSpace(string(data))
+	if trimmed == "" || trimmed == "null" {
+		*s = nil
+		return nil
+	}
+	var list []string
+	if err := json.Unmarshal(data, &list); err == nil {
+		*s = list
+		return nil
+	}
+	var single string
+	if err := json.Unmarshal(data, &single); err == nil {
+		single = strings.TrimSpace(single)
+		if single == "" {
+			*s = nil
+		} else {
+			*s = []string{single}
+		}
+		return nil
+	}
+	return fmt.Errorf("expected string or string array, got %s", trimmed)
+}
+
+func splitDependencyList(items stringList) []string {
+	out := make([]string, 0, len(items))
+	for _, item := range items {
+		for _, part := range strings.FieldsFunc(item, func(r rune) bool {
+			return r == ',' || r == '，' || r == '\n' || r == ';' || r == '；'
+		}) {
+			if part = strings.TrimSpace(part); part != "" {
+				out = append(out, part)
+			}
+		}
+	}
+	return out
+}
+
 func extractJSONObject(text string) (string, bool) {
 	text = strings.TrimSpace(text)
 	if idx := strings.Index(text, "```"); idx >= 0 {
@@ -592,9 +892,25 @@ func parsePlanResponse(text string) (planResponse, error) {
 	if !ok {
 		return planResponse{}, errors.New("负责人回复中没有可解析的 JSON 计划")
 	}
-	var plan planResponse
-	if err := json.Unmarshal([]byte(raw), &plan); err != nil {
+	var wire planResponseWire
+	if err := json.Unmarshal([]byte(raw), &wire); err != nil {
 		return planResponse{}, fmt.Errorf("解析计划 JSON: %w", err)
+	}
+	plan := planResponse{Summary: wire.Summary, Agents: wire.Agents, Tasks: make([]protocol.ProjectTask, 0, len(wire.Tasks))}
+	for _, task := range wire.Tasks {
+		plan.Tasks = append(plan.Tasks, protocol.ProjectTask{
+			ID:                 task.ID,
+			Kind:               task.Kind,
+			Title:              task.Title,
+			Description:        task.Description,
+			RepositoryID:       task.RepositoryID,
+			AssigneeAgentID:    task.AssigneeAgentID,
+			WorktreePath:       task.WorktreePath,
+			BaseBranch:         task.BaseBranch,
+			BranchName:         task.BranchName,
+			DependsOn:          splitDependencyList(task.DependsOn),
+			AcceptanceCriteria: append([]string(nil), task.AcceptanceCriteria...),
+		})
 	}
 	if len(plan.Tasks) == 0 {
 		return planResponse{}, errors.New("计划中没有任务")

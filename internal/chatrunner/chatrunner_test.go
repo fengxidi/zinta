@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"iter"
+	"strings"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -320,6 +321,49 @@ func TestHTTPDirectTurnReceivesMCPBinding(t *testing.T) {
 		}
 	default:
 		t.Fatal("adapter did not receive MCP binding")
+	}
+}
+
+func TestTurnPersistsFullPromptAndBoundedDigest(t *testing.T) {
+	t.Parallel()
+	typeName := protocol.NewID("full-prompt")
+	driver := &mcpCaptureDriver{got: make(chan *protocol.MCPBinding, 1)}
+	adapter.Register(typeName, func(adapter.Config) (adapter.Driver, error) { return driver, nil })
+
+	ctx := context.Background()
+	st := store.NewMem()
+	svc := New(st, nil, nil)
+	now := protocol.Now()
+	user := protocol.User{ID: "u-prompt", Name: "prompt", CreatedAt: now}
+	agent := protocol.Agent{
+		ID: "ag-prompt", Name: "agent", OwnerID: user.ID, Type: typeName,
+		Conn: protocol.Conn{Mode: protocol.ConnModeHTTP}, Status: protocol.StatusOnline,
+		CreatedAt: now, UpdatedAt: now,
+	}
+	if err := st.CreateUser(ctx, user); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CreateAgent(ctx, agent); err != nil {
+		t.Fatal(err)
+	}
+
+	prompt := strings.Repeat("完整提示词", 200)
+	stream, _, err := svc.Start(ctx, Request{User: user, Agent: agent, Prompt: prompt})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state := stream.Wait(); state.Status != protocol.TurnDone {
+		t.Fatalf("turn state = %+v", state)
+	}
+	turn, err := st.TurnByID(ctx, stream.TurnID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if turn.Prompt != prompt {
+		t.Fatalf("stored prompt len = %d, want %d", len(turn.Prompt), len(prompt))
+	}
+	if len(turn.PromptDigest) > digestLimit {
+		t.Fatalf("digest length = %d, want <= %d", len(turn.PromptDigest), digestLimit)
 	}
 }
 

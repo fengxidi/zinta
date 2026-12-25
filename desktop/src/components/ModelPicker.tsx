@@ -3,6 +3,7 @@ import type { ModelOption } from '../types'
 import type { ThinkingOption } from '../lib/thinkingModes'
 import { filterModelOptions, modelPresentation } from '../lib/agentModels'
 import { Icon } from './Icon'
+import { translate, type Locale } from '../lib/i18n'
 
 const FAVORITES_KEY = 'zinta.desktop.modelFavorites'
 
@@ -75,6 +76,7 @@ export interface ModelPickerProps {
   onChangeModel: (value: string) => void
   onChangeThinking: (value: string) => void
   onRefreshModels: () => void
+  locale?: Locale
 }
 
 export function ModelPicker({
@@ -93,6 +95,7 @@ export function ModelPicker({
   onChangeModel,
   onChangeThinking,
   onRefreshModels,
+  locale = 'zh-CN',
 }: ModelPickerProps) {
   const [query, setQuery] = useState('')
   const [favorites, setFavorites] = useState<Set<string>>(() => loadFavorites())
@@ -105,7 +108,8 @@ export function ModelPicker({
     () => models.find((model) => model.value === currentModel) ?? { value: currentModel },
     [models, currentModel],
   )
-  const currentPresentation = currentModel ? modelPresentation(currentOption) : { name: '默认模型', provider: '' }
+  const defaultModelLabel = translate(locale, 'model.default')
+  const currentPresentation = currentModel ? modelPresentation(currentOption) : { name: defaultModelLabel, provider: '' }
   const currentThinkingLabel = currentThinking
     ? (thinkingChoices.find((option) => option.value === currentThinking)?.label || currentThinking)
     : ''
@@ -113,7 +117,7 @@ export function ModelPicker({
   const showDefault = useMemo(() => {
     const needle = query.trim().toLowerCase()
     if (!needle) return true
-    return '默认模型'.includes(needle) || 'default'.includes(needle)
+    return defaultModelLabel.toLowerCase().includes(needle) || 'default'.includes(needle)
   }, [query])
   const favoriteKey = (value: string) => `${agentType}:${value}`
 
@@ -130,7 +134,7 @@ export function ModelPicker({
 
   const renderRow = (value: string, isDefault = false) => {
     const presentation = isDefault
-      ? { name: '默认模型', provider: '' }
+      ? { name: defaultModelLabel, provider: '' }
       : modelPresentation({ value, ...(models.find((model) => model.value === value) ?? {}) })
     const selected = isDefault ? !currentModel : currentModel === value
     const key = favoriteKey(value)
@@ -142,7 +146,7 @@ export function ModelPicker({
           type="button"
           role="option"
           aria-selected={selected}
-          title={isDefault ? '默认模型' : value}
+          title={isDefault ? defaultModelLabel : value}
           disabled={modelUpdating}
           onClick={() => onChangeModel(value)}
         >
@@ -157,9 +161,9 @@ export function ModelPicker({
           <button
             className={`model-picker-star${favorite ? ' active' : ''}`}
             type="button"
-            aria-label={favorite ? `取消收藏 ${presentation.name}` : `收藏 ${presentation.name}`}
+            aria-label={favorite ? translate(locale, 'model.unfavorite', { name: presentation.name }) : translate(locale, 'model.favorite', { name: presentation.name })}
             aria-pressed={favorite}
-            title={favorite ? '取消收藏' : '收藏模型'}
+            title={favorite ? translate(locale, 'model.cancelFavorite') : translate(locale, 'model.favoriteModel')}
             onClick={() => toggleFavorite(value)}
           >
             <Icon name="star" size={14} />
@@ -178,9 +182,9 @@ export function ModelPicker({
         disabled={disabled}
         aria-haspopup="dialog"
         aria-expanded={open}
-        aria-label="选择模型和推理强度"
+        aria-label={translate(locale, 'model.select')}
         aria-busy={modelUpdating || thinkingUpdating}
-        title={modelsError || `模型：${currentPresentation.name}${currentPresentation.provider ? ` · ${currentPresentation.provider}` : ''}${currentThinkingLabel ? ` · 推理强度：${currentThinkingLabel}` : ''}`}
+        title={modelsError || (currentThinkingLabel ? translate(locale, 'model.titleWithEffort', { name: `${currentPresentation.name}${currentPresentation.provider ? ` · ${currentPresentation.provider}` : ''}`, effort: currentThinkingLabel }) : translate(locale, 'model.title', { name: `${currentPresentation.name}${currentPresentation.provider ? ` · ${currentPresentation.provider}` : ''}` }))}
       >
         <ProviderMark provider={currentPresentation.provider} model={currentModel || currentPresentation.name} size={16} />
         <span className="composer-model-trigger-label">
@@ -191,35 +195,35 @@ export function ModelPicker({
         <Icon name="chevron-down" size={14} />
       </button>
       {open && (
-        <div className="model-picker-popover" role="dialog" aria-label="模型选择">
+        <div className="model-picker-popover" role="dialog" aria-label={translate(locale, 'model.list')}>
           <div className="model-picker-search">
             <Icon name="search" size={15} />
             <input
               value={query}
               onChange={(event) => setQuery(event.target.value)}
-              placeholder="搜索模型、连接或来源"
-              aria-label="搜索模型"
+              placeholder={translate(locale, 'model.searchPlaceholder')}
+              aria-label={translate(locale, 'model.search')}
               autoFocus
             />
           </div>
-          <div className="model-picker-list" role="listbox" aria-label="模型列表">
+          <div className="model-picker-list" role="listbox" aria-label={translate(locale, 'model.list')}>
             {showDefault && renderRow('', true)}
             {filteredModels.map((model) => renderRow(model.value))}
-            {modelsLoading && <div className="model-picker-empty">读取模型…</div>}
+            {modelsLoading && <div className="model-picker-empty">{translate(locale, 'model.loading')}</div>}
             {!modelsLoading && modelsError && (
               <div className="model-picker-error">
                 <span title={modelsError}>{modelsError}</span>
-                <button type="button" className="text-button" onClick={onRefreshModels}>重试</button>
+                <button type="button" className="text-button" onClick={onRefreshModels}>{translate(locale, 'model.retry')}</button>
               </div>
             )}
             {!modelsLoading && !modelsError && !showDefault && filteredModels.length === 0 && (
-              <div className="model-picker-empty">没有匹配的模型</div>
+              <div className="model-picker-empty">{translate(locale, 'model.noMatches')}</div>
             )}
           </div>
           {thinkingChoices.length > 0 && (
             <div className="model-picker-effort">
-              <div className="model-picker-effort-title">推理强度</div>
-              <div className="model-picker-effort-options" role="radiogroup" aria-label="推理强度">
+              <div className="model-picker-effort-title">{translate(locale, 'model.effort')}</div>
+              <div className="model-picker-effort-options" role="radiogroup" aria-label={translate(locale, 'model.effort')}>
                 {thinkingChoices.map((option) => {
                   const selected = option.value === currentThinking
                   return (

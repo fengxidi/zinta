@@ -126,10 +126,16 @@ export function buildNativeConfigParts(input: NativeConfigParts): Record<string,
   return config
 }
 
+export function validateAgentName(name: string): string | null {
+  const trimmed = name.trim()
+  if (!trimmed) return '请填写 Agent 名称。'
+  if ([...trimmed].length > 64) return 'Agent 名称不能超过 64 个字符。'
+  return null
+}
+
 export function validateQuickAgent(input: QuickAgentInput): string | null {
-  if (!/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(input.name)) {
-    return 'Agent 名称只能包含小写字母、数字和短横线，且必须以字母或数字开头结尾。'
-  }
+  const nameError = validateAgentName(input.name)
+  if (nameError) return nameError
   if (!input.workdir.trim()) return '请选择或填写工作目录。'
   if (input.type === 'acp' && !input.binary.trim()) return 'ACP Agent 必须填写 binary。'
   if (input.type === 'pi' && input.approvalPolicy !== 'never') {

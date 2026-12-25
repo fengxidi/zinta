@@ -195,6 +195,11 @@ type AgentFilter struct {
 // MaxLimit is the page size ceiling for list endpoints (§7.1.1).
 const MaxLimit = 200
 
+// MaxTurnEventsLimit bounds one turn-event replay page. Turn event replay is
+// intentionally larger than ordinary list pages so a normal turn loads in one
+// request instead of hundreds of 200-row pages.
+const MaxTurnEventsLimit = 20000
+
 // DefaultLimit is used when a caller passes no limit.
 const DefaultLimit = 50
 

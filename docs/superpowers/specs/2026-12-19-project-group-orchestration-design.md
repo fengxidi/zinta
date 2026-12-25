@@ -2,6 +2,7 @@
 
 日期：2026-12-19  
 状态：首版已实现并通过自动化验证；真实 MySQL、真实模型/多主机 Runner、真实部署平台和原生 Tauri 人工联调待在对应环境执行。
+扩展：业务任务模式见 [业务项目模式设计](2026-12-23-business-project-mode-design.md)；整体方案文档阶段见 [整体方案文档设计](2026-12-23-overall-solution-document-design.md)。
 
 ## 1. 目标
 
@@ -122,6 +123,8 @@ Agent × Repository ── 1 个长期复用 worktree（位于 Agent 所在环�
 - 负责人/审查 Agent 不配置 worktree。
 - 开发 Agent 开始新任务前必须 `git fetch`，保证 worktree 干净，并从远端创建/切换任务分支。
 - 任务分支由 Hub 的 Git 服务创建并推送到 remote；开发 Agent 只需 fetch/checkout 同一分支、实现、提交、push。
+- 如果配置的基线分支尚不存在且仓库完全没有 commit（新初始化的空仓库），Hub 会先在配置的基线分支上创建一个空初始提交，再创建任务分支；非空仓库但分支配置错误时返回可用分支列表。
+- 任务启动前，Runner 如发现目标 worktree 目录不存在，会用任务来源仓库地址/本地仓库路径和任务分支在 Runner 侧执行 `git worktree add` 或 clone；已存在的目录不会被覆盖。
 - 返工复用原任务分支并追加提交，不强制推送（禁止 force-push）。
 - 同一 Agent 同时只能执行一个任务，避免长期 worktree 并发切换。
 

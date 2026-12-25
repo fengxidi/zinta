@@ -4,11 +4,13 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
 	"zinta/internal/adapter"
+	"zinta/internal/artifacts"
 	"zinta/internal/protocol"
 )
 
@@ -189,6 +191,20 @@ func (r *Runner) execTurn(ctx context.Context, c *wsConn, f protocol.Frame, gate
 		endError("agent is not claimed by this runner")
 		return
 	}
+	if f.CollectArtifacts {
+		if strings.TrimSpace(f.Workdir) == "" {
+			endError("collect artifacts requires a workdir")
+			return
+		}
+		if err := os.MkdirAll(f.Workdir, 0o700); err != nil {
+			endError("prepare task output directory: " + err.Error())
+			return
+		}
+	}
+	if err := prepareRunnerWorktree(ctx, f.Workdir, f.WorktreeRepoPath, f.WorktreeRepoURL, f.WorktreeBranch); err != nil {
+		endError("prepare worktree: " + err.Error())
+		return
+	}
 	native := nativeForTurn(la, f.Workdir)
 	if f.Discussion {
 		ag := protocol.Agent{Type: la.Type, Conn: protocol.Conn{Mode: protocol.ConnModeWS, Native: native}}
@@ -232,7 +248,15 @@ func (r *Runner) execTurn(ctx context.Context, c *wsConn, f protocol.Frame, gate
 		endError("turn canceled")
 		return
 	}
-	_ = c.send(protocol.Frame{Type: protocol.FrameEnd, RequestID: f.RequestID, Kind: protocol.EndKindTurn})
+	var collected []string
+	if f.CollectArtifacts {
+		collected, err = artifacts.Scan(f.Workdir)
+		if err != nil {
+			endError("collect deliverables: " + err.Error())
+			return
+		}
+	}
+	_ = c.send(protocol.Frame{Type: protocol.FrameEnd, RequestID: f.RequestID, Kind: protocol.EndKindTurn, Artifacts: collected})
 }
 
 const sessionApprovalTTL = 30 * time.Minute

@@ -134,7 +134,7 @@ impl ServiceManager {
 }
 
 #[tauri::command]
-fn start_local_service(
+async fn start_local_service(
     app: AppHandle,
     manager: State<'_, ServiceManager>,
     history_storage: Option<String>,
@@ -149,11 +149,14 @@ fn start_local_service(
         claim_filter: None,
         history_storage,
     };
-    spawn_sidecar(&app, &manager, cfg)
+    let manager = manager.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || spawn_sidecar(&app, &manager, cfg))
+        .await
+        .map_err(|e| format!("启动 Sidecar 后台任务失败: {e}"))?
 }
 
 #[tauri::command]
-fn start_remote_runner(
+async fn start_remote_runner(
     app: AppHandle,
     manager: State<'_, ServiceManager>,
     request: RunnerRequest,
@@ -168,12 +171,20 @@ fn start_remote_runner(
         claim_filter: request.claim_filter,
         history_storage: None,
     };
-    spawn_sidecar(&app, &manager, cfg)
+    let manager = manager.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || spawn_sidecar(&app, &manager, cfg))
+        .await
+        .map_err(|e| format!("启动远程 Runner 后台任务失败: {e}"))?
 }
 
 #[tauri::command]
-fn stop_service(manager: State<'_, ServiceManager>) -> Result<(), String> {
-    manager.stop()
+async fn stop_service(manager: State<'_, ServiceManager>) -> Result<(), String> {
+    let manager = manager.inner().clone();
+    // Killing and reaping a child process can block on slow or stuck sidecars.
+    // Keep it off Tauri's UI thread so switching modes and restarting never freeze.
+    tauri::async_runtime::spawn_blocking(move || manager.stop())
+        .await
+        .map_err(|e| format!("停止服务后台任务执行失败: {e}"))?
 }
 
 #[tauri::command]
@@ -234,20 +245,30 @@ fn runner_control_on_socket(sock: &str, payload: &Value) -> Result<Value, String
 }
 
 #[tauri::command]
-fn load_profiles(app: AppHandle) -> Result<Vec<ProfileRecord>, String> {
-    let path = profiles_path(&app)?;
-    if !path.exists() {
-        return Ok(Vec::new());
-    }
-    let raw = fs::read_to_string(&path).map_err(|e| format!("读取连接配置失败: {e}"))?;
-    serde_json::from_str(&raw).map_err(|e| format!("解析连接配置失败: {e}"))
+async fn load_profiles(app: AppHandle) -> Result<Vec<ProfileRecord>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = profiles_path(&app)?;
+        if !path.exists() {
+            return Ok(Vec::new());
+        }
+        let raw = fs::read_to_string(&path).map_err(|e| format!("读取连接配置失败: {e}"))?;
+        serde_json::from_str(&raw).map_err(|e| format!("解析连接配置失败: {e}"))
+    })
+    .await
+    .map_err(|e| format!("读取连接配置后台任务执行失败: {e}"))?
 }
 
 #[tauri::command]
-fn save_profiles(app: AppHandle, profiles: Vec<ProfileRecord>) -> Result<(), String> {
-    let path = profiles_path(&app)?;
-    let raw = serde_json::to_vec_pretty(&profiles).map_err(|e| e.to_string())?;
-    write_private_file(&path, &raw)
+async fn save_profiles(app: AppHandle, profiles: Vec<ProfileRecord>) -> Result<(), String> {
+    // write_private_file calls sync_all(), which may stall for noticeable periods
+    // on slow disks. Persist connection profiles without occupying the WebView thread.
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = profiles_path(&app)?;
+        let raw = serde_json::to_vec_pretty(&profiles).map_err(|e| e.to_string())?;
+        write_private_file(&path, &raw)
+    })
+    .await
+    .map_err(|e| format!("保存连接配置后台任务执行失败: {e}"))?
 }
 
 #[tauri::command]

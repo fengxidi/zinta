@@ -209,3 +209,90 @@ func TestCommandGitLocalRepositoryPath(t *testing.T) {
 		t.Fatalf("local verify ref=%s", got)
 	}
 }
+
+func TestCommandGitPlainLocalDirectoryMode(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "report.csv"), []byte("a,b\n1,2\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	repo := protocol.ProjectRepository{
+		ID: "plain1", Name: "business-files", LocalPath: dir, DefaultBranch: "main", IntegrationBranch: "main",
+	}
+	git := &CommandGit{WorkspaceRoot: t.TempDir()}
+	ctx := context.Background()
+	taskBranch := "project/req1/t1"
+
+	sha, err := git.CreateTaskBranch(ctx, repo, "main", taskBranch)
+	if err != nil || sha != "" {
+		t.Fatalf("plain task branch sha=%q err=%v", sha, err)
+	}
+	info, err := git.InspectBranch(ctx, repo, "main", taskBranch)
+	if err != nil || info.Branch != "" || info.CommitSHA != "" || !strings.Contains(info.DiffSummary, "非 Git") {
+		t.Fatalf("plain inspect=%+v err=%v", info, err)
+	}
+	checks, err := git.RunChecks(ctx, repo, taskBranch)
+	if err != nil || len(checks) != 0 {
+		t.Fatalf("plain checks=%+v err=%v", checks, err)
+	}
+	merge, err := git.MergeBranch(ctx, repo, "main", taskBranch)
+	if err != nil || !merge.Merged || merge.CommitSHA != "" {
+		t.Fatalf("plain merge=%+v err=%v", merge, err)
+	}
+	verify, err := git.CreateVerifyBranch(ctx, repo, "main", "project/req1/verify")
+	if err != nil || verify != "" {
+		t.Fatalf("plain verify=%q err=%v", verify, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "report.csv")); err != nil {
+		t.Fatalf("plain directory file was changed: %v", err)
+	}
+}
+
+func TestCommandGitInitializesEmptyLocalRepositoryBase(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "empty-repo")
+	if out, err := exec.Command("git", "init", "-b", "main", dir).CombinedOutput(); err != nil {
+		t.Fatalf("init empty repo: %v %s", err, out)
+	}
+	repo := protocol.ProjectRepository{
+		ID: "empty-local", Name: "empty", LocalPath: dir, DefaultBranch: "main", IntegrationBranch: "main",
+	}
+	git := &CommandGit{WorkspaceRoot: t.TempDir()}
+	sha, err := git.CreateTaskBranch(context.Background(), repo, "main", "project/req/T1")
+	if err != nil {
+		t.Fatalf("CreateTaskBranch on empty repo: %v", err)
+	}
+	if sha == "" {
+		t.Fatal("empty repository initialization produced no base commit")
+	}
+	base := testGit(t, dir, "rev-parse", "--verify", "refs/heads/main")
+	if base != sha {
+		t.Fatalf("base sha=%q want %q", base, sha)
+	}
+	task := testGit(t, dir, "rev-parse", "--verify", "refs/heads/project/req/T1")
+	if task != sha {
+		t.Fatalf("task branch sha=%q want %q", task, sha)
+	}
+}
+
+func TestCommandGitInitializesEmptyRemoteRepositoryBase(t *testing.T) {
+	bare := filepath.Join(t.TempDir(), "empty-remote.git")
+	if out, err := exec.Command("git", "init", "--bare", bare).CombinedOutput(); err != nil {
+		t.Fatalf("init bare: %v %s", err, out)
+	}
+	repo := protocol.ProjectRepository{
+		ID: "empty-remote", Name: "empty-remote", RemoteURL: bare, DefaultBranch: "main", IntegrationBranch: "main",
+	}
+	git := &CommandGit{WorkspaceRoot: t.TempDir()}
+	sha, err := git.CreateTaskBranch(context.Background(), repo, "main", "project/req/T1")
+	if err != nil {
+		t.Fatalf("CreateTaskBranch on empty remote: %v", err)
+	}
+	if sha == "" {
+		t.Fatal("empty remote initialization produced no base commit")
+	}
+	if got := testGit(t, bare, "rev-parse", "--verify", "refs/heads/main"); got != sha {
+		t.Fatalf("remote main=%q want %q", got, sha)
+	}
+	if got := testGit(t, bare, "rev-parse", "--verify", "refs/heads/project/req/T1"); got != sha {
+		t.Fatalf("remote task branch=%q want %q", got, sha)
+	}
+}

@@ -26,6 +26,13 @@ vi.mock('../store/useAppStore', () => ({
       updatedAt: '2026-12-20T00:00:00.000Z',
     }],
     setTheme: vi.fn(),
+    runningAgentCount: (() => {
+      const ids = new Set(Object.entries(state.conversations)
+      .filter(([, conversation]) => conversation.streaming)
+      .map(([id]) => id))
+      if (state.selectedAgentId && state.streaming) ids.add(state.selectedAgentId)
+      return ids.size
+    })(),
   }),
 }))
 

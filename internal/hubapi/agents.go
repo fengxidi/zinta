@@ -6,8 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"regexp"
 	"strconv"
+	"strings"
+	"unicode/utf8"
 
 	"zinta/internal/adapter"
 	"zinta/internal/auth"
@@ -18,8 +19,21 @@ import (
 // maxBodyBytes caps every JSON request body (design §9.1).
 const maxBodyBytes = 4 << 20
 
-// nameRe is the DNS-1123-style agent name rule (design §9.1).
-var nameRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
+const maxAgentNameRunes = 64
+
+// validateAgentName treats the name as a display name. It permits Unicode,
+// spaces, punctuation, and mixed case; the only structural limits are a
+// non-empty trimmed value and the database column width.
+func validateAgentName(raw string) (string, error) {
+	name := strings.TrimSpace(raw)
+	if name == "" {
+		return "", fmt.Errorf("%w: agent name is required", protocol.ErrBadRequest)
+	}
+	if utf8.RuneCountInString(name) > maxAgentNameRunes {
+		return "", fmt.Errorf("%w: agent name exceeds %d characters", protocol.ErrBadRequest, maxAgentNameRunes)
+	}
+	return name, nil
+}
 
 // readJSON decodes a size-limited JSON body.
 func readJSON(w http.ResponseWriter, r *http.Request, v any) error {
@@ -68,8 +82,9 @@ func (s *Server) handleCreateAgent(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, r, err)
 		return
 	}
-	if !nameRe.MatchString(req.Name) {
-		s.writeErr(w, r, fmt.Errorf("%w: name must match %s", protocol.ErrBadRequest, nameRe))
+	name, err := validateAgentName(req.Name)
+	if err != nil {
+		s.writeErr(w, r, err)
 		return
 	}
 	if len(req.Description) > 2048 {
@@ -135,7 +150,7 @@ func (s *Server) handleCreateAgent(w http.ResponseWriter, r *http.Request) {
 	now := protocol.Now()
 	agent := protocol.Agent{
 		ID:          protocol.NewID("ag"),
-		Name:        req.Name,
+		Name:        name,
 		OwnerID:     u.ID,
 		OwnerName:   u.Name,
 		Type:        req.Type,
@@ -276,11 +291,12 @@ func (s *Server) handlePatchAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.Name != nil {
-		if !nameRe.MatchString(*req.Name) {
-			s.writeErr(w, r, fmt.Errorf("%w: name must match %s", protocol.ErrBadRequest, nameRe))
+		name, err := validateAgentName(*req.Name)
+		if err != nil {
+			s.writeErr(w, r, err)
 			return
 		}
-		agent.Name = *req.Name
+		agent.Name = name
 	}
 	if req.Description != nil {
 		if len(*req.Description) > 2048 {

@@ -11,13 +11,15 @@ import type {
   QuickAgentInput,
   ReadyInfo,
   Session,
+  Turn,
 } from '../types'
 import { HubClient, type UpdateAgentInput } from '../lib/api'
 import { buildNativeConfig, validateQuickAgent } from '../lib/agentPresets'
-import { applyChatEvent } from '../lib/chatEvents'
+import { applyChatEvent, applyChatEvents } from '../lib/chatEvents'
 import { finishTiming } from '../lib/chatTiming'
 import { deleteNativeSession as deleteNativeHistorySession, discoverNativeSessions, loadNativeHistory, newestLocalSessions } from '../lib/nativeHistory'
 import { sendSystemNotification } from '../lib/notifications'
+import { applyLocaleToDocument, initialLocale, LOCALE_STORAGE_KEY, normalizeLocale, type Locale } from '../lib/i18n'
 import {
   applyThemeToDocument,
   customThemeKey,
@@ -54,6 +56,9 @@ interface AgentConversationState {
   messages: ChatMessage[]
   streaming: boolean
   activeTurnId: string | null
+  olderTurnsCursor: string | null
+  hasOlderMessages: boolean
+  loadingOlderMessages: boolean
 }
 
 interface Notice {
@@ -67,6 +72,7 @@ interface AppState {
   serviceState: ServiceState
   error: string | null
   notice: Notice | null
+  locale: Locale
   theme: Theme
   customThemes: CustomThemePreset[]
   page: PageName
@@ -104,6 +110,7 @@ interface AppState {
   openWorkspace: (path: string, worktreePath?: string) => void
   setActiveWorkspacePath: (path: string | null) => void
   setSettingsTab: (tab: SettingsTab) => void
+  setLocale: (locale: Locale) => void
   setTheme: (theme: Theme) => void
   createCustomTheme: (input: CustomThemeInput) => Theme
   updateCustomTheme: (id: string, input: CustomThemeInput) => Theme
@@ -113,6 +120,7 @@ interface AppState {
   selectAgent: (id: string, options?: { keepPage?: boolean }) => Promise<void>
   newSession: () => void
   openSession: (id: string) => Promise<void>
+  loadOlderMessages: () => Promise<void>
   openAgentSession: (agentId: string, sessionId: string) => Promise<void>
   openNativeSession: (session: LocalSessionInfo) => Promise<void>
   deleteSession: (id: string) => Promise<void>
@@ -137,7 +145,116 @@ interface AppState {
 const MODE_KEY = 'zinta.desktop.mode'
 const PROFILE_KEY = 'zinta.desktop.profile'
 const HISTORY_STORAGE_KEY = 'zinta.desktop.historyStorage'
+const HISTORY_REPLAY_FLUSH_MS = 100
+const HISTORY_REPLAY_CONCURRENCY = 4
+const STREAM_EVENT_FLUSH_MS = 50
+// Talks are paged newest-first. Five turns give ten messages per page, matching
+// the chat view's initial "last few messages" window.
+const HISTORY_TURN_PAGE_SIZE = 5
+const TERMINAL_TURN_STATUSES = new Set(['done', 'error', 'canceled', 'timeout'])
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+
+interface HistoryTurnTarget {
+  turnId: string
+  messageId: string
+  terminal: boolean
+}
+
+interface HistoryTurnPlan {
+  messages: ChatMessage[]
+  targets: HistoryTurnTarget[]
+  runningTurn: Turn | null
+}
+
+function isTerminalTurnStatus(status: string): boolean {
+  return TERMINAL_TURN_STATUSES.has(status)
+}
+
+function buildHistoryTurnPlan(turns: Turn[]): HistoryTurnPlan {
+  const ordered = [...turns].reverse().sort((a, b) => a.seq - b.seq)
+  const messages: ChatMessage[] = []
+  const targets: HistoryTurnTarget[] = []
+  for (const turn of ordered) {
+    messages.push({
+      id: newId('u'),
+      role: 'user',
+      content: turn.prompt || turn.promptDigest || '(prompt unavailable)',
+      status: 'done',
+    })
+    const messageId = newId('a')
+    const terminal = isTerminalTurnStatus(turn.status)
+    messages.push({
+      id: messageId,
+      role: 'assistant',
+      content: '',
+      status: terminal ? statusFromTurn(turn.status) : 'streaming',
+      statusText: '加载执行记录中…',
+      turnId: turn.id,
+      startedAt: turn.startedAt || turn.createdAt,
+      ...(terminal && turn.finishedAt ? { finishedAt: turn.finishedAt } : {}),
+    })
+    targets.push({ turnId: turn.id, messageId, terminal })
+  }
+  const runningTurn = ordered.find((turn) => !isTerminalTurnStatus(turn.status)) ?? null
+  return { messages, targets, runningTurn }
+}
+
+async function runHistoryWorkers(
+  targets: HistoryTurnTarget[],
+  worker: (target: HistoryTurnTarget) => Promise<void>,
+  shouldContinue: () => boolean = () => true,
+): Promise<void> {
+  const queue = [...targets]
+  const workers = Math.min(HISTORY_REPLAY_CONCURRENCY, queue.length)
+  await Promise.all(Array.from({ length: workers }, async () => {
+    while (queue.length > 0 && shouldContinue()) {
+      const target = queue.shift()
+      if (!target) return
+      await worker(target)
+    }
+  }))
+}
+
+async function replayHistoryTurn(
+  client: HubClient,
+  target: HistoryTurnTarget,
+  initial: ChatMessage,
+  signal: AbortSignal,
+  onProgress?: (message: ChatMessage) => void,
+): Promise<ChatMessage> {
+  let local: ChatMessage = { ...initial }
+  const pending: Array<Parameters<typeof applyChatEvent>[1]> = []
+  const flush = () => {
+    if (pending.length === 0) return
+    local = applyChatEvents(local, pending.splice(0, pending.length))
+    onProgress?.(local)
+  }
+  try {
+    const end = await client.turnEvents(target.turnId, {
+      onEvent: (event) => {
+        if (signal.aborted) return
+        pending.push(event)
+        if (pending.length >= 100) flush()
+      },
+    }, signal)
+    flush()
+    if (signal.aborted) return local
+    local = finishTiming({
+      ...local,
+      status: end ? statusFromEnd(end.status) : 'done',
+      statusText: undefined,
+    }, local.finishedAt || new Date().toISOString())
+    return local
+  } catch (error) {
+    if (signal.aborted) return local
+    return {
+      ...local,
+      status: 'error',
+      statusText: undefined,
+      content: `${local.content}\n\n${errText(error)}`.trim(),
+    }
+  }
+}
 
 function initialHistoryStorage(): HistoryStorage {
   if (typeof localStorage === 'undefined') return 'sqlite'
@@ -202,6 +319,18 @@ function notificationTitleFor(
 let noticeTimer: ReturnType<typeof setTimeout> | null = null
 
 export const useAppStore = create<AppState>((set, get) => {
+  let sessionLoadAbort: AbortController | null = null
+  let olderLoadAbort: AbortController | null = null
+  let sessionLoadGeneration = 0
+
+  const cancelSessionLoad = () => {
+    sessionLoadAbort?.abort()
+    sessionLoadAbort = null
+    olderLoadAbort?.abort()
+    olderLoadAbort = null
+    sessionLoadGeneration += 1
+  }
+
   const notify = (kind: Notice['kind'], text: string) => {
     set({ notice: { kind, text } })
     if (noticeTimer) clearTimeout(noticeTimer)
@@ -218,10 +347,20 @@ export const useAppStore = create<AppState>((set, get) => {
     const client = clientFor(get())
     if (!client) return
     const page = await client.listSessions(agentId, 50)
-    set((state) => ({
-      sessionsByAgent: { ...state.sessionsByAgent, [agentId]: page.items },
-      ...(state.selectedAgentId === agentId ? { sessions: page.items } : {}),
-    }))
+    set((state) => {
+      const activeSessionId = state.selectedAgentId === agentId
+        ? state.activeSessionId
+        : conversationFor(state, agentId).activeSessionId
+      const existing = state.sessionsByAgent[agentId] ?? []
+      const activeScoped = existing.find((session) => session.id === activeSessionId && session.readOnly)
+      const items = activeScoped && !page.items.some((session) => session.id === activeScoped.id)
+        ? [activeScoped, ...page.items]
+        : page.items
+      return {
+        sessionsByAgent: { ...state.sessionsByAgent, [agentId]: items },
+        ...(state.selectedAgentId === agentId ? { sessions: items } : {}),
+      }
+    })
   }
 
   const nativeRefreshInFlight = new Map<string, Promise<void>>()
@@ -345,6 +484,7 @@ export const useAppStore = create<AppState>((set, get) => {
     serviceState: 'idle',
     error: null,
     notice: null,
+    locale: initialLocale(),
     theme: initialTheme(initialCustomThemes),
     customThemes: initialCustomThemes,
     page: 'chat',
@@ -374,7 +514,9 @@ export const useAppStore = create<AppState>((set, get) => {
     historyStorage: initialHistoryStorage(),
 
     boot: async () => {
-      set({ booted: false, error: null })
+      // Show the shell immediately while connection settings and the Sidecar are prepared.
+      // Startup waits happen in background Tauri tasks, so this state can paint without blocking.
+      set({ booted: true, serviceState: 'starting', error: null })
       if (!isDesktopRuntime()) {
         set({
           booted: true,
@@ -387,7 +529,7 @@ export const useAppStore = create<AppState>((set, get) => {
         const profiles = await loadProfiles()
         const savedMode = (localStorage.getItem(MODE_KEY) as Mode | null) ?? 'local'
         const savedProfile = localStorage.getItem(PROFILE_KEY)
-        set({ profiles, booted: true })
+        set({ profiles })
         if (savedMode === 'remote') {
           const profile = profiles.find((item) => item.id === savedProfile) ?? profiles[0]
           if (profile) {
@@ -523,6 +665,18 @@ export const useAppStore = create<AppState>((set, get) => {
     }),
     setActiveWorkspacePath: (activeWorkspacePath) => set({ activeWorkspacePath }),
     setSettingsTab: (settingsTab) => set({ settingsTab }),
+    setLocale: (locale) => {
+      const next = normalizeLocale(locale)
+      if (typeof window !== 'undefined') {
+        try {
+          window.localStorage.setItem(LOCALE_STORAGE_KEY, next)
+        } catch {
+          // Ignore storage write failures.
+        }
+      }
+      applyLocaleToDocument(next)
+      set({ locale: next })
+    },
     setTheme: (theme) => {
       applyTheme(theme)
     },
@@ -606,6 +760,7 @@ export const useAppStore = create<AppState>((set, get) => {
     },
 
     selectAgent: async (id, options) => {
+      cancelSessionLoad()
       const state = get()
       const conversations = { ...state.conversations }
       if (state.selectedAgentId) {
@@ -640,6 +795,7 @@ export const useAppStore = create<AppState>((set, get) => {
         notify('info', '当前任务仍在运行，请等待完成或先停止。')
         return
       }
+      cancelSessionLoad()
       set((current) => withConversation(current, agentId, emptyConversation()))
     },
 
@@ -652,11 +808,50 @@ export const useAppStore = create<AppState>((set, get) => {
         notify('info', '当前任务仍在运行，请等待完成或先停止。')
         return
       }
+      cancelSessionLoad()
+      const loadAbort = new AbortController()
+      sessionLoadAbort = loadAbort
+      const generation = sessionLoadGeneration
+      const isCurrentLoad = () => (
+        generation === sessionLoadGeneration
+        && !loadAbort.signal.aborted
+        && get().selectedAgentId === agentId
+      )
+      let flushTimer: ReturnType<typeof setTimeout> | null = null
+      const pending = new Map<string, ChatMessage>()
+      const flushPending = () => {
+        if (flushTimer) {
+          clearTimeout(flushTimer)
+          flushTimer = null
+        }
+        if (pending.size === 0) return
+        if (!isCurrentLoad()) {
+          pending.clear()
+          return
+        }
+        const snapshot = new Map(pending)
+        pending.clear()
+        set((current) => {
+          const conversation = conversationFor(current, agentId)
+          if (conversation.activeSessionId !== id) return {}
+          let changed = false
+          const messages = conversation.messages.map((message) => {
+            const next = snapshot.get(message.id)
+            if (!next) return message
+            changed = true
+            return next
+          })
+          if (!changed) return {}
+          return withConversation(current, agentId, { ...conversation, messages })
+        })
+      }
+      const queueMessage = (message: ChatMessage) => {
+        pending.set(message.id, message)
+        if (!flushTimer) flushTimer = setTimeout(flushPending, HISTORY_REPLAY_FLUSH_MS)
+      }
       set((current) => withConversation(current, agentId, {
+        ...emptyConversation(),
         activeSessionId: id,
-        messages: [],
-        streaming: false,
-        activeTurnId: null,
       }))
       try {
         const session = state.sessionsByAgent[agentId]?.find((item) => item.id === id)
@@ -665,71 +860,50 @@ export const useAppStore = create<AppState>((set, get) => {
         if (session?.nativeHistory && session.nativeSessionId && agent) {
           try {
             const messages = await loadNativeHistory(agent, session.nativeSessionId)
+            if (!isCurrentLoad()) return
             set((current) => withConversation(current, agentId, {
+              ...emptyConversation(),
               activeSessionId: id,
               messages,
-              streaming: false,
-              activeTurnId: null,
             }))
             return
           } catch (error) {
+            if (!isCurrentLoad()) return
             notify('info', `未能回放 Agent 原生历史，已改用本地记录：${errText(error)}`)
           }
         }
-        const page = await client.listTurns(id, 100)
-        const turns = [...page.items].reverse().sort((a, b) => a.seq - b.seq)
-        const messages: ChatMessage[] = []
-        const targets: Array<{ turnId: string; messageId: string; terminal: boolean }> = []
-        for (const turn of turns) {
-          messages.push({
-            id: newId('u'),
-            role: 'user',
-            content: turn.promptDigest || '(prompt digest unavailable)',
-            status: 'done',
-          })
-          const messageId = newId('a')
-          const terminal = ['done', 'error', 'canceled', 'timeout'].includes(turn.status)
-          messages.push({
-            id: messageId,
-            role: 'assistant',
-            content: '',
-            status: terminal ? statusFromTurn(turn.status) : 'streaming',
-            turnId: turn.id,
-            startedAt: turn.startedAt || turn.createdAt,
-            ...(terminal && turn.finishedAt ? { finishedAt: turn.finishedAt } : {}),
-          })
-          targets.push({ turnId: turn.id, messageId, terminal })
-        }
-        const runningTurn = turns.find((turn) => !['done', 'error', 'canceled', 'timeout'].includes(turn.status))
+        const page = await client.listTurns(id, HISTORY_TURN_PAGE_SIZE, '')
+        if (!isCurrentLoad()) return
+        const { messages, targets, runningTurn } = buildHistoryTurnPlan(page.items)
+        const messageById = new Map(messages.map((message) => [message.id, message]))
         set((current) => withConversation(current, agentId, {
+          ...emptyConversation(),
           activeSessionId: id,
           messages,
           streaming: Boolean(runningTurn),
           activeTurnId: runningTurn?.id ?? null,
+          olderTurnsCursor: page.nextCursor || null,
+          hasOlderMessages: Boolean(page.nextCursor),
         }))
-        for (const target of targets) {
-          try {
-            const end = await client.turnEvents(target.turnId, {
-              onEvent: (event) => {
-                updateMessage(set, target.messageId, (message) => applyChatEvent(message, event), agentId)
-              },
-            })
-            updateMessage(set, target.messageId, (message) => finishTiming({
-              ...message,
-              status: end ? statusFromEnd(end.status) : 'done',
-              statusText: undefined,
-            }, message.finishedAt || new Date().toISOString()), agentId)
-          } catch (error) {
-            updateMessage(set, target.messageId, (message) => ({
-              ...message,
-              status: 'error',
-              content: `${message.content}\n\n${errText(error)}`.trim(),
-            }), agentId)
-          }
+
+        await runHistoryWorkers(targets, async (target) => {
+          if (!isCurrentLoad()) return
+          const initial = messageById.get(target.messageId)
+          if (!initial) return
+          const result = await replayHistoryTurn(
+            client,
+            target,
+            initial,
+            loadAbort.signal,
+            target.terminal ? undefined : queueMessage,
+          )
+          if (!isCurrentLoad()) return
+          queueMessage(result)
           if (runningTurn?.id === target.turnId) {
+            flushPending()
             set((current) => {
               const conversation = conversationFor(current, agentId)
-              if (conversation.activeTurnId !== target.turnId) return {}
+              if (conversation.activeSessionId !== id || conversation.activeTurnId !== target.turnId) return {}
               return withConversation(current, agentId, {
                 ...conversation,
                 streaming: false,
@@ -737,14 +911,88 @@ export const useAppStore = create<AppState>((set, get) => {
               })
             })
           }
-        }
+        }, isCurrentLoad)
+        if (!isCurrentLoad()) return
+        flushPending()
       } catch (error) {
+        if (!isCurrentLoad()) return
         notify('error', errText(error))
         throw error
+      } finally {
+        if (flushTimer) clearTimeout(flushTimer)
+        if (sessionLoadAbort === loadAbort) sessionLoadAbort = null
+      }
+    },
+
+    loadOlderMessages: async () => {
+      const state = get()
+      const agentId = state.selectedAgentId
+      if (!agentId) return
+      const conversation = conversationFor(state, agentId)
+      const sessionId = conversation.activeSessionId
+      const cursor = conversation.olderTurnsCursor
+      if (!sessionId || !cursor || !conversation.hasOlderMessages || conversation.loadingOlderMessages) return
+      const client = clientFor(state)
+      if (!client) return
+      const generation = sessionLoadGeneration
+      olderLoadAbort?.abort()
+      const loadAbort = new AbortController()
+      olderLoadAbort = loadAbort
+      const isCurrentLoad = () => (
+        generation === sessionLoadGeneration
+        && !loadAbort.signal.aborted
+        && get().selectedAgentId === agentId
+        && conversationFor(get(), agentId).activeSessionId === sessionId
+      )
+      set((current) => {
+        const existing = conversationFor(current, agentId)
+        if (existing.activeSessionId !== sessionId) return {}
+        return withConversation(current, agentId, { ...existing, loadingOlderMessages: true })
+      })
+      try {
+        const page = await client.listTurns(sessionId, HISTORY_TURN_PAGE_SIZE, cursor)
+        if (!isCurrentLoad()) return
+        const { messages: loadedMessages, targets } = buildHistoryTurnPlan(page.items)
+        const messageById = new Map(loadedMessages.map((message) => [message.id, message]))
+        const loadedById = new Map(loadedMessages.map((message) => [message.id, message]))
+        await runHistoryWorkers(targets, async (target) => {
+          if (!isCurrentLoad()) return
+          const initial = messageById.get(target.messageId)
+          if (!initial) return
+          const result = await replayHistoryTurn(client, target, initial, loadAbort.signal)
+          if (!isCurrentLoad()) return
+          loadedById.set(target.messageId, result)
+        }, isCurrentLoad)
+        if (!isCurrentLoad()) return
+        const loaded = loadedMessages.map((message) => loadedById.get(message.id) ?? message)
+        set((current) => {
+          const existing = conversationFor(current, agentId)
+          if (existing.activeSessionId !== sessionId) return {}
+          const existingIds = new Set(existing.messages.map((message) => message.id))
+          const older = loaded.filter((message) => !existingIds.has(message.id))
+          return withConversation(current, agentId, {
+            ...existing,
+            messages: [...older, ...existing.messages],
+            olderTurnsCursor: page.nextCursor || null,
+            hasOlderMessages: Boolean(page.nextCursor),
+            loadingOlderMessages: false,
+          })
+        })
+      } catch (error) {
+        if (!isCurrentLoad()) return
+        set((current) => {
+          const existing = conversationFor(current, agentId)
+          if (existing.activeSessionId !== sessionId) return {}
+          return withConversation(current, agentId, { ...existing, loadingOlderMessages: false })
+        })
+        notify('error', `加载更早消息失败：${errText(error)}`)
+      } finally {
+        if (olderLoadAbort === loadAbort) olderLoadAbort = null
       }
     },
 
     openAgentSession: async (agentId, sessionId) => {
+      cancelSessionLoad()
       const state = get()
       const conversations = { ...state.conversations }
       if (state.selectedAgentId) {
@@ -761,7 +1009,26 @@ export const useAppStore = create<AppState>((set, get) => {
         activeTurnId: null,
         page: 'chat',
       })
-      await refreshSessions(agentId)
+      const current = get()
+      const client = clientFor(current)
+      const needsMetadata = Boolean(client && !(current.sessionsByAgent[agentId] ?? []).some((session) => session.id === sessionId))
+      const [, fetchedSession] = await Promise.all([
+        refreshSessions(agentId).catch(() => undefined),
+        needsMetadata && client ? client.getSession(sessionId).catch(() => null) : Promise.resolve(null),
+      ])
+      if (fetchedSession) {
+        const scoped = { ...fetchedSession, readOnly: true }
+        set((latest) => {
+          const existing = latest.sessionsByAgent[agentId] ?? []
+          if (existing.some((item) => item.id === sessionId)) return {}
+          const items = [scoped, ...existing]
+          return {
+            sessionsByAgent: { ...latest.sessionsByAgent, [agentId]: items },
+            ...(latest.selectedAgentId === agentId ? { sessions: items } : {}),
+          }
+        })
+      }
+      if (get().selectedAgentId !== agentId) return
       await get().openSession(sessionId)
     },
 
@@ -958,6 +1225,27 @@ export const useAppStore = create<AppState>((set, get) => {
         })
       })
 
+      const pendingEvents: Array<Parameters<typeof applyChatEvent>[1]> = []
+      let flushTimer: ReturnType<typeof setTimeout> | null = null
+      const flushEvents = () => {
+        if (flushTimer) {
+          clearTimeout(flushTimer)
+          flushTimer = null
+        }
+        if (pendingEvents.length === 0) return
+        const events = pendingEvents.splice(0, pendingEvents.length)
+        updateMessage(
+          set,
+          assistantId,
+          (message) => applyChatEvents(message, events),
+          agentId,
+        )
+      }
+      const queueEvent = (event: Parameters<typeof applyChatEvent>[1]) => {
+        pendingEvents.push(event)
+        if (!flushTimer) flushTimer = setTimeout(flushEvents, STREAM_EVENT_FLUSH_MS)
+      }
+
       try {
         const handlers = {
           onMeta: (meta: { turnId: string; sessionId: string }) => {
@@ -984,12 +1272,13 @@ export const useAppStore = create<AppState>((set, get) => {
                 )
               }
             }
-            updateMessage(set, assistantId, (message) => applyChatEvent(message, event), agentId)
+            queueEvent(event)
           },
         }
         const result = activeSessionId
           ? await client.streamSessionMessage(activeSessionId, text, handlers, undefined, attachments)
           : await client.streamAgentMessage(agentId, text, null, handlers, undefined, attachments)
+        flushEvents()
         const status = statusFromEnd(result.end.status)
         updateMessage(set, assistantId, (message) => finishTiming({
           ...message,
@@ -1022,6 +1311,7 @@ export const useAppStore = create<AppState>((set, get) => {
           }
         }
       } catch (error) {
+        flushEvents()
         updateMessage(set, assistantId, (message) => finishTiming({
           ...message,
           status: 'error',
@@ -1034,6 +1324,7 @@ export const useAppStore = create<AppState>((set, get) => {
           sendSystemNotification(`${agentName} · 回复失败`, `${sessionTitle} · ${errText(error)}`, 'error')
         }
       } finally {
+        if (flushTimer) clearTimeout(flushTimer)
         set((current) => {
           const conversation = conversationFor(current, agentId)
           if (!conversation.streaming) return {}
@@ -1339,15 +1630,23 @@ function emptyConversation(): AgentConversationState {
     messages: [],
     streaming: false,
     activeTurnId: null,
+    olderTurnsCursor: null,
+    hasOlderMessages: false,
+    loadingOlderMessages: false,
   }
 }
 
 function currentConversation(state: AppState): AgentConversationState {
+  const stored = state.selectedAgentId ? state.conversations[state.selectedAgentId] : undefined
   return {
+    ...emptyConversation(),
+    ...stored,
     activeSessionId: state.activeSessionId,
     messages: state.messages,
     streaming: state.streaming,
     activeTurnId: state.activeTurnId,
+    // Switching away cancels any in-flight older-page load.
+    loadingOlderMessages: false,
   }
 }
 
@@ -1408,6 +1707,44 @@ function statusFromTurn(status: string): ChatMessage['status'] {
   if (status === 'timeout') return 'timeout'
   if (status === 'error') return 'error'
   return 'streaming'
+}
+
+function runningAgentIds(
+  state: Pick<AppState, 'conversations' | 'selectedAgentId' | 'streaming'>,
+): string[] {
+  const ids = new Set<string>()
+  for (const [id, conversation] of Object.entries(state.conversations)) {
+    if (conversation.streaming) ids.add(id)
+  }
+  if (state.selectedAgentId && state.streaming) ids.add(state.selectedAgentId)
+  return [...ids].sort()
+}
+
+export function selectRunningAgentCount(
+  state: Pick<AppState, 'conversations' | 'selectedAgentId' | 'streaming'>,
+): number {
+  return runningAgentIds(state).length
+}
+
+export function selectRunningAgentIds(
+  state: Pick<AppState, 'conversations' | 'selectedAgentId' | 'streaming'>,
+): string {
+  return runningAgentIds(state).join('\n')
+}
+
+/** Stable, lightweight projection used by the always-mounted workspace view. */
+export function selectRunningAgentSessions(
+  state: Pick<AppState, 'activeSessionId' | 'conversations' | 'selectedAgentId' | 'streaming'>,
+): string {
+  const sessions = new Map<string, string>()
+  for (const [id, conversation] of Object.entries(state.conversations)) {
+    if (!conversation.streaming) continue
+    sessions.set(id, conversation.activeSessionId ?? (id === state.selectedAgentId ? state.activeSessionId ?? '' : ''))
+  }
+  if (state.selectedAgentId && state.streaming && !sessions.has(state.selectedAgentId)) {
+    sessions.set(state.selectedAgentId, state.activeSessionId ?? '')
+  }
+  return JSON.stringify([...sessions.entries()].sort(([left], [right]) => left.localeCompare(right)))
 }
 
 

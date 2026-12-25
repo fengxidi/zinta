@@ -61,6 +61,16 @@ fn git(path: &Path, args: &[&str]) -> Result<std::process::Output, String> {
         .map_err(|e| format!("执行 git {} 失败: {e}", args.join(" ")))
 }
 
+async fn blocking<T, F>(operation: F) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, String> + Send + 'static,
+{
+    tauri::async_runtime::spawn_blocking(operation)
+        .await
+        .map_err(|error| format!("Checkpoint 后台任务执行失败: {error}"))?
+}
+
 fn safe_relative(path: &str) -> Result<PathBuf, String> {
     let value = Path::new(path);
     if value.is_absolute() {
@@ -124,7 +134,15 @@ fn read_file_base64(path: &Path) -> Result<Option<String>, String> {
 }
 
 #[tauri::command]
-pub fn git_checkpoint_capture(
+pub async fn git_checkpoint_capture(
+    app: AppHandle,
+    worktree_path: String,
+    checkpoint_id: String,
+) -> Result<CheckpointCapture, String> {
+    blocking(move || git_checkpoint_capture_impl(app, worktree_path, checkpoint_id)).await
+}
+
+fn git_checkpoint_capture_impl(
     app: AppHandle,
     worktree_path: String,
     checkpoint_id: String,
@@ -171,7 +189,15 @@ fn capture_record(worktree_path: &str) -> Result<CheckpointRecord, String> {
 }
 
 #[tauri::command]
-pub fn git_checkpoint_restore(
+pub async fn git_checkpoint_restore(
+    app: AppHandle,
+    checkpoint_id: String,
+    paths: Vec<String>,
+) -> Result<CheckpointRestore, String> {
+    blocking(move || git_checkpoint_restore_impl(app, checkpoint_id, paths)).await
+}
+
+fn git_checkpoint_restore_impl(
     app: AppHandle,
     checkpoint_id: String,
     paths: Vec<String>,

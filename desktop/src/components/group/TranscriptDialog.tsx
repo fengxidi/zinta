@@ -35,7 +35,7 @@ export function TranscriptDialog({ client, execution, discussion, onClose }: { c
       } while (cursor && !cursors.has(cursor))
       turns.sort((a, b) => a.seq - b.seq)
       setMessages(turns.flatMap(turn => [
-        { id: turn.id + '-input', role: 'user' as const, content: inputs.get(turn.id) || turn.promptDigest },
+        { id: turn.id + '-input', role: 'user' as const, content: inputs.get(turn.id) || turn.prompt || turn.promptDigest },
         { id: turn.id, role: 'assistant' as const, content: '', turnId: turn.id },
       ]))
       await Promise.all(turns.map(async turn => {

@@ -671,7 +671,16 @@ pub async fn git_workspace_open(repo_path: String) -> Result<GitWorkspace, Strin
 }
 
 #[tauri::command]
-pub fn git_worktree_create(
+pub async fn git_worktree_create(
+    app: AppHandle,
+    repo_path: String,
+    branch: String,
+    base: Option<String>,
+) -> Result<GitWorktree, String> {
+    blocking(move || git_worktree_create_impl(app, repo_path, branch, base)).await
+}
+
+fn git_worktree_create_impl(
     app: AppHandle,
     repo_path: String,
     branch: String,
@@ -715,7 +724,11 @@ pub fn git_worktree_create(
 }
 
 #[tauri::command]
-pub fn git_worktree_remove(path: String, force: bool) -> Result<(), String> {
+pub async fn git_worktree_remove(path: String, force: bool) -> Result<(), String> {
+    blocking(move || git_worktree_remove_impl(path, force)).await
+}
+
+fn git_worktree_remove_impl(path: String, force: bool) -> Result<(), String> {
     let target = fs::canonicalize(&path).map_err(|e| format!("无法访问 Worktree {}: {e}", path))?;
     let list = ensure_success(
         command_output(&target, &["worktree", "list", "--porcelain"])?,
@@ -1057,7 +1070,14 @@ pub async fn project_read_file(
 }
 
 #[tauri::command]
-pub fn git_merge_into(source_path: String, target_path: String) -> Result<GitMergeResult, String> {
+pub async fn git_merge_into(
+    source_path: String,
+    target_path: String,
+) -> Result<GitMergeResult, String> {
+    blocking(move || git_merge_into_impl(source_path, target_path)).await
+}
+
+fn git_merge_into_impl(source_path: String, target_path: String) -> Result<GitMergeResult, String> {
     let source = canonical_repo(&source_path)?;
     let target = canonical_repo(&target_path)?;
     let target_status = ensure_success(
@@ -1118,7 +1138,11 @@ pub fn git_merge_into(source_path: String, target_path: String) -> Result<GitMer
 }
 
 #[tauri::command]
-pub fn git_merge_abort(target_path: String) -> Result<(), String> {
+pub async fn git_merge_abort(target_path: String) -> Result<(), String> {
+    blocking(move || git_merge_abort_impl(target_path)).await
+}
+
+fn git_merge_abort_impl(target_path: String) -> Result<(), String> {
     let target = canonical_repo(&target_path)?;
     ensure_success(command_output(&target, &["merge", "--abort"])?, "中止合并")?;
     Ok(())
@@ -1258,7 +1282,7 @@ mod tests {
         git(&linked, &["add", "README.md"]);
         git(&linked, &["commit", "-m", "feature change"]);
 
-        let merged = git_merge_into(linked_text, root.to_string_lossy().into_owned()).unwrap();
+        let merged = git_merge_into_impl(linked_text, root.to_string_lossy().into_owned()).unwrap();
         assert!(merged.ok);
         assert_eq!(
             std::fs::read_to_string(root.join("README.md")).unwrap(),

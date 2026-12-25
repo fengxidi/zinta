@@ -72,18 +72,22 @@ type Frame struct {
 	Caps          *HubCapabilities `json:"caps,omitempty"`
 
 	// execute / check / cancel
-	Discussion      bool         `json:"discussion,omitempty"`
-	RequestID       string       `json:"requestId,omitempty"`
-	AgentName       string       `json:"agentName,omitempty"`
-	SessionID       string       `json:"sessionId,omitempty"`
-	Prompt          string       `json:"prompt,omitempty"`
-	Attachments     []Attachment `json:"attachments,omitempty"`
-	NativeSessionID string       `json:"nativeSessionId,omitempty"`
-	Workdir         string       `json:"workdir,omitempty"`
-	MCPURL          string       `json:"mcpUrl,omitempty"`
-	MCPToken        string       `json:"mcpToken,omitempty"`
-	MCPAgentID      string       `json:"mcpAgentId,omitempty"`
-	DeadlineAt      *time.Time   `json:"deadlineAt,omitempty"`
+	Discussion       bool         `json:"discussion,omitempty"`
+	RequestID        string       `json:"requestId,omitempty"`
+	AgentName        string       `json:"agentName,omitempty"`
+	SessionID        string       `json:"sessionId,omitempty"`
+	Prompt           string       `json:"prompt,omitempty"`
+	Attachments      []Attachment `json:"attachments,omitempty"`
+	NativeSessionID  string       `json:"nativeSessionId,omitempty"`
+	Workdir          string       `json:"workdir,omitempty"`
+	WorktreeRepoURL  string       `json:"worktreeRepoUrl,omitempty"`
+	WorktreeRepoPath string       `json:"worktreeRepoPath,omitempty"`
+	WorktreeBranch   string       `json:"worktreeBranch,omitempty"`
+	CollectArtifacts bool         `json:"collectArtifacts,omitempty"`
+	MCPURL           string       `json:"mcpUrl,omitempty"`
+	MCPToken         string       `json:"mcpToken,omitempty"`
+	MCPAgentID       string       `json:"mcpAgentId,omitempty"`
+	DeadlineAt       *time.Time   `json:"deadlineAt,omitempty"`
 
 	// event
 	Event *Event `json:"event,omitempty"`
@@ -94,8 +98,9 @@ type Frame struct {
 	ApprovalScope    string           `json:"approvalScope,omitempty"`
 
 	// end: kind is "turn_end" on success, "error" otherwise
-	Kind    string `json:"kind,omitempty"`
-	Message string `json:"message,omitempty"`
+	Kind      string   `json:"kind,omitempty"`
+	Message   string   `json:"message,omitempty"`
+	Artifacts []string `json:"artifacts,omitempty"`
 
 	// check_result
 	OK     *bool  `json:"ok,omitempty"`

@@ -1,5 +1,7 @@
 import { useAppStore } from '../store/useAppStore'
+import { useShallow } from 'zustand/react/shallow'
 import { Icon, type IconName } from './Icon'
+import { translate, type I18nKey } from '../lib/i18n'
 
 interface SidebarProps {
   collapsed: boolean
@@ -8,16 +10,17 @@ interface SidebarProps {
 }
 
 const navItems = [
-  { id: 'chat', label: '对话', icon: 'chat' },
-  { id: 'groups', label: '群聊', icon: 'agents' },
-  { id: 'projects', label: '项目组', icon: 'workspace' },
-  { id: 'compare', label: '并行对比', icon: 'compare' },
-  { id: 'workspace', label: '工作区', icon: 'workspace' },
-  { id: 'agents', label: 'Agents', icon: 'agents' },
-] as const satisfies ReadonlyArray<{ id: string; label: string; icon: IconName }>
+  { id: 'chat', labelKey: 'sidebar.nav.chat', icon: 'chat' },
+  { id: 'groups', labelKey: 'sidebar.nav.groups', icon: 'agents' },
+  { id: 'projects', labelKey: 'sidebar.nav.projects', icon: 'workspace' },
+  { id: 'compare', labelKey: 'sidebar.nav.compare', icon: 'compare' },
+  { id: 'workspace', labelKey: 'sidebar.nav.workspace', icon: 'workspace' },
+  { id: 'agents', labelKey: 'sidebar.nav.agents', icon: 'agents' },
+] as const satisfies ReadonlyArray<{ id: string; labelKey: I18nKey; icon: IconName }>
 
 export function Sidebar({ collapsed, onToggleCollapsed, onConnectRemote }: SidebarProps) {
   const {
+    locale = 'zh-CN',
     mode,
     serviceState,
     page,
@@ -28,11 +31,23 @@ export function Sidebar({ collapsed, onToggleCollapsed, onConnectRemote }: Sideb
     setPage,
     activateLocal,
     activateRemote,
-  } = useAppStore()
+  } = useAppStore(useShallow((state) => ({
+    locale: state.locale,
+    mode: state.mode,
+    serviceState: state.serviceState,
+    page: state.page,
+    agents: state.agents,
+    profiles: state.profiles,
+    activeProfileId: state.activeProfileId,
+    error: state.error,
+    setPage: state.setPage,
+    activateLocal: state.activateLocal,
+    activateRemote: state.activateRemote,
+  })))
 
   const statusText = serviceState === 'ready'
-    ? mode === 'local' ? '本地服务在线' : '远程 Hub 已连接'
-    : serviceState === 'starting' ? '正在连接…' : '未连接'
+    ? mode === 'local' ? translate(locale, 'sidebar.status.localOnline') : translate(locale, 'sidebar.status.remoteOnline')
+    : serviceState === 'starting' ? translate(locale, 'sidebar.status.connecting') : translate(locale, 'sidebar.status.offline')
 
   return (
     <aside className="sidebar">
@@ -40,13 +55,13 @@ export function Sidebar({ collapsed, onToggleCollapsed, onConnectRemote }: Sideb
         <div className="brand-mark"><span>Z</span></div>
         <div>
           <strong>Zinta</strong>
-          <span>CONTROL PLANE</span>
+          <span>{translate(locale, 'brand.subtitle')}</span>
         </div>
       </div>
 
       <div className="mode-card">
         <div className="mode-card-head">
-          <span>WORKSPACE</span>
+          <span>{translate(locale, 'sidebar.env')}</span>
           <span className={`mode-led ${serviceState}`} />
         </div>
         <div className="mode-row">
@@ -59,7 +74,7 @@ export function Sidebar({ collapsed, onToggleCollapsed, onConnectRemote }: Sideb
             onClick={() => activateLocal().catch(() => undefined)}
             disabled={serviceState === 'starting'}
           >
-            本地模式
+            {translate(locale, 'sidebar.mode.local')}
           </button>
           <button
             className={mode === 'remote' ? 'active' : ''}
@@ -79,24 +94,27 @@ export function Sidebar({ collapsed, onToggleCollapsed, onConnectRemote }: Sideb
               void activateRemote(profile).catch(() => undefined)
             }}
           >
-            远程模式
+            {translate(locale, 'sidebar.mode.remote')}
           </button>
         </div>
       </div>
 
       <nav className="nav-list">
-        {navItems.map((item) => (
-          <button
-            key={item.id}
-            className={page === item.id ? 'active' : ''}
-            onClick={() => setPage(item.id)}
-            title={item.label}
-          >
-            <span className="nav-icon"><Icon name={item.icon} size={17} /></span>
-            {item.label}
-            {item.id === 'agents' && agents.length > 0 && <span className="nav-count">{agents.length}</span>}
-          </button>
-        ))}
+        {navItems.map((item) => {
+          const label = translate(locale, item.labelKey)
+          return (
+            <button
+              key={item.id}
+              className={page === item.id ? 'active' : ''}
+              onClick={() => setPage(item.id)}
+              title={label}
+            >
+              <span className="nav-icon"><Icon name={item.icon} size={17} /></span>
+              {label}
+              {item.id === 'agents' && agents.length > 0 && <span className="nav-count">{agents.length}</span>}
+            </button>
+          )
+        })}
       </nav>
 
       <div className="sidebar-utility">
@@ -104,32 +122,32 @@ export function Sidebar({ collapsed, onToggleCollapsed, onConnectRemote }: Sideb
           className={page === 'settings' ? 'active' : ''}
           type="button"
           onClick={() => setPage('settings')}
-          title="设置"
+          title={translate(locale, 'sidebar.nav.settings')}
         >
           <span className="nav-icon"><Icon name="settings" size={17} /></span>
-          <span>设置</span>
+          <span>{translate(locale, 'sidebar.nav.settings')}</span>
         </button>
       </div>
 
       {(error || serviceState === 'error') && (
         <div className="sidebar-error" title={error || undefined}>
-          {error || '服务连接失败'}
+          {error || translate(locale, 'sidebar.errorFallback')}
         </div>
       )}
       <div className="sidebar-footer">
         <span className={`status-dot ${serviceState === 'ready' ? 'online' : serviceState === 'error' ? 'error' : ''}`} />
-        <span>{mode === 'local' ? 'Loopback · 127.0.0.1' : 'Remote · Bearer auth'}</span>
+        <span>{mode === 'local' ? translate(locale, 'sidebar.footer.local') : translate(locale, 'sidebar.footer.remote')}</span>
         <code>v0.1</code>
       </div>
       <button
         className="sidebar-collapse-toggle"
         type="button"
         onClick={onToggleCollapsed}
-        title={collapsed ? '展开左侧功能栏' : '收起左侧功能栏'}
-        aria-label={collapsed ? '展开左侧功能栏' : '收起左侧功能栏'}
+        title={collapsed ? translate(locale, 'sidebar.expandTitle') : translate(locale, 'sidebar.collapseTitle')}
+        aria-label={collapsed ? translate(locale, 'sidebar.expandTitle') : translate(locale, 'sidebar.collapseTitle')}
       >
         <Icon name="chevron-right" size={15} className={collapsed ? '' : 'rotate-180'} />
-        <span>{collapsed ? '展开功能栏' : '收起功能栏'}</span>
+        <span>{collapsed ? translate(locale, 'sidebar.expand') : translate(locale, 'sidebar.collapse')}</span>
       </button>
     </aside>
   )

@@ -28,8 +28,9 @@ type waiter struct {
 }
 
 type endInfo struct {
-	kind    string // turn_end | error
-	message string
+	kind      string // turn_end | error
+	message   string
+	artifacts []string
 }
 
 // finish closes the event channel exactly once and publishes the outcome.
@@ -80,22 +81,27 @@ type Stream struct {
 
 // EndResult is the runner-reported termination of a turn.
 type EndResult struct {
-	Kind    string // turn_end | error
-	Message string
+	Kind      string // turn_end | error
+	Message   string
+	Artifacts []string
 }
 
 // ExecuteOptions controls optional per-turn behavior on the runner channel.
 type ExecuteOptions struct {
-	Discussion  bool
-	Workdir     string
-	Attachments []protocol.Attachment
+	Discussion       bool
+	Workdir          string
+	WorktreeRepoURL  string
+	WorktreeRepoPath string
+	WorktreeBranch   string
+	CollectArtifacts bool
+	Attachments      []protocol.Attachment
 }
 
 // Wait blocks until the turn terminates (runner end frame, runner loss or a
 // hub-side forced termination).
 func (s *Stream) Wait() EndResult {
 	info := <-s.w.endCh
-	return EndResult{Kind: info.kind, Message: info.message}
+	return EndResult{Kind: info.kind, Message: info.message, Artifacts: append([]string(nil), info.artifacts...)}
 }
 
 // Approve sends the user's decision for one pending approval back to the
@@ -174,16 +180,20 @@ func (h *Hub) ExecuteWithOptions(ctx context.Context, ag protocol.Agent, session
 
 	deadline := protocol.Now().Add(timeout)
 	f := protocol.Frame{
-		Discussion:      pure,
-		Type:            protocol.FrameExecute,
-		RequestID:       reqID,
-		AgentName:       ag.Name,
-		SessionID:       sessionID,
-		Prompt:          prompt,
-		Attachments:     opts.Attachments,
-		NativeSessionID: nativeSession,
-		Workdir:         opts.Workdir,
-		DeadlineAt:      &deadline,
+		Discussion:       pure,
+		Type:             protocol.FrameExecute,
+		RequestID:        reqID,
+		AgentName:        ag.Name,
+		SessionID:        sessionID,
+		Prompt:           prompt,
+		Attachments:      opts.Attachments,
+		NativeSessionID:  nativeSession,
+		Workdir:          opts.Workdir,
+		WorktreeRepoURL:  opts.WorktreeRepoURL,
+		WorktreeRepoPath: opts.WorktreeRepoPath,
+		WorktreeBranch:   opts.WorktreeBranch,
+		CollectArtifacts: opts.CollectArtifacts,
+		DeadlineAt:       &deadline,
 	}
 	if pure {
 		f.Workdir = ""

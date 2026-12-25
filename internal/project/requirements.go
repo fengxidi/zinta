@@ -9,8 +9,11 @@ import (
 	"zinta/internal/protocol"
 )
 
+const maxSolutionDocumentBytes = 64 << 10
+
 const (
 	stageClarification  = "[PROJECT_STAGE:clarification]"
+	stageSolution       = "[PROJECT_STAGE:solution]"
 	stagePlan           = "[PROJECT_STAGE:plan]"
 	stageReworkPlan     = "[PROJECT_STAGE:rework-plan]"
 	stageDeveloper      = "[PROJECT_STAGE:developer]"
@@ -58,6 +61,7 @@ func (s *Service) StartRequirement(ctx context.Context, user protocol.User, grou
 		IdempotencyKey: idempotencyKey, RequestHash: hashRequirement(group.ID, prompt),
 		Title: truncateRunes(firstLine(prompt), 120), OriginalPrompt: prompt,
 		Status: protocol.RequirementStatusClarifying, Phase: protocol.ProjectPhaseLeaderDiscussion,
+		Tasks: []protocol.ProjectTask{}, Reviews: []protocol.ProjectReview{}, Deployments: []protocol.ProjectDeployment{},
 		Version: 1, LeaderAgentID: leaderID, LastProgressAt: now, CreatedAt: now, UpdatedAt: now,
 	}
 	s.appendMessage(&req, protocol.ProjectRoleUser, user.ID, protocol.ProjectRoleLeader, leaderID, "", prompt)
@@ -100,7 +104,7 @@ func (s *Service) SendUserMessage(ctx context.Context, user protocol.User, requi
 		s.mu.Unlock()
 		return req, err
 	}
-	if req.Terminal() || req.LeaderTurnID != "" {
+	if req.Terminal() {
 		s.mu.Unlock()
 		return req, fmt.Errorf("%w: requirement is not waiting for discussion", protocol.ErrConflict)
 	}
@@ -111,9 +115,11 @@ func (s *Service) SendUserMessage(ctx context.Context, user protocol.User, requi
 	s.appendMessage(&req, protocol.ProjectRoleUser, user.ID, protocol.ProjectRoleLeader, req.LeaderAgentID, "", content)
 	req.Status = protocol.RequirementStatusClarifying
 	req.Phase = protocol.ProjectPhaseLeaderDiscussion
-	if err := s.startLeaderTurnLocked(ctx, &req, group, stageClarification, ""); err != nil {
-		s.mu.Unlock()
-		return req, err
+	if req.LeaderTurnID == "" {
+		if err := s.startLeaderTurnLocked(ctx, &req, group, stageClarification, ""); err != nil {
+			s.mu.Unlock()
+			return req, err
+		}
 	}
 	req.Version++
 	req.UpdatedAt = s.now()
@@ -124,9 +130,6 @@ func (s *Service) SendUserMessage(ctx context.Context, user protocol.User, requi
 
 func (s *Service) ConfirmSpec(ctx context.Context, user protocol.User, requirementID, spec string, criteria []string) (protocol.ProjectRequirement, error) {
 	spec = strings.TrimSpace(spec)
-	if spec == "" || len(criteria) == 0 {
-		return protocol.ProjectRequirement{}, fmt.Errorf("%w: spec and at least one acceptance criterion are required", protocol.ErrBadRequest)
-	}
 	s.mu.Lock()
 	req, group, err := s.loadOwnedRequirement(ctx, user.ID, requirementID)
 	if err != nil {
@@ -141,27 +144,82 @@ func (s *Service) ConfirmSpec(ctx context.Context, user protocol.User, requireme
 		s.mu.Unlock()
 		return req, fmt.Errorf("%w: spec was already confirmed", protocol.ErrConflict)
 	}
-	for i := range criteria {
-		criteria[i] = strings.TrimSpace(criteria[i])
+	if spec == "" {
+		spec = latestLeaderMessage(req)
+	}
+	if spec == "" {
+		spec = strings.TrimSpace(req.OriginalPrompt)
+	}
+	normalizedCriteria := make([]string, 0, len(criteria))
+	for _, item := range criteria {
+		if item = strings.TrimSpace(item); item != "" {
+			normalizedCriteria = append(normalizedCriteria, item)
+		}
 	}
 	req.Spec = spec
-	req.AcceptanceCriteria = append([]string(nil), criteria...)
-	req.Status = protocol.RequirementStatusPlanning
-	req.Phase = protocol.ProjectPhaseLeaderPlan
+	req.AcceptanceCriteria = normalizedCriteria
+	req.SolutionRequired = true
+	req.Status = protocol.RequirementStatusSolutionPlanning
+	req.Phase = protocol.ProjectPhaseLeaderSolution
+	req.SolutionDocument = ""
+	req.SolutionVersion = 0
+	req.SolutionError = ""
+	req.SolutionConfirmedAt = nil
 	req.PlanError = ""
 	req.PlanSummary = ""
 	req.TeamProposals = nil
-	req.Tasks = nil
+	req.Tasks = []protocol.ProjectTask{}
 	req.BlockReason = ""
-	if err := s.startLeaderTurnLocked(ctx, &req, group, stagePlan, ""); err != nil {
-		req.PlanError = err.Error()
-		req.Status = protocol.RequirementStatusPlanPending
+	if err := s.startLeaderTurnLocked(ctx, &req, group, stageSolution, ""); err != nil {
+		req.SolutionError = err.Error()
+		req.Status = protocol.RequirementStatusSolutionPending
 	}
 	req.Version++
 	req.UpdatedAt = s.now()
 	err = s.st.SaveProjectRequirement(ctx, req, req.Version-1)
 	s.mu.Unlock()
 	return req, err
+}
+
+func (s *Service) ConfirmSolution(ctx context.Context, user protocol.User, requirementID, document string) (protocol.ProjectRequirement, error) {
+	document = strings.TrimSpace(document)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	req, group, err := s.loadOwnedRequirement(ctx, user.ID, requirementID)
+	if err != nil {
+		return req, err
+	}
+	if req.Status != protocol.RequirementStatusSolutionPending || req.LeaderTurnID != "" {
+		return req, fmt.Errorf("%w: solution document is not ready for confirmation", protocol.ErrConflict)
+	}
+	if document == "" {
+		return req, fmt.Errorf("%w: solution document is required", protocol.ErrBadRequest)
+	}
+	if len([]byte(document)) > maxSolutionDocumentBytes {
+		return req, fmt.Errorf("%w: solution document exceeds 64 KiB", protocol.ErrBadRequest)
+	}
+	now := s.now()
+	req.SolutionDocument = document
+	req.SolutionVersion++
+	req.SolutionConfirmedAt = &now
+	req.SolutionError = ""
+	req.PlanError = ""
+	req.PlanSummary = ""
+	req.TeamProposals = nil
+	req.Tasks = []protocol.ProjectTask{}
+	req.BlockReason = ""
+	req.Status = protocol.RequirementStatusPlanning
+	req.Phase = protocol.ProjectPhaseLeaderPlan
+	if err := s.startLeaderTurnLocked(ctx, &req, group, stagePlan, ""); err != nil {
+		req.PlanError = err.Error()
+		req.Status = protocol.RequirementStatusPlanPending
+	}
+	req.Version++
+	req.UpdatedAt = s.now()
+	if err := s.st.SaveProjectRequirement(ctx, req, req.Version-1); err != nil {
+		return req, err
+	}
+	return req, nil
 }
 
 func (s *Service) UpdatePlan(ctx context.Context, user protocol.User, requirementID, summary string, tasks []protocol.ProjectTask, proposals []protocol.ProjectAgentProposal) (protocol.ProjectRequirement, error) {
@@ -174,6 +232,9 @@ func (s *Service) UpdatePlan(ctx context.Context, user protocol.User, requiremen
 	if req.Status != protocol.RequirementStatusPlanPending || req.LeaderTurnID != "" {
 		return req, fmt.Errorf("%w: requirement plan is not editable", protocol.ErrConflict)
 	}
+	if err := requireConfirmedSolution(req); err != nil {
+		return req, err
+	}
 	normalized, normalizedProposals, err := s.normalizeAndValidatePlan(ctx, group, req.ID, tasks, proposals, false)
 	if err != nil {
 		return req, err
@@ -181,6 +242,7 @@ func (s *Service) UpdatePlan(ctx context.Context, user protocol.User, requiremen
 	for i := range normalized {
 		normalized[i].Status = protocol.TaskStatusPending
 		normalized[i].TurnActive = false
+		normalized[i].SolutionVersion = req.SolutionVersion
 	}
 	req.PlanSummary = strings.TrimSpace(summary)
 	req.TeamProposals = normalizedProposals
@@ -194,6 +256,58 @@ func (s *Service) UpdatePlan(ctx context.Context, user protocol.User, requiremen
 	return req, nil
 }
 
+// RetryPlan re-parses the latest leader reply and, when needed, asks the leader
+// to generate the plan again after a malformed response.
+func (s *Service) RetryPlan(ctx context.Context, user protocol.User, requirementID string) (protocol.ProjectRequirement, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	req, group, err := s.loadOwnedRequirement(ctx, user.ID, requirementID)
+	if err != nil {
+		return req, err
+	}
+	if req.Status != protocol.RequirementStatusPlanPending || req.LeaderTurnID != "" {
+		return req, fmt.Errorf("%w: requirement plan is not retryable", protocol.ErrConflict)
+	}
+	if err := requireConfirmedSolution(req); err != nil {
+		return req, err
+	}
+	if latest := latestLeaderMessage(req); latest != "" {
+		if plan, parseErr := parsePlanResponse(latest); parseErr == nil {
+			normalized, proposals, validateErr := s.normalizeAndValidatePlan(ctx, group, req.ID, plan.Tasks, plan.Agents, false)
+			if validateErr == nil {
+				for i := range normalized {
+					normalized[i].Status = protocol.TaskStatusPending
+					normalized[i].SolutionVersion = req.SolutionVersion
+					normalized[i].LastProgressAt = s.now()
+				}
+				req.PlanSummary = strings.TrimSpace(plan.Summary)
+				req.TeamProposals = proposals
+				req.Tasks = normalized
+				req.PlanError = ""
+				req.BlockReason = ""
+				req.Version++
+				req.UpdatedAt = s.now()
+				err = s.st.SaveProjectRequirement(ctx, req, req.Version-1)
+				return req, err
+			}
+		}
+	}
+	req.PlanSummary = ""
+	req.TeamProposals = []protocol.ProjectAgentProposal{}
+	req.Tasks = []protocol.ProjectTask{}
+	req.PlanError = ""
+	req.Status = protocol.RequirementStatusPlanning
+	req.Phase = protocol.ProjectPhaseLeaderPlan
+	if err := s.startLeaderTurnLocked(ctx, &req, group, stagePlan, "上一次输出无法解析为计划 JSON。请严格只输出包含 summary、agents、tasks 的合法 JSON 对象，acceptanceCriteria 和 dependsOn 必须是字符串数组。"); err != nil {
+		req.PlanError = err.Error()
+		req.Status = protocol.RequirementStatusPlanPending
+	}
+	req.Version++
+	req.UpdatedAt = s.now()
+	err = s.st.SaveProjectRequirement(ctx, req, req.Version-1)
+	return req, err
+}
+
 func (s *Service) ConfirmPlan(ctx context.Context, user protocol.User, requirementID string) (protocol.ProjectRequirement, error) {
 	s.mu.Lock()
 	req, group, err := s.loadOwnedRequirement(ctx, user.ID, requirementID)
@@ -204,6 +318,10 @@ func (s *Service) ConfirmPlan(ctx context.Context, user protocol.User, requireme
 	if req.Status != protocol.RequirementStatusPlanPending || req.LeaderTurnID != "" {
 		s.mu.Unlock()
 		return req, fmt.Errorf("%w: requirement plan is not ready for confirmation", protocol.ErrConflict)
+	}
+	if err := requireConfirmedSolution(req); err != nil {
+		s.mu.Unlock()
+		return req, err
 	}
 	normalized, normalizedProposals, err := s.applyTeamProposalsLocked(ctx, &group, &req, req.TeamProposals)
 	if err != nil {
@@ -221,6 +339,7 @@ func (s *Service) ConfirmPlan(ctx context.Context, user protocol.User, requireme
 		normalized[i].LeaderDecision = ""
 		normalized[i].ReviewerDecision = ""
 		normalized[i].ReviewStatus = ""
+		normalized[i].SolutionVersion = req.SolutionVersion
 		normalized[i].LastProgressAt = s.now()
 	}
 	req.Tasks = normalized
@@ -266,7 +385,7 @@ func (s *Service) applyTeamProposalsLocked(ctx context.Context, group *protocol.
 			return nil, nil, fmt.Errorf("%w: proposed agent %q is offline", protocol.ErrOffline, agent.Name)
 		}
 		if s.opts.ValidateAgent != nil {
-			if err := s.opts.ValidateAgent(ctx, group.OwnerUserID, agent.ID, proposal.Role == protocol.ProjectRoleDeveloper); err != nil {
+			if err := s.opts.ValidateAgent(ctx, group.OwnerUserID, agent.ID, true); err != nil {
 				return nil, nil, err
 			}
 		}
@@ -286,6 +405,17 @@ func (s *Service) applyTeamProposalsLocked(ctx context.Context, group *protocol.
 			group.Members = append(group.Members, protocol.ProjectMember{AgentID: agent.ID, Name: agent.Name, Role: protocol.ProjectRoleReviewer})
 			changed = true
 		case protocol.ProjectRoleDeveloper:
+			if group.ProjectType == protocol.ProjectTypeBusiness {
+				if existing := findMember(*group, agent.ID); existing != nil {
+					if existing.Role != protocol.ProjectRoleDeveloper {
+						return nil, nil, fmt.Errorf("%w: proposed developer %q already has role %q", protocol.ErrBadRequest, proposal.ID, existing.Role)
+					}
+					continue
+				}
+				group.Members = append(group.Members, protocol.ProjectMember{AgentID: agent.ID, Name: agent.Name, Role: protocol.ProjectRoleDeveloper})
+				changed = true
+				continue
+			}
 			repo := findRepo(*group, proposal.RepositoryID)
 			if repo == nil {
 				return nil, nil, fmt.Errorf("%w: proposal %q references unknown repository %q", protocol.ErrBadRequest, proposal.ID, proposal.RepositoryID)
@@ -372,13 +502,19 @@ func (s *Service) ResolveDisagreement(ctx context.Context, user protocol.User, r
 		task.BlockedReason = ""
 		task.Error = ""
 	} else {
+		leaderDecision, reviewerDecision := task.LeaderDecision, task.ReviewerDecision
+		leaderNotes, reviewerNotes := task.LeaderNotes, task.ReviewerNotes
+		leaderRisk := latestReviewRisk(&req, task.ID, protocol.ProjectRoleLeader)
+		reviewerRisk := latestReviewRisk(&req, task.ID, protocol.ProjectRoleReviewer)
 		task.Status = protocol.TaskStatusRework
 		task.ReworkCount++
 		task.LeaderDecision = ""
 		task.ReviewerDecision = ""
+		task.LeaderNotes, task.ReviewerNotes = "", ""
 		task.ReviewStatus = ""
 		task.BlockedReason = ""
-		s.appendMessage(&req, protocol.ProjectRoleLeader, req.LeaderAgentID, protocol.ProjectRoleDeveloper, task.AssigneeAgentID, task.ID, "人工裁决要求返工："+strings.TrimSpace(notes))
+		s.appendMessage(&req, protocol.ProjectRoleLeader, req.LeaderAgentID, protocol.ProjectRoleDeveloper, task.AssigneeAgentID, task.ID,
+			formatReworkFeedback("人工裁决要求返工", notes, leaderDecision, leaderNotes, leaderRisk, reviewerDecision, reviewerNotes, reviewerRisk))
 	}
 	req.Status = protocol.RequirementStatusExecuting
 	req.Phase = protocol.ProjectPhaseTaskExecution
@@ -455,7 +591,7 @@ func (s *Service) startLeaderTurnLocked(ctx context.Context, req *protocol.Proje
 		return protocol.ErrOffline
 	}
 	if s.opts.ValidateAgent != nil {
-		if err := s.opts.ValidateAgent(ctx, req.OwnerUserID, agent.ID, false); err != nil {
+		if err := s.opts.ValidateAgent(ctx, req.OwnerUserID, agent.ID, true); err != nil {
 			return err
 		}
 	}
@@ -481,7 +617,7 @@ func (s *Service) startLeaderTurnLocked(ctx context.Context, req *protocol.Proje
 	req.ProgressWarningAt = nil
 	turn, err := s.startTurnLocked(ctx, chatrunner.Request{
 		User: user, Agent: agent, Prompt: prompt, SessionID: sessionID,
-		Project: true, Discussion: true, AllowTools: false,
+		Project: true, AllowTools: true, Workdir: "",
 	}, req.ID, "", turnKey(req.ID, ""), func(outcome turnOutcome) {
 		s.finishLeaderTurn(req.ID, stage, outcome)
 	})
@@ -513,6 +649,25 @@ func (s *Service) finishLeaderTurn(requirementID, stage string, outcome turnOutc
 	case stageClarification:
 		req.Status = protocol.RequirementStatusSpecPending
 		req.Phase = protocol.ProjectPhaseLeaderDiscussion
+		if hasUndeliveredFor(&req, req.LeaderAgentID, protocol.ProjectRoleLeader) {
+			if err := s.startLeaderTurnLocked(context.Background(), &req, group, stageClarification, ""); err != nil {
+				s.appendMessage(&req, protocol.ProjectRoleSystem, "", protocol.ProjectRoleLeader, req.LeaderAgentID, "", "无法继续处理补充消息："+err.Error())
+			}
+		}
+	case stageSolution:
+		req.Status = protocol.RequirementStatusSolutionPending
+		req.Phase = protocol.ProjectPhaseLeaderSolution
+		if outcome.Status != protocol.EndDone {
+			req.SolutionError = "负责人方案编写未完成：" + outcome.Error
+			break
+		}
+		document := strings.TrimSpace(outcome.Text)
+		if document == "" {
+			req.SolutionError = "负责人未返回整体方案文档"
+			break
+		}
+		req.SolutionDocument = document
+		req.SolutionError = ""
 	case stagePlan, stageReworkPlan:
 		req.Status = protocol.RequirementStatusPlanPending
 		req.Phase = protocol.ProjectPhaseLeaderPlan
@@ -527,11 +682,18 @@ func (s *Service) finishLeaderTurn(requirementID, stage string, outcome turnOutc
 		}
 		normalized, normalizedProposals, validateErr := s.normalizeAndValidatePlan(context.Background(), group, req.ID, plan.Tasks, plan.Agents, false)
 		if validateErr != nil {
+			// Keep the parsed proposal editable so a human can repair a bad
+			// assignee, dependency, or repository reference instead of starting
+			// over from an empty plan editor.
+			req.PlanSummary = strings.TrimSpace(plan.Summary)
+			req.TeamProposals = plan.Agents
+			req.Tasks = plan.Tasks
 			req.PlanError = validateErr.Error()
 			break
 		}
 		for i := range normalized {
 			normalized[i].Status = protocol.TaskStatusPending
+			normalized[i].SolutionVersion = req.SolutionVersion
 			normalized[i].LastProgressAt = s.now()
 		}
 		req.PlanSummary = strings.TrimSpace(plan.Summary)
@@ -566,22 +728,77 @@ func (s *Service) leaderPrompt(req *protocol.ProjectRequirement, group protocol.
 	case stageClarification:
 		b.WriteString("现在与人类讨论需求。只澄清目标、范围、约束和验收标准，不要创建任务；等待人类确认。\n")
 		b.WriteString("原始需求：\n" + req.OriginalPrompt + "\n")
+	case stageSolution:
+		b.WriteString("需求已由人确认。请先编写一份整体方案文档，供所有后续 Agent 共同遵循；这一阶段不要拆分任务、不要提出团队提案、不要输出 JSON。\n")
+		b.WriteString("只输出 Markdown 整体方案文档。文档应简洁、可执行，并明确必须保持一致的边界、接口、数据口径、文件约定、验证方式和风险。\n")
+		if group.ProjectType == protocol.ProjectTypeBusiness {
+			b.WriteString("业务项目建议章节：输入资料与口径；字段、指标和业务规则；清洗/计算规则；交付物结构与命名；任务输出边界；质量检查；异常处理与风险。\n")
+		} else {
+			b.WriteString("软件项目建议章节：目标与非目标；模块和职责边界；接口/协议/数据模型；仓库与目录约定；集成与并行边界；测试策略；风险。\n")
+		}
+		fmt.Fprintf(&b, "已确认需求：\n%s\n验收标准：\n%s\n", req.Spec, strings.Join(req.AcceptanceCriteria, "\n- "))
 	case stagePlan:
-		b.WriteString("需求已由人确认。请生成“团队 + 任务计划”提案。可以复用现有 Agent，也可以提议创建新的开发 Agent 或独立审查 Agent；不能创建负责人。所有新 Agent 只是提案，必须由人确认后才会真正创建。\n")
+		b.WriteString("需求已由人确认，整体方案也已由人确认。请生成“团队 + 任务计划”提案。可以复用现有 Agent，也可以提议创建新的开发 Agent 或独立审查 Agent；不能创建负责人。所有新 Agent 只是提案，必须由人确认后才会真正创建。\n")
+		b.WriteString(teamCoveragePrompt(group))
 		b.WriteString("新 Agent 可用类型：claudecode, codex, opencode, pi, omp, acp。模型可留空或填写，人工确认时从 Runner 列表选择或修改；binary 可留空使用类型默认值；approvalPolicy 可为 ask/ai/never；description 用于说明该 Agent 的职责。\n")
 		fmt.Fprintf(&b, "已确认需求：\n%s\n验收标准：\n%s\n", req.Spec, strings.Join(req.AcceptanceCriteria, "\n- "))
-		b.WriteString("必须只输出一个 JSON 对象，字段 summary、agents、tasks。agents 每项包含 id,role(developer|reviewer),existingAgentId(复用已有 Agent 时填写),name,type,model,binary,approvalPolicy,description,repositoryId,projectSubpath,workspaceRoot。tasks 每项包含 id,title,description,repositoryId,assigneeAgentId,dependsOn,acceptanceCriteria；assigneeAgentId 可以是现有 Agent ID，也可以是 agents 中的提案 id。不能创建第二个负责人，项目组最多一个独立审查 Agent。禁止依赖环。\n")
+		if evidence := solutionDocumentEvidence(req); evidence != "" {
+			b.WriteString(evidence)
+		}
+		if extra != "" {
+			b.WriteString("补充要求：\n" + extra + "\n")
+		}
+		if group.ProjectType == protocol.ProjectTypeBusiness {
+			b.WriteString("这是业务任务项目：不使用 Git 仓库、分支或 worktree。请按业务需求拆分任务，每个任务指定执行 Agent；交付物类型不写死（可以是表格、文档、报告、图片或其他文件）。必须只输出一个 JSON 对象，字段 summary、agents、tasks。agents 每项包含 id,role(developer|reviewer),existingAgentId(复用已有 Agent 时填写),name,type,model,binary,approvalPolicy,description；不要填写 repositoryId/projectSubpath。tasks 每项包含 id,title,description,assigneeAgentId,dependsOn（字符串数组）,acceptanceCriteria（字符串数组）；每个任务会在独立输出目录中创建文件，不要要求 Git 分支。assigneeAgentId 必须是现有项目开发 Agent 的准确 ID，或 agents 中的 developer 提案 id；不能使用负责人或独立审查 Agent 执行任务。不能创建第二个负责人，项目组最多一个独立审查 Agent。禁止依赖环。\n")
+		} else {
+			b.WriteString("必须只输出一个 JSON 对象，字段 summary、agents、tasks。agents 每项包含 id,role(developer|reviewer),existingAgentId(复用已有 Agent 时填写),name,type,model,binary,approvalPolicy,description；developer 条目还必须包含 repositoryId,projectSubpath,workspaceRoot，reviewer 条目不要填写 repositoryId/projectSubpath。tasks 每项包含 id,title,description,repositoryId,assigneeAgentId,dependsOn（字符串数组）,acceptanceCriteria（字符串数组）。assigneeAgentId 必须是现有项目开发 Agent 的准确 ID，或 agents 中的 developer 提案 id。现有开发 Agent 只能执行 teamSummary 中已绑定给它的仓库；如果要让现有 Agent 负责尚未绑定的仓库，必须在 agents 中提出 role=developer、existingAgentId=该 Agent ID、repositoryId=目标仓库的提案，并让任务引用该提案 id。不能使用负责人或独立审查 Agent 执行任务。不能创建第二个负责人，项目组最多一个独立审查 Agent。禁止依赖环。\n")
+		}
 	case stageReworkPlan:
 		b.WriteString("人工验证未通过。请根据失败信息重新制定返工团队与任务计划，仍必须先由人确认。\n")
+		if evidence := solutionDocumentEvidence(req); evidence != "" {
+			b.WriteString(evidence)
+		}
 		if extra != "" {
 			b.WriteString("人工验证反馈：\n" + extra + "\n")
 		}
-		b.WriteString("仍只输出 summary、agents、tasks JSON 计划。\n")
+		b.WriteString(teamCoveragePrompt(group))
+		b.WriteString("仍只输出 summary、agents、tasks JSON 计划。assigneeAgentId 必须使用现有项目开发 Agent 的准确 ID，或 agents 中的 developer 提案 id；不能使用负责人或独立审查 Agent。\n")
 	}
 	if inbox != "" {
 		b.WriteString("未读消息：\n" + inbox + "\n")
 	}
 	return b.String()
+}
+
+func teamCoveragePrompt(group protocol.ProjectGroup) string {
+	var b strings.Builder
+	if findMemberByRole(group, protocol.ProjectRoleReviewer) == nil {
+		b.WriteString("当前项目组没有独立审查 Agent。agents 中必须包含且仅包含一个 reviewer 提案，可复用现有 Agent 或创建新的审查 Agent；不能因为任务简单而省略。\n")
+	}
+	if findMemberByRole(group, protocol.ProjectRoleDeveloper) == nil {
+		b.WriteString("当前项目组没有开发 Agent。agents 中必须至少包含一个 developer 提案，任务的 assigneeAgentId 必须引用对应的现有 Agent ID 或 developer 提案 id。\n")
+	}
+	return b.String()
+}
+
+func requireConfirmedSolution(req protocol.ProjectRequirement) error {
+	// Requirements created before the solution-document workflow have no
+	// SolutionRequired marker. Keep their existing plan/rework path usable.
+	if !req.SolutionRequired {
+		return nil
+	}
+	if req.SolutionVersion <= 0 || strings.TrimSpace(req.SolutionDocument) == "" || req.SolutionConfirmedAt == nil {
+		return fmt.Errorf("%w: overall solution document must be confirmed before planning", protocol.ErrConflict)
+	}
+	return nil
+}
+
+func solutionDocumentEvidence(req *protocol.ProjectRequirement) string {
+	doc := strings.TrimSpace(req.SolutionDocument)
+	if doc == "" {
+		return ""
+	}
+	return fmt.Sprintf("已确认整体方案文档（v%d，必须遵守；不得自行修改）：\n%s\n", req.SolutionVersion, doc)
 }
 
 func findMember(g protocol.ProjectGroup, agentID string) *protocol.ProjectMember {
@@ -618,6 +835,18 @@ func findTask(r *protocol.ProjectRequirement, id string) *protocol.ProjectTask {
 		}
 	}
 	return nil
+}
+
+func latestLeaderMessage(req protocol.ProjectRequirement) string {
+	for i := len(req.Messages) - 1; i >= 0; i-- {
+		msg := req.Messages[i]
+		if msg.FromRole == protocol.ProjectRoleLeader {
+			if content := strings.TrimSpace(msg.Content); content != "" {
+				return content
+			}
+		}
+	}
+	return ""
 }
 
 func firstLine(s string) string {

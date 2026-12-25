@@ -247,6 +247,27 @@ func (s *Server) handleConfirmProjectSpec(w http.ResponseWriter, r *http.Request
 	writeJSON(w, http.StatusAccepted, updated)
 }
 
+func (s *Server) handleConfirmProjectSolution(w http.ResponseWriter, r *http.Request) {
+	req, err := s.ownProjectRequirement(r)
+	if err != nil {
+		s.writeErr(w, r, err)
+		return
+	}
+	var in struct {
+		Document string `json:"document"`
+	}
+	if err := readJSON(w, r, &in); err != nil {
+		s.writeErr(w, r, err)
+		return
+	}
+	updated, err := s.projects.ConfirmSolution(r.Context(), userOf(r), req.ID, in.Document)
+	if err != nil {
+		s.writeErr(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, updated)
+}
+
 func (s *Server) handleUpdateProjectPlan(w http.ResponseWriter, r *http.Request) {
 	req, err := s.ownProjectRequirement(r)
 	if err != nil {
@@ -268,6 +289,15 @@ func (s *Server) handleUpdateProjectPlan(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	writeJSON(w, http.StatusOK, updated)
+}
+
+func (s *Server) handleRetryProjectPlan(w http.ResponseWriter, r *http.Request) {
+	req, err := s.projects.RetryPlan(r.Context(), userOf(r), r.PathValue("id"))
+	if err != nil {
+		s.writeErr(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, req)
 }
 
 func (s *Server) handleConfirmProjectPlan(w http.ResponseWriter, r *http.Request) {

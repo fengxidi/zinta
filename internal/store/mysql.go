@@ -794,6 +794,7 @@ func (m *MySQL) SessionByID(ctx context.Context, id string) (protocol.Session, e
 func (m *MySQL) ListSessions(ctx context.Context, userID, agentID string, limit int, cursor string) (protocol.Page[protocol.Session], error) {
 	db := m.db.WithContext(ctx).Model(&protocol.Session{}).Where("user_id = ?", userID)
 	db = db.Where("id NOT IN (?)", m.db.WithContext(ctx).Model(&discussionSessionReference{}).Select("session_id"))
+	db = db.Where("id NOT IN (?)", m.db.WithContext(ctx).Model(&projectSessionReference{}).Select("session_id"))
 	if agentID != "" {
 		db = db.Where("agent_id = ?", agentID)
 	}
@@ -1096,8 +1097,8 @@ func (m *MySQL) ListTurnEvents(ctx context.Context, turnID string, afterSeq, lim
 	if afterSeq > 0 {
 		q = q.Where(query.TurnEvent.Seq.Gt(afterSeq))
 	}
-	if limit <= 0 || limit > MaxLimit {
-		limit = MaxLimit
+	if limit <= 0 || limit > MaxTurnEventsLimit {
+		limit = MaxTurnEventsLimit
 	}
 	rows, err := q.Order(query.TurnEvent.Seq.Asc()).Limit(limit).Find()
 	if err != nil {

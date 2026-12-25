@@ -7,7 +7,7 @@ interface ConnectionDialogProps {
 }
 
 export function ConnectionDialog({ onClose }: ConnectionDialogProps) {
-  const { connectRemote } = useAppStore()
+  const connectRemote = useAppStore((state) => state.connectRemote)
   const [name, setName] = useState('')
   const [hubUrl, setHubUrl] = useState('')
   const [token, setToken] = useState('')

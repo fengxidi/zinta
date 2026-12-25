@@ -49,9 +49,10 @@ type startedTurn struct {
 }
 
 type turnOutcome struct {
-	Text   string
-	Status string
-	Error  string
+	Text         string
+	Status       string
+	Error        string
+	Deliverables []string
 }
 
 type liveTurn struct {
@@ -208,7 +209,21 @@ func (s *Service) validateGroupChangeDuringActive(ctx context.Context, old, next
 	for _, repo := range next.Repositories {
 		newRepos[repo.ID] = repo
 	}
+	if old.ProjectType != next.ProjectType {
+		return fmt.Errorf("%w: project type cannot change during an active requirement", protocol.ErrConflict)
+	}
+	if next.ProjectType == protocol.ProjectTypeBusiness && old.WorkspaceRoot != next.WorkspaceRoot {
+		return fmt.Errorf("%w: business workspaceRoot cannot change during an active requirement", protocol.ErrConflict)
+	}
 	for _, task := range req.Tasks {
+		if next.ProjectType == protocol.ProjectTypeBusiness {
+			if task.AssigneeAgentID != "" {
+				if member := findMember(next, task.AssigneeAgentID); member == nil || member.Role != protocol.ProjectRoleDeveloper {
+					return fmt.Errorf("%w: developer %q is used by an active requirement", protocol.ErrConflict, task.AssigneeAgentID)
+				}
+			}
+			continue
+		}
 		if _, ok := newRepos[task.RepositoryID]; !ok {
 			return fmt.Errorf("%w: repository %q is used by an active requirement", protocol.ErrConflict, task.RepositoryID)
 		}
@@ -382,7 +397,7 @@ func (s *Service) collectTurn(requirementID, taskID string, turn startedTurn) tu
 		}
 	}
 	end := turn.Wait()
-	out := turnOutcome{Status: end.Status, Error: end.Error}
+	out := turnOutcome{Status: end.Status, Error: end.Error, Deliverables: append([]string(nil), end.Artifacts...)}
 	if result.Len() > 0 {
 		out.Text = result.String()
 	} else {

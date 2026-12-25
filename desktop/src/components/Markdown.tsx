@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef } from 'react'
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import DOMPurify, { type UponSanitizeAttributeHook } from 'dompurify'
 import { marked } from 'marked'
 import hljs from 'highlight.js/lib/common'
@@ -9,11 +9,60 @@ import { localFileUrl } from '../lib/tauri'
 marked.setOptions({ gfm: true, breaks: true })
 
 const ALLOWED_URI_REGEXP = /^(?:(?:https?|ftp|file|asset|data|blob):|[^a-z]|[a-z+.\-]+(?:[^a-z+.\-:]|$))/i
+const STREAM_RENDER_INTERVAL_MS = 100
 
-export function Markdown({ content, baseDir = '' }: { content: string; baseDir?: string }) {
+function useThrottledContent(content: string, streaming: boolean): string {
+  const [rendered, setRendered] = useState(content)
+  const latest = useRef(content)
+  const lastFlush = useRef(0)
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  latest.current = content
+
+  useEffect(() => {
+    if (!streaming) {
+      if (timer.current) {
+        clearTimeout(timer.current)
+        timer.current = null
+      }
+      lastFlush.current = Date.now()
+      setRendered((current) => current === content ? current : content)
+      return
+    }
+    const flush = () => {
+      timer.current = null
+      lastFlush.current = Date.now()
+      setRendered(latest.current)
+    }
+    const elapsed = Date.now() - lastFlush.current
+    if (elapsed >= STREAM_RENDER_INTERVAL_MS) {
+      flush()
+      return
+    }
+    if (!timer.current) {
+      timer.current = setTimeout(flush, STREAM_RENDER_INTERVAL_MS - elapsed)
+    }
+  }, [content, streaming])
+
+  useEffect(() => () => {
+    if (timer.current) clearTimeout(timer.current)
+  }, [])
+
+  return streaming ? rendered : content
+}
+
+export const Markdown = memo(function Markdown({
+  content,
+  baseDir = '',
+  streaming = false,
+}: {
+  content: string
+  baseDir?: string
+  streaming?: boolean
+}) {
   const ref = useRef<HTMLDivElement>(null)
+  const renderedContent = useThrottledContent(content || '', streaming)
   const html = useMemo(() => {
-    const extracted = extractDataImages(content || '')
+    const extracted = extractDataImages(renderedContent)
     const rendered = marked.parse(extracted.content) as string
     // Resolve local paths before DOMPurify returns HTML to React. Waiting for
     // an effect would let the WebView request raw paths from the Vite server,
@@ -34,7 +83,7 @@ export function Markdown({ content, baseDir = '' }: { content: string; baseDir?:
     } finally {
       DOMPurify.removeHook('uponSanitizeAttribute', rewriteImageSrc)
     }
-  }, [content, baseDir])
+  }, [renderedContent, baseDir])
 
   useEffect(() => {
     const root = ref.current
@@ -46,6 +95,7 @@ export function Markdown({ content, baseDir = '' }: { content: string; baseDir?:
       image.loading = 'lazy'
       image.decoding = 'async'
     })
+    if (streaming) return
     root.querySelectorAll<HTMLElement>('pre code').forEach((block) => {
       try {
         hljs.highlightElement(block)
@@ -53,7 +103,7 @@ export function Markdown({ content, baseDir = '' }: { content: string; baseDir?:
         // Highlighting is optional; keep the original escaped code block.
       }
     })
-  }, [html, baseDir])
+  }, [html, baseDir, streaming])
 
   return <div ref={ref} className="markdown" dangerouslySetInnerHTML={{ __html: html }} />
-}
+})

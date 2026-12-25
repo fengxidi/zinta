@@ -107,7 +107,7 @@ describe('session and agent actions', () => {
     setStore({
       activeSessionId: sessionB.id,
       conversations: {
-        [agent.id]: { activeSessionId: sessionB.id, messages: [message], streaming: false, activeTurnId: null },
+        [agent.id]: { activeSessionId: sessionB.id, messages: [message], streaming: false, activeTurnId: null, olderTurnsCursor: null, hasOlderMessages: false, loadingOlderMessages: false },
       },
     })
 
@@ -125,7 +125,7 @@ describe('session and agent actions', () => {
     vi.spyOn(HubClient.prototype, 'deleteSession').mockResolvedValue(undefined)
     setStore({
       conversations: {
-        [agent.id]: { activeSessionId: sessionA.id, messages: [message], streaming: false, activeTurnId: null },
+        [agent.id]: { activeSessionId: sessionA.id, messages: [message], streaming: false, activeTurnId: null, olderTurnsCursor: null, hasOlderMessages: false, loadingOlderMessages: false },
       },
     })
 
@@ -135,7 +135,7 @@ describe('session and agent actions', () => {
     expect(state.sessions).toEqual([sessionB])
     expect(state.activeSessionId).toBeNull()
     expect(state.messages).toEqual([])
-    expect(state.conversations[agent.id]).toEqual({ activeSessionId: null, messages: [], streaming: false, activeTurnId: null })
+    expect(state.conversations[agent.id]).toEqual({ activeSessionId: null, messages: [], streaming: false, activeTurnId: null, olderTurnsCursor: null, hasOlderMessages: false, loadingOlderMessages: false })
   })
 
   it('refuses to delete a session while its reply is still streaming', async () => {
@@ -183,7 +183,7 @@ describe('session and agent actions', () => {
       nativeSessionsByAgent: { [agent.id]: [nativeSession] },
       activeSessionId: linked.id,
       conversations: {
-        [agent.id]: { activeSessionId: linked.id, messages: [message], streaming: false, activeTurnId: null },
+        [agent.id]: { activeSessionId: linked.id, messages: [message], streaming: false, activeTurnId: null, olderTurnsCursor: null, hasOlderMessages: false, loadingOlderMessages: false },
       },
     })
 

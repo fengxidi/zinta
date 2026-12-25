@@ -121,3 +121,28 @@ export function applyChatEvent(message: ChatMessage, event: ChatEvent): ChatMess
       return message
   }
 }
+
+/** Fold a burst of events while coalescing adjacent text/thinking deltas. */
+export function applyChatEvents(message: ChatMessage, events: ChatEvent[]): ChatMessage {
+  let next = message
+  const segments: Array<{ type: 'text' | 'thinking'; parts: string[] }> = []
+  const flushSegments = () => {
+    for (const segment of segments) {
+      next = applyChatEvent(next, { type: segment.type, text: segment.parts.join('') })
+    }
+    segments.length = 0
+  }
+  for (const event of events) {
+    if (event.type === 'text' || event.type === 'thinking') {
+      const text = event.text || ''
+      const last = segments[segments.length - 1]
+      if (last?.type === event.type) last.parts.push(text)
+      else segments.push({ type: event.type, parts: [text] })
+      continue
+    }
+    flushSegments()
+    next = applyChatEvent(next, event)
+  }
+  flushSegments()
+  return next
+}

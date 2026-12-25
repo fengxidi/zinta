@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { bindingWorktreePath, defaultDeveloperWorkspaceRoot, joinWorkspacePath, normalizeWorkspaceRoot, requirementStatusLabel, roleLabel, splitWorktreePath, summarizeGroupMembers, taskStatusLabel, validateExecutionTeam, validateProjectGroup, validateProjectSubpath, validateProjectTasks, validateProjectTeamProposals, type ProjectAgentProposal, type ProjectGroup, type ProjectTask } from './projectGroups'
+import { bindingWorktreePath, defaultDeveloperWorkspaceRoot, joinWorkspacePath, nextAvailableProjectSubpath, normalizeWorkspaceRoot, requirementStatusLabel, roleLabel, splitWorktreePath, summarizeGroupMembers, taskStatusLabel, validateExecutionTeam, validateProjectGroup, validateProjectSubpath, validateProjectTasks, validateProjectTeamProposals, type ProjectAgentProposal, type ProjectGroup, type ProjectTask } from './projectGroups'
 
 const group: ProjectGroup = {
   id: 'pg1', ownerUserId: 'u1', name: 'Project One', description: '', workspaceRoot: '/work/team', status: 'active', version: 1, activeRequirementId: '', createdAt: '', updatedAt: '',
@@ -18,6 +18,7 @@ describe('project group policy helpers', () => {
     expect(roleLabel('developer')).toBe('开发人员')
     expect(roleLabel('reviewer')).toBe('独立审查')
     expect(requirementStatusLabel('clarifying')).toBe('需求讨论')
+    expect(requirementStatusLabel('solution_pending')).toBe('等待确认整体方案')
     expect(requirementStatusLabel('plan_pending')).toBe('等待确认计划')
     expect(requirementStatusLabel('verifying')).toBe('等待人工验证')
     expect(taskStatusLabel('review_disagreement' as never)).toBe('review_disagreement')
@@ -25,6 +26,11 @@ describe('project group policy helpers', () => {
   })
   it('allows leader-only groups and validates role and worktree bindings', () => {
     expect(validateProjectGroup(group)).toBe('')
+    expect(validateProjectGroup({ ...group, environments: [] })).toBe('')
+    expect(validateProjectGroup({
+      ...group,
+      repositories: [{ ...group.repositories[0], remoteUrl: undefined as unknown as string, localPath: '/data/repos/local' }],
+    })).toBe('')
     const localGroup = { ...group, repositories: [{ ...group.repositories[0], remoteUrl: '', localPath: '/data/repos/local' }] }
     expect(validateProjectGroup(localGroup)).toBe('')
     expect(validateProjectGroup({ ...group, repositories: [{ ...group.repositories[0], remoteUrl: '', localPath: '' }] })).toContain('远程地址或选择本地路径')
@@ -86,6 +92,12 @@ describe('project group policy helpers', () => {
         : member),
     })).toContain('一个仓库')
   })
+  it('generates unique project subpaths when multiple developers share a repository', () => {
+    expect(nextAvailableProjectSubpath('repo', [])).toBe('repo')
+    expect(nextAvailableProjectSubpath('repo', ['repo'])).toBe('repo-2')
+    expect(nextAvailableProjectSubpath('repo', ['repo', 'repo-2'])).toBe('repo-3')
+  })
+
   it('builds and validates workspace root plus project subpath', () => {
     expect(normalizeWorkspaceRoot('/work/ag-dev/')).toBe('/work/ag-dev')
     expect(defaultDeveloperWorkspaceRoot('/work/team/', 'dev')).toBe('/work/team')
@@ -95,6 +107,8 @@ describe('project group policy helpers', () => {
     expect(splitWorktreePath('/work/ag-dev/obs-pdp')).toEqual({ workspaceRoot: '/work/ag-dev', projectSubpath: 'obs-pdp' })
     expect(bindingWorktreePath({ repositoryId: 'repo1', workspaceRoot: '/work/ag-dev', projectSubpath: 'obs-pdp', worktreePath: '' })).toBe('/work/ag-dev/obs-pdp')
     expect(validateProjectSubpath('component/obs-pdp')).toBe('')
+    expect(validateProjectSubpath('.')).toBe('')
+    expect(joinWorkspacePath('/work/ag-dev', '.')).toBe('/work/ag-dev')
     for (const subpath of ['../escape', '/absolute', 'C:\\absolute', 'C:relative', 'nested/../escape', 'nested//empty', '']) {
       expect(validateProjectSubpath(subpath)).not.toBe('')
     }
@@ -123,6 +137,27 @@ describe('project group policy helpers', () => {
     expect(validateProjectTasks([task({ repositoryId: 'repo1', worktreePath: '/work/ag-dev/one' })], multi)).toBe('')
   })
 
+  it('validates business task plans without repository bindings', () => {
+    const business: ProjectGroup = {
+      ...group,
+      projectType: 'business',
+      workspaceRoot: '/data/business',
+      repositories: [],
+      members: [
+        { agentId: 'leader', name: 'Lead', role: 'leader' },
+        { agentId: 'dev', name: 'Dev', role: 'developer' },
+        { agentId: 'reviewer', name: 'Reviewer', role: 'reviewer' },
+      ],
+    }
+    const task: ProjectTask = {
+      id: 'T1', kind: 'development', title: 'Report', description: 'Build report', assigneeAgentId: 'dev',
+      workDir: '/data/business', outputDir: 'outputs/req1/T1', deliverablePaths: [], status: 'pending',
+      attempt: 0, autoRetries: 0, reworkCount: 0, lastProgressAt: '', createdAt: '', updatedAt: '',
+    }
+    expect(validateProjectTasks([task], business)).toBe('')
+    expect(validateProjectTasks([{ ...task, id: '../escape' }], business)).toContain('安全')
+  })
+
   it('validates proposed team agents before human confirmation', () => {
     const leaderOnly: ProjectGroup = { ...group, members: group.members.filter(member => member.role === 'leader') }
     const proposals: ProjectAgentProposal[] = [
@@ -140,5 +175,42 @@ describe('project group policy helpers', () => {
     expect(validateProjectTasks([task], leaderOnly, proposals)).toBe('')
     expect(validateProjectTeamProposals([{ ...proposals[0], type: '' }], leaderOnly)).toContain('需要类型')
     expect(validateProjectTeamProposals([proposals[1], { ...proposals[1], id: 'second-reviewer' }], leaderOnly)).toContain('最多')
+  })
+})
+
+describe('project requirement refresh merging', () => {
+  it('updates newer versions without replacing unchanged rows or re-rendering identical polls', async () => {
+    const { mergeProjectRequirements } = await import('./projectGroups')
+    const requirement = (id: string, version: number, createdAt: string) => ({
+      id,
+      groupId: 'pg1',
+      ownerUserId: 'u1',
+      title: id,
+      originalPrompt: '',
+      spec: '',
+      status: 'clarifying',
+      phase: '',
+      version,
+      tasks: [],
+      messages: [],
+      reviews: [],
+      deployments: [],
+      leaderAgentId: 'leader',
+      lastProgressAt: '',
+      createdAt,
+      updatedAt: '',
+    } as import('./projectGroups').ProjectRequirement)
+    const older = requirement('older', 3, '2026-12-18T10:00:00Z')
+    const newer = requirement('newer', 2, '2026-12-18T11:00:00Z')
+    const updated = { ...newer, version: 4, status: 'running' }
+    const created = requirement('created', 1, '2026-12-18T12:00:00Z')
+
+    const merged = mergeProjectRequirements([older, newer], [{ ...older }, updated, created])
+    expect(merged.map(item => item.id)).toEqual(['created', 'newer', 'older'])
+    expect(merged.find(item => item.id === 'older')).toBe(older)
+    expect(merged.find(item => item.id === 'newer')).toEqual(updated)
+
+    const unchanged = mergeProjectRequirements(merged, merged.map(item => ({ ...item })))
+    expect(unchanged).toBe(merged)
   })
 })

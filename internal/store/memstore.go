@@ -760,9 +760,12 @@ func (m *MemStore) ListSessions(_ context.Context, userID, agentID string, limit
 		if agentID != "" && s.AgentID != agentID {
 			continue
 		}
-		// Group discussion child sessions are opened through the discussion's
-		// read-only transcript flow, never as private-chat sessions.
+		// Group discussion and project sessions are reached through their
+		// parent aggregates, never as private-chat sessions.
 		if len(m.discussionSessions[s.ID]) > 0 {
+			continue
+		}
+		if _, linked := m.projectSessions[s.ID]; linked {
 			continue
 		}
 		if cursor != "" && !after(s.CreatedAt, s.ID, cur) {
@@ -1074,8 +1077,8 @@ func (m *MemStore) AppendTurnEvent(_ context.Context, ev protocol.TurnEvent) err
 func (m *MemStore) ListTurnEvents(_ context.Context, turnID string, afterSeq, limit int) ([]protocol.TurnEvent, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	if limit <= 0 || limit > MaxLimit {
-		limit = MaxLimit
+	if limit <= 0 || limit > MaxTurnEventsLimit {
+		limit = MaxTurnEventsLimit
 	}
 	var out []protocol.TurnEvent
 	for _, ev := range m.turnEvents[turnID] {

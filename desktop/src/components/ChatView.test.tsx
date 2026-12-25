@@ -8,6 +8,8 @@ const store = vi.hoisted(() => ({
   nativeSessionsLoading: false,
   activeSessionId: null as string | null,
   messages: null as Array<Record<string, unknown>> | null,
+  conversations: {} as Record<string, Record<string, unknown>>,
+  loadOlderMessages: vi.fn(),
   native: {} as Record<string, unknown>,
 }))
 
@@ -44,9 +46,11 @@ vi.mock('../store/useAppStore', () => {
       }],
       streaming: true,
       activeTurnId: 'tn-1',
+      conversations: store.conversations,
       selectAgent: vi.fn(),
       newSession: vi.fn(),
       openSession: vi.fn(),
+      loadOlderMessages: store.loadOlderMessages,
       openNativeSession: vi.fn(),
       deleteSession: vi.fn(),
       deleteNativeSession: vi.fn(),
@@ -78,6 +82,7 @@ describe('ChatView', () => {
     store.nativeSessionsLoading = false
     store.activeSessionId = null
     store.messages = null
+    store.conversations = {}
     for (const key of Object.keys(store.native)) delete store.native[key]
   })
 
@@ -88,9 +93,58 @@ describe('ChatView', () => {
     expect(html).toContain('进行中')
     expect(html).toContain('工具操作')
     expect(html).toContain('执行中')
-    expect(html).toContain('class="tool-operation tool-operation-details running"')
-    expect(html).not.toMatch(/<details[^>]*class="tool-operation[^"]*"[^>]*open/)
+    expect(html).not.toContain('reasoning in progress')
+    expect(html).not.toContain('class="tool-operation tool-operation-details')
     expect(html).not.toMatch(/<details[^>]*class="(?:thinking-block|tool-group)"[^>]*open/)
+  })
+
+  it('shows the load-older control only while the session has older history', () => {
+    store.activeSessionId = 'cs-1'
+    store.conversations = {
+      'ag-1': {
+        activeSessionId: 'cs-1',
+        messages: [],
+        streaming: false,
+        activeTurnId: null,
+        olderTurnsCursor: 'cursor-1',
+        hasOlderMessages: true,
+        loadingOlderMessages: false,
+      },
+    }
+    const ready = renderToStaticMarkup(<ChatView onQuickStart={() => undefined} />)
+    expect(ready).toContain('加载更早消息')
+    expect(ready).not.toContain('加载更早消息…')
+
+    store.conversations['ag-1'].loadingOlderMessages = true
+    const loading = renderToStaticMarkup(<ChatView onQuickStart={() => undefined} />)
+    expect(loading).toContain('加载更早消息…')
+    expect(loading).toMatch(/<button[^>]*disabled=""[^>]*>加载更早消息…/)
+  })
+
+  it('collapses very long prompts so opening a session does not mount huge markdown', () => {
+    const tail = 'TAIL_SHOULD_NOT_RENDER_ON_OPEN'
+    const longPrompt = `[PROJECT_STAGE:leader-review]\n${'很长的提示词内容。'.repeat(3000)}${tail}`
+    store.messages = [
+      { id: 'u-long', role: 'user', content: longPrompt, status: 'done' },
+      { id: 'a-long', role: 'assistant', content: 'ok', status: 'done' },
+    ]
+    const html = renderToStaticMarkup(<ChatView onQuickStart={() => undefined} />)
+    expect(html).toContain('项目指令 · leader-review')
+    expect(html).toContain('展开完整内容')
+    expect(html).toContain('字')
+    expect(html).not.toContain(tail)
+  })
+
+  it('marks project sessions as read-only and hides their delete action', () => {
+    store.activeSessionId = 'ps-1'
+    store.sessions = [{
+      id: 'ps-1', agentId: 'ag-1', userId: 'u-1', status: 'active',
+      title: '项目开发 · Core', turns: 2, readOnly: true, createdAt: '', updatedAt: '',
+    }]
+    const html = renderToStaticMarkup(<ChatView onQuickStart={() => undefined} />)
+    expect(html).toContain('项目会话 · 项目开发 · Core')
+    expect(html).toContain('项目会话请在项目组中管理')
+    expect(html).not.toContain('aria-label="删除会话 项目开发 · Core"')
   })
 
   it('shows duration metadata without changing the collapsed tool structure', () => {

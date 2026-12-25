@@ -5,6 +5,7 @@ import (
 	"errors"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"zinta/internal/protocol"
 )
@@ -142,6 +143,68 @@ func TestProjectRequirementCloneAndPagination(t *testing.T) {
 	})
 }
 
+func TestProjectRequirementClonesBusinessDeliverables(t *testing.T) {
+	discussionStores(t, func(t *testing.T, s Store) {
+		ctx := context.Background()
+		seedProjectGroup(t, s, "pg-business")
+		r := seedProjectRequirement("req-business", "pg-business")
+		r.Tasks[0].WorkDir = "/work/business"
+		r.Tasks[0].OutputDir = "outputs/req-business/t1"
+		r.Tasks[0].DeliverablePaths = []string{"report.xlsx", "charts/a.png"}
+		if _, _, err := s.CreateProjectRequirement(ctx, r); err != nil {
+			t.Fatal(err)
+		}
+		got, err := s.ProjectRequirementByID(ctx, r.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Tasks[0].WorkDir != "/work/business" || got.Tasks[0].OutputDir != "outputs/req-business/t1" || len(got.Tasks[0].DeliverablePaths) != 2 {
+			t.Fatalf("business task = %+v", got.Tasks[0])
+		}
+		got.Tasks[0].DeliverablePaths[0] = "mutated"
+		again, err := s.ProjectRequirementByID(ctx, r.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if again.Tasks[0].DeliverablePaths[0] != "report.xlsx" {
+			t.Fatal("requirement read aliases deliverable paths")
+		}
+	})
+}
+
+func TestProjectRequirementClonesSolutionDocument(t *testing.T) {
+	discussionStores(t, func(t *testing.T, s Store) {
+		ctx := context.Background()
+		seedProjectGroup(t, s, "pg-solution")
+		r := seedProjectRequirement("req-solution", "pg-solution")
+		confirmed := protocol.Now()
+		r.SolutionDocument = "# Overall solution\nshared contract"
+		r.SolutionVersion = 1
+		r.SolutionConfirmedAt = &confirmed
+		if _, _, err := s.CreateProjectRequirement(ctx, r); err != nil {
+			t.Fatal(err)
+		}
+		got, err := s.ProjectRequirementByID(ctx, r.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.SolutionDocument != r.SolutionDocument || got.SolutionVersion != 1 || got.SolutionConfirmedAt == nil {
+			t.Fatalf("solution document lost: %+v", got)
+		}
+		got.SolutionDocument = "mutated"
+		if got.SolutionConfirmedAt != nil {
+			*got.SolutionConfirmedAt = confirmed.Add(time.Hour)
+		}
+		again, err := s.ProjectRequirementByID(ctx, r.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if again.SolutionDocument != r.SolutionDocument || again.SolutionConfirmedAt == nil || !again.SolutionConfirmedAt.Equal(confirmed) {
+			t.Fatal("requirement read aliases solution document metadata")
+		}
+	})
+}
+
 func TestProjectSessionReferences(t *testing.T) {
 	discussionStores(t, func(t *testing.T, s Store) {
 		ctx := context.Background()
@@ -156,9 +219,19 @@ func TestProjectSessionReferences(t *testing.T) {
 		if ok, err := s.ProjectSession(ctx, "ps1"); err != nil || ok {
 			t.Fatalf("before link ok=%v err=%v", ok, err)
 		}
+		before, err := s.ListSessions(ctx, "owner", "dev", 10, "")
+		discussionOK(t, err)
+		if len(before.Items) != 1 || before.Items[0].ID != "ps1" {
+			t.Fatalf("private session list before link=%+v", before.Items)
+		}
 		discussionOK(t, s.LinkProjectSession(ctx, "ps1", r.ID))
 		if ok, err := s.ProjectSession(ctx, "ps1"); err != nil || !ok {
 			t.Fatalf("after link ok=%v err=%v", ok, err)
+		}
+		after, err := s.ListSessions(ctx, "owner", "dev", 10, "")
+		discussionOK(t, err)
+		if len(after.Items) != 0 {
+			t.Fatalf("project session leaked into private session list: %+v", after.Items)
 		}
 		discussionOK(t, s.SaveProjectRequirement(ctx, func() protocol.ProjectRequirement {
 			x := r

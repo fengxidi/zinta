@@ -1,10 +1,11 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react'
+import { lazy, memo, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react'
+import { useShallow } from 'zustand/react/shallow'
 import { useAppStore } from '../store/useAppStore'
-import { Markdown } from './Markdown'
 import { ActivityDetails } from './ActivityDetails'
 import { ApprovalDialog } from './ApprovalDialog'
 import { ConfirmDialog } from './ConfirmDialog'
 import { Icon, type IconName } from './Icon'
+import { translate } from '../lib/i18n'
 import { ModelPicker } from './ModelPicker'
 import { TurnChangeCard } from './TurnChangeCard'
 import { useAgentModels, withCurrentModel } from '../lib/agentModels'
@@ -13,11 +14,21 @@ import { shouldSubmitOnComposerKey } from '../lib/composerKeys'
 import { formatDuration, toolSummary } from '../lib/chatTiming'
 import { agentMatchesWorkdir } from '../lib/workspace'
 import { localFileUrl, pickAttachments } from '../lib/tauri'
-import { loadQuickPrompts, saveQuickPrompts } from '../lib/quickPrompts'
+import { loadQuickPrompts, localizeQuickPrompt, saveQuickPrompts } from '../lib/quickPrompts'
 import { canShowChatSidePanel, clampChatSidePanelWidth, shouldShowChatSidePanel, useViewportHeight, useViewportWidth } from '../lib/layout'
-import { TerminalPane } from './TerminalPane'
-import { ChatWorkPanel } from './ChatWorkPanel'
 import type { ApprovalPolicy, ChatAttachment, GitDiffFile, LocalSessionInfo, Session, TurnChange } from '../types'
+
+const Markdown = lazy(() => import('./Markdown').then((module) => ({ default: module.Markdown })))
+const TerminalPane = lazy(() => import('./TerminalPane').then((module) => ({ default: module.TerminalPane })))
+const ChatWorkPanel = lazy(() => import('./ChatWorkPanel').then((module) => ({ default: module.ChatWorkPanel })))
+
+function ChatMarkdown(props: { content: string; baseDir?: string; streaming?: boolean }) {
+  return (
+    <Suspense fallback={<pre className="markdown markdown-fallback">{props.content.slice(0, 4000)}</pre>}>
+      <Markdown {...props} />
+    </Suspense>
+  )
+}
 
 interface PermissionOption {
   value: ApprovalPolicy
@@ -76,6 +87,46 @@ function initialChatSideWidth(): number {
   return clampChatSidePanelWidth(viewport, 320)
 }
 
+const LONG_MESSAGE_COLLAPSE_THRESHOLD = 8000
+const LONG_MESSAGE_PLAIN_THRESHOLD = 20000
+const LONG_MESSAGE_PREVIEW_CHARS = 600
+
+function longMessageLabel(content: string): string {
+  const match = content.match(/^\[PROJECT_STAGE:([^\]]+)\]/)
+  return match ? `项目指令 · ${match[1]}` : '长消息'
+}
+
+const UserMessageContent = memo(function UserMessageContent({ content, baseDir }: { content: string; baseDir: string }) {
+  const [expanded, setExpanded] = useState(false)
+  if (content.length <= LONG_MESSAGE_COLLAPSE_THRESHOLD) {
+    return <ChatMarkdown content={content} baseDir={baseDir} />
+  }
+  const preview = content.slice(0, LONG_MESSAGE_PREVIEW_CHARS)
+  return (
+    <div className="message-long-prompt">
+      <div className="message-long-prompt-head">
+        <span className="message-long-prompt-badge">{longMessageLabel(content)}</span>
+        <span className="message-long-prompt-meta">{content.length.toLocaleString('zh-CN')} 字</span>
+        <button
+          type="button"
+          className="text-button message-long-prompt-toggle"
+          onClick={() => setExpanded((value) => !value)}
+          aria-expanded={expanded}
+        >
+          {expanded ? '收起' : '展开完整内容'}
+        </button>
+      </div>
+      {expanded ? (
+        content.length >= LONG_MESSAGE_PLAIN_THRESHOLD
+          ? <pre className="message-long-prompt-full">{content}</pre>
+          : <ChatMarkdown content={content} baseDir={baseDir} />
+      ) : (
+        <p className="message-long-prompt-preview">{preview}{content.length > preview.length ? '…' : ''}</p>
+      )}
+    </div>
+  )
+})
+
 interface ChatViewProps {
   onQuickStart: () => void
   workspaceMode?: boolean
@@ -120,6 +171,7 @@ export function ChatView({
   reviewBusy = false,
 }: ChatViewProps) {
   const {
+    locale = 'zh-CN',
     agents,
     selectedAgentId,
     sessions,
@@ -129,9 +181,11 @@ export function ChatView({
     messages,
     streaming,
     activeTurnId,
+    conversations = {},
     selectAgent,
     newSession,
     openSession,
+    loadOlderMessages,
     openNativeSession,
     deleteSession,
     deleteNativeSession,
@@ -141,7 +195,32 @@ export function ChatView({
     updateAgent,
     updateAgentModel,
     updateAgentThinking,
-  } = useAppStore()
+  } = useAppStore(useShallow((state) => ({
+    locale: state.locale,
+    agents: state.agents,
+    selectedAgentId: state.selectedAgentId,
+    sessions: state.sessions,
+    nativeSessions: state.nativeSessions,
+    nativeSessionsLoading: state.nativeSessionsLoading,
+    activeSessionId: state.activeSessionId,
+    messages: state.messages,
+    streaming: state.streaming,
+    activeTurnId: state.activeTurnId,
+    conversations: state.conversations,
+    selectAgent: state.selectAgent,
+    newSession: state.newSession,
+    openSession: state.openSession,
+    loadOlderMessages: state.loadOlderMessages,
+    openNativeSession: state.openNativeSession,
+    deleteSession: state.deleteSession,
+    deleteNativeSession: state.deleteNativeSession,
+    sendMessage: state.sendMessage,
+    cancelTurn: state.cancelTurn,
+    decideApproval: state.decideApproval,
+    updateAgent: state.updateAgent,
+    updateAgentModel: state.updateAgentModel,
+    updateAgentThinking: state.updateAgentThinking,
+  })))
   const [prompt, setPrompt] = useState('')
   const [attachments, setAttachments] = useState<ChatAttachment[]>([])
   const [attachmentError, setAttachmentError] = useState('')
@@ -169,9 +248,14 @@ export function ChatView({
   const effectiveTerminalHeight = clampChatTerminalHeight(terminalHeight, viewportHeight)
   const headerActionsRef = useRef<HTMLDivElement>(null)
   const composerActionsRef = useRef<HTMLDivElement>(null)
+  const composerRef = useRef<HTMLTextAreaElement>(null)
   const composingRef = useRef(false)
   const scrollRef = useRef<HTMLDivElement>(null)
   const followOutputRef = useRef(true)
+  const historyAnchorRef = useRef<{ scrollHeight: number; scrollTop: number; firstMessageId: string | null } | null>(null)
+  const loadingOlderRef = useRef(false)
+  const olderRequestRef = useRef(false)
+  const scrollToTopAfterOlderRef = useRef(false)
   const availableAgents = useMemo(
     () => workspaceMode && workdir
       ? agents.filter((agent) => agentMatchesWorkdir(agent, workdir))
@@ -193,7 +277,11 @@ export function ChatView({
     : undefined
   const selectedSessionDeletable = selectedNativeSession
     ? selectedNativeSession.deletable !== false
-    : Boolean(selectedHubSession)
+    : Boolean(selectedHubSession && !selectedHubSession.readOnly)
+  const activeConversation = selectedAgentId ? conversations[selectedAgentId] : undefined
+  const activeConversationReady = Boolean(activeConversation && activeConversation.activeSessionId === activeSessionId)
+  const hasOlderMessages = activeConversationReady && Boolean(activeConversation?.hasOlderMessages)
+  const loadingOlderMessages = activeConversationReady && Boolean(activeConversation?.loadingOlderMessages)
   const selectedAgentWorkdir = workdir || (selectedAgent ? String(selectedAgent.conn.native?.workdir ?? '') : '')
   const workspaceLabel = selectedAgentWorkdir.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || ''
   const currentPermission = (selectedAgent?.conn.native?.approvalPolicy as ApprovalPolicy | undefined)
@@ -214,6 +302,28 @@ export function ChatView({
   const currentThinking = selectedAgent ? String(selectedAgent.conn.native?.thinking ?? '') : ''
   const thinkingChoices = withCurrentThinking(selectedAgent?.type ?? '', currentThinking)
   const modelPickerDisabled = !selectedAgent || streaming
+  const hasComposerContext = Boolean(
+    selectedAgent || workspaceLabel || modelsError || permissionError || modelError || thinkingError || attachmentError,
+  )
+
+  // Restore the viewport after prepending older messages so the content the
+  // user was reading does not jump down. Appending new messages keeps the
+  // anchor message at index 0 and therefore leaves the anchor untouched.
+  useLayoutEffect(() => {
+    const anchor = historyAnchorRef.current
+    const el = scrollRef.current
+    if (!anchor || !el || !anchor.firstMessageId) return
+    const anchorIndex = messages.findIndex((message) => message.id === anchor.firstMessageId)
+    if (anchorIndex <= 0) return
+    historyAnchorRef.current = null
+    if (scrollToTopAfterOlderRef.current) {
+      scrollToTopAfterOlderRef.current = false
+      followOutputRef.current = false
+      el.scrollTop = 0
+      return
+    }
+    el.scrollTop = anchor.scrollTop + (el.scrollHeight - anchor.scrollHeight)
+  }, [messages])
 
   // Keep the transcript pinned to the latest output without replaying a smooth
   // scroll animation on every streaming token or tool-output update.
@@ -225,9 +335,46 @@ export function ChatView({
 
   useLayoutEffect(() => {
     followOutputRef.current = true
+    historyAnchorRef.current = null
+    loadingOlderRef.current = false
+    olderRequestRef.current = false
+    scrollToTopAfterOlderRef.current = false
     const el = scrollRef.current
     if (el) el.scrollTop = el.scrollHeight
   }, [activeSessionId])
+
+  // Drop a stale scroll anchor when an older-page request ends without
+  // prepending rows (for example after a network error).
+  useLayoutEffect(() => {
+    if (loadingOlderMessages) {
+      loadingOlderRef.current = true
+      return
+    }
+    if (!loadingOlderRef.current) return
+    loadingOlderRef.current = false
+    historyAnchorRef.current = null
+    scrollToTopAfterOlderRef.current = false
+  }, [loadingOlderMessages])
+
+  // Refresh the pending anchor after any append/streaming commit so the
+  // prepend restores the viewport from the latest layout.
+  useLayoutEffect(() => {
+    if (!olderRequestRef.current || !historyAnchorRef.current) return
+    const el = scrollRef.current
+    if (!el) return
+    historyAnchorRef.current = {
+      scrollHeight: el.scrollHeight,
+      scrollTop: el.scrollTop,
+      firstMessageId: messages[0]?.id ?? null,
+    }
+  }, [messages, streaming])
+
+  useLayoutEffect(() => {
+    const el = composerRef.current
+    if (!el) return
+    el.style.height = 'auto'
+    el.style.height = `${Math.min(Math.max(el.scrollHeight, 32), 160)}px`
+  }, [prompt])
 
   useEffect(() => {
     if (!openMenu) return
@@ -306,10 +453,41 @@ export function ChatView({
     return () => window.removeEventListener('keydown', onTerminalShortcut, true)
   }, [deleteTarget, selectedAgentWorkdir])
 
+  const requestOlderMessages = (source: 'scroll' | 'button' = 'scroll') => {
+    if (!hasOlderMessages || loadingOlderMessages || olderRequestRef.current) return
+    const el = scrollRef.current
+    if (el) {
+      historyAnchorRef.current = {
+        scrollHeight: el.scrollHeight,
+        scrollTop: el.scrollTop,
+        firstMessageId: messages[0]?.id ?? null,
+      }
+    }
+    scrollToTopAfterOlderRef.current = source === 'button'
+    olderRequestRef.current = true
+    const pending = loadOlderMessages()
+    if (pending) {
+      void pending.finally(() => { olderRequestRef.current = false })
+    } else {
+      olderRequestRef.current = false
+    }
+  }
+
   const handleMessageScroll = () => {
     const el = scrollRef.current
     if (!el) return
     followOutputRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48
+    const anchor = historyAnchorRef.current
+    if (anchor) {
+      historyAnchorRef.current = {
+        ...anchor,
+        scrollHeight: el.scrollHeight,
+        scrollTop: el.scrollTop,
+      }
+    }
+    if (el.scrollTop <= 64 && el.scrollHeight > el.clientHeight + 64) {
+      requestOlderMessages()
+    }
   }
 
   const setTerminalVisibility = (open: boolean) => {
@@ -563,14 +741,14 @@ export function ChatView({
 
   const deleteSelectedSession = () => {
     if (selectedNativeSession) setDeleteTarget({ kind: 'native', session: selectedNativeSession })
-    else if (selectedHubSession) setDeleteTarget({ kind: 'hub', session: selectedHubSession })
+    else if (selectedHubSession && !selectedHubSession.readOnly) setDeleteTarget({ kind: 'hub', session: selectedHubSession })
   }
 
   if (!workspaceMode && agents.length === 0) {
     return (
       <div className="empty-state">
         <div className="empty-orb">Z</div>
-        <h2>还没有可用的 Agent</h2>
+        <h2>{translate(locale, 'chat.noAvailableTitle')}</h2>
         <p>快捷启动一个本机 Agent，桌面端会自动完成注册、Runner reconcile，并打开对话。</p>
         <button className="primary-button" onClick={onQuickStart}><Icon name="plus" size={16} />快捷启动本地 Agent</button>
       </div>
@@ -668,7 +846,7 @@ export function ChatView({
                 <Icon name="agents" size={17} />
               </span>
               <label className="chat-agent-picker workspace-agent-picker">
-                <span className="chat-toolbar-kicker">当前 Agent</span>
+                <span className="chat-toolbar-kicker">{translate(locale, 'chat.currentAgent')}</span>
                 <select
                   className="chat-agent-select"
                   aria-label="切换 Agent"
@@ -677,7 +855,7 @@ export function ChatView({
                     if (event.target.value) void selectAgent(event.target.value, { keepPage: true })
                   }}
                 >
-                  <option value="">选择 Agent</option>
+                  <option value="">{translate(locale, 'chat.selectAgent')}</option>
                   {availableAgents.map((agent) => (
                     <option key={agent.id} value={agent.id}>
                       {agent.owner ? `${agent.owner}/` : ''}{agent.name}
@@ -714,7 +892,7 @@ export function ChatView({
               <Icon name="agents" size={17} />
             </span>
             <label className="chat-agent-picker">
-              <span className="chat-toolbar-kicker">当前 Agent</span>
+              <span className="chat-toolbar-kicker">{translate(locale, 'chat.currentAgent')}</span>
               <select
                 className="chat-agent-select"
                 aria-label="切换 Agent"
@@ -723,7 +901,7 @@ export function ChatView({
                   if (event.target.value) void selectAgent(event.target.value)
                 }}
               >
-                <option value="">选择 Agent</option>
+                <option value="">{translate(locale, 'chat.selectAgent')}</option>
                 {availableAgents.map((agent) => (
                   <option key={agent.id} value={agent.id}>
                     {agent.owner ? `${agent.owner}/` : ''}{agent.name}
@@ -752,7 +930,7 @@ export function ChatView({
                   <optgroup label="Zinta 会话">
                     {hubSessions.map((session) => (
                       <option key={session.id} value={session.id}>
-                        {session.title || session.id} · {session.turns} 轮
+                        {session.readOnly ? '项目会话 · ' : ''}{session.title || session.id} · {session.turns} 轮
                       </option>
                     ))}
                   </optgroup>
@@ -769,14 +947,14 @@ export function ChatView({
               </select>
             </label>
             <button className="secondary-button chat-new-session" type="button" onClick={newSession} disabled={!selectedAgentId}>
-              <Icon name="plus" size={14} />新会话
+              <Icon name="plus" size={14} />{translate(locale, 'chat.newSession')}
             </button>
             <button
               className="secondary-button chat-delete-session"
               type="button"
               onClick={deleteSelectedSession}
               disabled={!selectedSessionDeletable || streaming}
-              title="删除当前会话"
+              title={selectedHubSession?.readOnly ? '项目会话请在项目组中管理' : '删除当前会话'}
               aria-label="删除当前会话"
             >
               <Icon name="trash" size={14} />
@@ -800,7 +978,7 @@ export function ChatView({
               {workspaceMode && availableAgents.length === 0 ? (
                 <>
                   <span className="empty-agent-icon"><Icon name="agents" size={26} /></span>
-                  <strong>当前工作区还没有 Agent</strong>
+                  <strong>{translate(locale, 'chat.workspaceNoAgentTitle')}</strong>
                   <span>工作区只显示工作目录为 <code>{workdir}</code> 的 Agent。请为这个 Worktree 启动一个 Agent。</span>
                   <button className="primary-button" type="button" onClick={onQuickStart}>
                     <Icon name="plus" size={16} />为当前工作区启动 Agent
@@ -808,8 +986,8 @@ export function ChatView({
                 </>
               ) : (
                 <>
-                  <strong>选择一个 Agent 开始对话</strong>
-                  <span>也可从左侧 Agent 列表直接进入。</span>
+                  <strong>{translate(locale, 'chat.noAgentSelectedTitle')}</strong>
+                  <span>{translate(locale, 'chat.noAgentSelectedDesc')}</span>
                 </>
               )}
             </div>
@@ -817,8 +995,8 @@ export function ChatView({
           {selectedAgent && messages.length === 0 && (
             <div className="chat-empty">
               <span className="empty-agent-icon"><Icon name="chat" size={26} /></span>
-              <strong>开始对话</strong>
-              <span>输入内容，或选择一个快捷开始：</span>
+              <strong>{translate(locale, 'chat.startTitle')}</strong>
+              <span>{translate(locale, 'chat.startDesc')}</span>
               {editingQuickPrompts ? (
                 <div className="quick-prompt-editor">
                   <div className="quick-prompt-editor-head">
@@ -847,8 +1025,8 @@ export function ChatView({
               ) : (
                 <div className="prompt-suggestions">
                   {quickPrompts.map((suggestion, index) => (
-                    <button key={`${suggestion}-${index}`} type="button" onClick={() => setPrompt(suggestion)}>
-                      {suggestion}
+                    <button key={`${suggestion}-${index}`} type="button" onClick={() => setPrompt(localizeQuickPrompt(locale, suggestion))}>
+                      {localizeQuickPrompt(locale, suggestion)}
                     </button>
                   ))}
                   <button
@@ -862,6 +1040,18 @@ export function ChatView({
                   </button>
                 </div>
               )}
+            </div>
+          )}
+          {messages.length > 0 && (hasOlderMessages || loadingOlderMessages) && (
+            <div className="message-history-loader">
+              <button
+                className="text-button message-history-button"
+                type="button"
+                onClick={() => requestOlderMessages('button')}
+                disabled={loadingOlderMessages}
+              >
+                {loadingOlderMessages ? '加载更早消息…' : '加载更早消息'}
+              </button>
             </div>
           )}
           {messages.map((message) => {
@@ -910,7 +1100,7 @@ export function ChatView({
                           </>
                         }
                       >
-                        <div className="thinking-content">{message.thinking}</div>
+                        {() => <div className="thinking-content">{message.thinking}</div>}
                       </ActivityDetails>
                     )}
                     {message.toolCalls && message.toolCalls.length > 0 && (
@@ -929,8 +1119,8 @@ export function ChatView({
                           </>
                         }
                       >
-                        <div className="tool-group-body">
-                          {message.toolCalls.map((tool, index) => {
+                        {() => <div className="tool-group-body">
+                          {message.toolCalls?.map((tool, index) => {
                             const status = tool.status === 'failed'
                               ? 'failed'
                               : tool.status === 'completed'
@@ -966,7 +1156,7 @@ export function ChatView({
                                     <div className="tool-operation-row output">
                                       <span>输出</span>
                                       {containsImageMarkdown(tool.output)
-                                        ? <div className="tool-operation-markdown"><Markdown content={tool.output} baseDir={selectedAgentWorkdir} /></div>
+                                        ? <div className="tool-operation-markdown"><ChatMarkdown content={tool.output} baseDir={selectedAgentWorkdir} streaming={message.status === 'streaming'} /></div>
                                         : <pre>{tool.output}</pre>}
                                     </div>
                                   ) : status === 'running' ? (
@@ -978,10 +1168,11 @@ export function ChatView({
                               </details>
                             )
                           })}
-                        </div>
+                        </div>}
                       </ActivityDetails>
                     )}
-                    <Markdown
+                    <ChatMarkdown
+                      streaming={message.status === 'streaming'}
                       content={message.content || (message.status === 'streaming' && !message.statusText && !message.thinking && !message.toolCalls?.length ? '正在思考…' : '')}
                       baseDir={selectedAgentWorkdir}
                     />
@@ -1003,7 +1194,7 @@ export function ChatView({
                     )}
                   </>
                 ) : (
-                  <Markdown content={message.content} baseDir={selectedAgentWorkdir} />
+                  <UserMessageContent content={message.content} baseDir={selectedAgentWorkdir} />
                 )}
               </div>
             </article>
@@ -1099,6 +1290,7 @@ export function ChatView({
               </div>
             )}
             <textarea
+              ref={composerRef}
               value={prompt}
               onChange={(event) => setPrompt(event.target.value)}
               onCompositionStart={() => { composingRef.current = true }}
@@ -1113,10 +1305,10 @@ export function ChatView({
                 event.preventDefault()
                 void submit()
               }}
-              placeholder={selectedAgent ? `有问题，尽管问 ${selectedAgent.name}…` : '请先选择 Agent'}
+              placeholder={selectedAgent ? translate(locale, 'chat.placeholderSelected', { name: selectedAgent.name }) : translate(locale, 'chat.placeholderEmpty')}
               title="Enter 发送，Shift+Enter 换行"
               disabled={!selectedAgent || streaming}
-              rows={2}
+              rows={1}
             />
             <div className="composer-actions" ref={composerActionsRef}>
               <div className="composer-left">
@@ -1172,6 +1364,7 @@ export function ChatView({
               </div>
               <div className="composer-right">
                 <ModelPicker
+                  locale={locale}
                   agentType={selectedAgent?.type ?? ''}
                   currentModel={currentModel}
                   currentThinking={currentThinking}
@@ -1194,8 +1387,8 @@ export function ChatView({
                     type="button"
                     onClick={() => void cancelTurn()}
                     disabled={!activeTurnId}
-                    title="停止"
-                    aria-label="停止"
+                    title={translate(locale, 'chat.stop')}
+                    aria-label={translate(locale, 'chat.stop')}
                   >
                     <span className="stop-mark" />
                   </button>
@@ -1205,8 +1398,8 @@ export function ChatView({
                     type="button"
                     onClick={() => void submit()}
                     disabled={!selectedAgent || (!prompt.trim() && attachments.length === 0)}
-                    title="发送"
-                    aria-label="发送"
+                    title={translate(locale, 'chat.send')}
+                    aria-label={translate(locale, 'chat.send')}
                   >
                     <Icon name="arrow-up" size={18} />
                   </button>
@@ -1214,7 +1407,7 @@ export function ChatView({
               </div>
             </div>
           </div>
-          <div className="composer-context">
+          {hasComposerContext && <div className="composer-context">
             {selectedAgent && <span><Icon name="agents" size={12} />{selectedAgent.name}</span>}
             {workspaceLabel && <span><Icon name="folder" size={12} />{workspaceLabel}</span>}
             <span className="composer-context-spacer" />
@@ -1227,7 +1420,7 @@ export function ChatView({
             {modelError && <span className="composer-context-error" title={modelError}>模型保存失败</span>}
             {thinkingError && <span className="composer-context-error" title={thinkingError}>推理强度保存失败</span>}
             {attachmentError && <span className="composer-context-error" title={attachmentError}>附件添加失败</span>}
-          </div>
+          </div>}
         </div>
 
         {terminalMounted && selectedAgentWorkdir && (
@@ -1244,11 +1437,13 @@ export function ChatView({
               aria-label="调整终端高度"
               onPointerDown={startTerminalResize}
             />
-            <TerminalPane
-              cwd={selectedAgentWorkdir}
-              active={terminalOpen}
-              onClose={() => setTerminalVisibility(false)}
-            />
+            <Suspense fallback={<div className="chat-work-empty">正在加载终端…</div>}>
+              <TerminalPane
+                cwd={selectedAgentWorkdir}
+                active={terminalOpen}
+                onClose={() => setTerminalVisibility(false)}
+              />
+            </Suspense>
           </section>
         )}
       </div>
@@ -1308,7 +1503,7 @@ export function ChatView({
             <>
               <div className="panel-heading">
                 <div>
-                  <h3>最近会话</h3>
+                  <h3>{translate(locale, 'chat.recentSessions')}</h3>
                   <p>{hubSessions.length + nativeSessions.length} 个会话</p>
                 </div>
               </div>
@@ -1339,19 +1534,21 @@ export function ChatView({
                         <span className={`session-state ${session.status}`} />
                         <span className="session-copy">
                           <strong>{session.title || '未命名会话'}</strong>
-                          <small>{processing ? '处理中 · ' : ''}{session.turns} 轮 · {sessionStatusLabel(session.status)}</small>
+                          <small>{session.readOnly ? '项目会话 · ' : ''}{processing ? '处理中 · ' : ''}{session.turns} 轮 · {sessionStatusLabel(session.status)}</small>
                         </span>
                       </button>
-                      <button
-                        className="session-delete-button"
-                        type="button"
-                        onClick={() => setDeleteTarget({ kind: 'hub', session })}
-                        disabled={processing}
-                        title={processing ? '请先停止当前回复' : '删除会话'}
-                        aria-label={`删除会话 ${session.title || '未命名会话'}`}
-                      >
-                        <Icon name="trash" size={14} />
-                      </button>
+                      {!session.readOnly && (
+                        <button
+                          className="session-delete-button"
+                          type="button"
+                          onClick={() => setDeleteTarget({ kind: 'hub', session })}
+                          disabled={processing}
+                          title={processing ? '请先停止当前回复' : '删除会话'}
+                          aria-label={`删除会话 ${session.title || '未命名会话'}`}
+                        >
+                          <Icon name="trash" size={14} />
+                        </button>
+                      )}
                     </div>
                     )
                   })}
@@ -1390,16 +1587,18 @@ export function ChatView({
                   )}
                 </div>
               ) : (
-                <p className="muted">选择 Agent 后显示会话记录。</p>
+                <p className="muted">{translate(locale, 'chat.selectAgentForSessions')}</p>
               )}
             </>
           ) : (
-            <ChatWorkPanel
-              workdir={selectedAgentWorkdir}
-              tab={sideTab}
-              openFileRequest={openFileRequest}
-              onClosePanel={() => updateSidePanelOpen(false)}
-            />
+            <Suspense fallback={<div className="chat-work-empty">正在加载文件与变更…</div>}>
+              <ChatWorkPanel
+                workdir={selectedAgentWorkdir}
+                tab={sideTab}
+                openFileRequest={openFileRequest}
+                onClosePanel={() => updateSidePanelOpen(false)}
+              />
+            </Suspense>
           )}
         </aside>
       )}

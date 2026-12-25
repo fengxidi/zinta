@@ -20,6 +20,19 @@ func (s *Service) appendMessage(r *protocol.ProjectRequirement, fromRole, fromAg
 	})
 }
 
+func hasUndeliveredFor(r *protocol.ProjectRequirement, agentID, role string) bool {
+	for i := range r.Messages {
+		msg := &r.Messages[i]
+		if msg.DeliveredAt != nil || msg.FromRole != protocol.ProjectRoleUser {
+			continue
+		}
+		if msg.ToAgentID == agentID || (msg.ToAgentID == "" && msg.ToRole == role) {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Service) takeInbox(r *protocol.ProjectRequirement, agentID, role string) string {
 	var lines []string
 	now := s.now()

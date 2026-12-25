@@ -129,7 +129,7 @@ func TestExecuteOptionsCarryWorkdir(t *testing.T) {
 	defer peer.Close()
 	c.ws = <-accepted
 	defer c.ws.Close()
-	stream, err := h.ExecuteWithOptions(context.Background(), ag, "session", "prompt", "", time.Second, nil, ExecuteOptions{Workdir: "/work/task"})
+	stream, err := h.ExecuteWithOptions(context.Background(), ag, "session", "prompt", "", time.Second, nil, ExecuteOptions{Workdir: "/work/task", WorktreeRepoURL: "https://git.example/repo.git", WorktreeRepoPath: "/repos/repo", WorktreeBranch: "project/req/T1", CollectArtifacts: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -138,11 +138,14 @@ func TestExecuteOptionsCarryWorkdir(t *testing.T) {
 	if err := peer.ReadJSON(&f); err != nil {
 		t.Fatal(err)
 	}
-	if f.Workdir != "/work/task" {
+	if f.Workdir != "/work/task" || f.WorktreeRepoURL != "https://git.example/repo.git" || f.WorktreeRepoPath != "/repos/repo" || f.WorktreeBranch != "project/req/T1" || !f.CollectArtifacts {
 		t.Fatalf("workdir frame=%+v", f)
 	}
-	h.routeEnd(c, &protocol.Frame{RequestID: f.RequestID, Kind: protocol.EndKindTurn})
-	_ = stream.Wait()
+	h.routeEnd(c, &protocol.Frame{RequestID: f.RequestID, Kind: protocol.EndKindTurn, Artifacts: []string{"a.txt", "nested/b.csv"}})
+	got := stream.Wait()
+	if got.Kind != protocol.EndKindTurn || len(got.Artifacts) != 2 || got.Artifacts[0] != "a.txt" {
+		t.Fatalf("end=%+v", got)
+	}
 }
 
 func TestHubSupportsDiscussionReportsRunnerCapability(t *testing.T) {

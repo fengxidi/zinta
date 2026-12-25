@@ -25,7 +25,7 @@ import { Icon } from './Icon'
 import { Modal } from './Modal'
 import { ChatView } from './ChatView'
 import { WorkspaceInspector } from './workspace/WorkspaceInspector'
-import { useAppStore } from '../store/useAppStore'
+import { selectRunningAgentSessions, useAppStore } from '../store/useAppStore'
 
 const REPO_STORAGE_KEY = 'zinta.desktop.workspace.repo'
 const PROJECTS_STORAGE_KEY = 'zinta.desktop.workspace.projects'
@@ -40,6 +40,7 @@ const TURN_CHANGES_STORAGE_KEY = 'zinta.desktop.workspace.turn-changes'
 
 interface WorkspaceViewProps {
   onQuickStart: (workdir: string) => void
+  visible?: boolean
   requestPath?: string
   requestWorktreePath?: string
   requestToken?: number
@@ -111,7 +112,7 @@ function newCheckpointId(): string {
   return `cp-${random}`
 }
 
-export function WorkspaceView({ onQuickStart, requestPath, requestWorktreePath, requestToken }: WorkspaceViewProps) {
+export function WorkspaceView({ onQuickStart, visible = true, requestPath, requestWorktreePath, requestToken }: WorkspaceViewProps) {
   const [projects, setProjects] = useState<GitWorkspace[]>([])
   const [activeRepoPath, setActiveRepoPath] = useState(() => window.localStorage.getItem(REPO_STORAGE_KEY) ?? '')
   const [selectedPath, setSelectedPath] = useState('')
@@ -139,8 +140,7 @@ export function WorkspaceView({ onQuickStart, requestPath, requestWorktreePath, 
   const sessionsByAgent = useAppStore((state) => state.sessionsByAgent)
   const nativeSessionsByAgent = useAppStore((state) => state.nativeSessionsByAgent)
   const activeSessionId = useAppStore((state) => state.activeSessionId)
-  const streaming = useAppStore((state) => state.streaming)
-  const conversations = useAppStore((state) => state.conversations)
+  const runningAgentSessions = useAppStore(selectRunningAgentSessions)
   const selectAgent = useAppStore((state) => state.selectAgent)
   const setActiveWorkspacePath = useAppStore((state) => state.setActiveWorkspacePath)
   const newSession = useAppStore((state) => state.newSession)
@@ -181,23 +181,16 @@ export function WorkspaceView({ onQuickStart, requestPath, requestWorktreePath, 
   const rightPanelVisible = rightPanelOpen && Boolean(selectedWorktree) && workspaceRightWidth > 0
   const streamingStateByAgent = useMemo(() => {
     const map = new Map<string, { sessionId?: string; nativeSessionId?: string }>()
-    for (const [id, conversation] of Object.entries(conversations)) {
-      if (!conversation.streaming) continue
-      const sessionId = conversation.activeSessionId ?? (id === selectedAgentId ? activeSessionId : null)
+    const entries = runningAgentSessions ? JSON.parse(runningAgentSessions) as Array<[string, string]> : []
+    for (const [id, session] of entries) {
+      const sessionId = session || (id === selectedAgentId ? activeSessionId : null)
       const nativeSessionId = sessionId
         ? (sessionsByAgent[id] ?? []).find((session) => session.id === sessionId)?.nativeSessionId
         : undefined
       map.set(id, { sessionId: sessionId ?? undefined, nativeSessionId })
     }
-    if (selectedAgentId && streaming && !map.has(selectedAgentId)) {
-      const sessionId = activeSessionId ?? undefined
-      const nativeSessionId = sessionId
-        ? (sessionsByAgent[selectedAgentId] ?? []).find((session) => session.id === sessionId)?.nativeSessionId
-        : undefined
-      map.set(selectedAgentId, { sessionId, nativeSessionId })
-    }
     return map
-  }, [conversations, selectedAgentId, streaming, activeSessionId, sessionsByAgent])
+  }, [runningAgentSessions, selectedAgentId, activeSessionId, sessionsByAgent])
 
   const loadDiff = useCallback(async (path: string) => {
     const request = diffRequest.current + 1
@@ -1043,7 +1036,7 @@ export function WorkspaceView({ onQuickStart, requestPath, requestWorktreePath, 
 
               <div className="workspace-center-body">
                 <div className="workspace-center-pane">
-                  <ChatView
+                  {visible && <ChatView
                     workspaceMode
                     workdir={selectedWorktree.path}
                     workspacePanelOpen={rightPanelVisible}
@@ -1063,7 +1056,7 @@ export function WorkspaceView({ onQuickStart, requestPath, requestWorktreePath, 
                     onRejectAll={() => void rejectWorkspaceChange()}
                     reviewBusy={reviewBusy}
                     onQuickStart={() => onQuickStart(selectedWorktree.path)}
-                  />
+                  />}
                 </div>
               </div>
 

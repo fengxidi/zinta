@@ -54,6 +54,7 @@ export interface Session {
   status: 'active' | 'closed' | string
   title: string
   turns: number
+  readOnly?: boolean
   createdAt: string
   updatedAt: string
 }
@@ -63,6 +64,7 @@ export interface Turn {
   sessionId: string
   seq: number
   promptDigest: string
+  prompt?: string
   status: 'queued' | 'streaming' | 'done' | 'error' | 'canceled' | 'timeout' | string
   error?: string
   eventsCount: number

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { applyChatEvent } from './chatEvents'
+import { applyChatEvent, applyChatEvents } from './chatEvents'
 import type { ChatMessage } from '../types'
 
 const assistant = (): ChatMessage => ({
@@ -113,5 +113,21 @@ describe('applyChatEvent', () => {
     message = applyChatEvent(message, { type: 'result', text: 'done', at: '2026-12-19T10:00:05Z' })
     expect(message.durationMs).toBe(5000)
     expect(message.toolCalls?.[0]).toMatchObject({ startedAt: '2026-12-19T10:00:01Z', finishedAt: '2026-12-19T10:00:03.500Z', durationMs: 2500 })
+  })
+})
+
+describe('applyChatEvents', () => {
+  it('matches sequential event folding while coalescing consecutive text and thinking', () => {
+    const events = [
+      { type: 'text', text: 'hello ' },
+      { type: 'text', text: 'world' },
+      { type: 'thinking', text: 'plan ' },
+      { type: 'thinking', text: 'next' },
+      { type: 'tool_call', toolName: 'read', text: '{"path":"README.md"}', seq: 1, turnId: 'tn-1' },
+      { type: 'tool_result', toolName: 'read', text: 'contents', toolCallId: 'tool-tn-1-1-0', toolStatus: 'completed' },
+      { type: 'result', text: 'final' },
+    ]
+    const sequential = events.reduce(applyChatEvent, assistant())
+    expect(applyChatEvents(assistant(), events)).toEqual(sequential)
   })
 })

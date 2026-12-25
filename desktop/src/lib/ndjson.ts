@@ -22,6 +22,8 @@ export interface NDJSONHandlers {
   onEnd?: (end: EndFrame) => void
 }
 
+const YIELD_EVERY_EVENTS = 500
+
 export async function consumeNDJSON(
   body: ReadableStream<Uint8Array>,
   handlers: NDJSONHandlers = {},
@@ -52,16 +54,29 @@ export async function consumeNDJSON(
     handlers.onEvent?.(value as ChatEvent)
   }
 
+  let sinceYield = 0
+  const consumeLines = async (batch: string[]) => {
+    for (const line of batch) {
+      consume(line)
+      sinceYield += 1
+      if (sinceYield >= YIELD_EVERY_EVENTS) {
+        sinceYield = 0
+        await new Promise<void>((resolve) => setTimeout(resolve, 0))
+        signal?.throwIfAborted()
+      }
+    }
+  }
+
   try {
     signal?.throwIfAborted()
     while (true) {
       const { done, value } = await reader.read()
       signal?.throwIfAborted()
       if (done) break
-      for (const line of lines.push(decoder.decode(value, { stream: true }))) consume(line)
+      await consumeLines(lines.push(decoder.decode(value, { stream: true })))
     }
-    for (const line of lines.push(decoder.decode())) consume(line)
-    for (const line of lines.finish()) consume(line)
+    await consumeLines(lines.push(decoder.decode()))
+    await consumeLines(lines.finish())
     return end
   } catch (error) {
     await reader.cancel().catch(() => undefined)

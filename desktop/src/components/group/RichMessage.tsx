@@ -1,8 +1,9 @@
+import { memo } from 'react'
 import type { ChatMessage } from '../../types'
 import { ActivityDetails } from '../ActivityDetails'
 import { Markdown } from '../Markdown'
 
-export function RichMessage({ message, active = false }: { message: ChatMessage; active?: boolean }) {
+export const RichMessage = memo(function RichMessage({ message, active = false }: { message: ChatMessage; active?: boolean }) {
   return <>
     {message.statusText && <p className="group-progress-note">{message.statusText}</p>}
     {message.thinking && (
@@ -16,6 +17,6 @@ export function RichMessage({ message, active = false }: { message: ChatMessage;
       </ActivityDetails>
     )}
     {!!message.approvals?.length && <details className="group-approval-history"><summary>审批记录 · {message.approvals.length} 项</summary>{message.approvals.map(approval => <div key={approval.id}><strong>{approval.title || approval.kind || '审批'}</strong><span> · {({ pending: '等待审批', submitting: '提交中', accepted: '已允许', acceptForSession: '会话内允许', declined: '已拒绝', canceled: '已取消' }[approval.status])}</span>{approval.command && <pre>{approval.command}</pre>}</div>)}</details>}
-    {message.content && <Markdown content={message.content} />}
+    {message.content && <Markdown content={message.content} streaming={active} />}
   </>
-}
+})

@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { useShallow } from 'zustand/react/shallow'
 import { HubClient } from '../lib/api'
 import { Icon } from './Icon'
-import { connectionScope, discussionActive, effectiveStageExecutions, executionActive, mergeDiscussionHistory, resolveDiscussionSelection, statusLabel, type Discussion, type DiscussionExecution, type DiscussionInput, type GroupConversation } from '../lib/discussion'
+import { translate } from '../lib/i18n'
+import { connectionScope, discussionActive, effectiveStageExecutions, executionActive, mergeDiscussionHistory, resolveDiscussionSelection, sameDiscussionSnapshot, statusLabel, type Discussion, type DiscussionExecution, type DiscussionInput, type GroupConversation } from '../lib/discussion'
 import { useAppStore } from '../store/useAppStore'
 import { readGroupNavigation, writeGroupNavigation } from '../store/groupNavigation'
 import { GroupDialog } from './group/GroupDialog'
@@ -22,7 +24,14 @@ async function allPages<T>(load: (cursor: string) => Promise<Page<T>>) {
   return items
 }
 export function GroupChatView() {
-  const { mode, activeProfileId, profiles, localService, currentUser, serviceState } = useAppStore()
+  const { mode, activeProfileId, profiles, localService, currentUser, serviceState } = useAppStore(useShallow((state) => ({
+    mode: state.mode,
+    activeProfileId: state.activeProfileId,
+    profiles: state.profiles,
+    localService: state.localService,
+    currentUser: state.currentUser,
+    serviceState: state.serviceState,
+  })))
   const profile = profiles.find(p => p.id === activeProfileId)
   const url = mode === 'local' ? localService?.url : profile?.hubUrl
   const token = mode === 'local' ? localService?.token : profile?.token
@@ -49,6 +58,7 @@ function memberSummary(group: GroupConversation) {
 }
 
 function GroupWorkspace({ client, scope }: { client: HubClient; scope: string }) {
+  const locale = useAppStore((s) => s.locale) ?? 'zh-CN'
   const [groups, setGroups] = useState<GroupConversation[]>([])
   const [navigation, setNavigation] = useState(() => readGroupNavigation(scope))
   const [dialog, setDialog] = useState(false)
@@ -65,7 +75,16 @@ function GroupWorkspace({ client, scope }: { client: HubClient; scope: string })
     try {
       const result = await allPages(cursor => client.listGroups(cursor))
       if (!alive.current || requestRevision !== loadRevision.current) return
-      setGroups(result); setLoaded(true); setError('')
+      setGroups(current => {
+        const unchanged = current.length === result.length && current.every((group, index) => (
+          group.id === result[index].id
+          && group.version === result[index].version
+          && group.status === result[index].status
+          && group.activeDiscussionId === result[index].activeDiscussionId
+        ))
+        return unchanged ? current : result
+      })
+      setLoaded(true); setError('')
       const recent = await Promise.allSettled(result.map(async group => {
         const page = await client.listDiscussions(group.id)
         const item = (page.items || []).find(d => discussionActive(d.status)) || page.items?.[0]
@@ -80,21 +99,43 @@ function GroupWorkspace({ client, scope }: { client: HubClient; scope: string })
           answered.add(groupId)
           if (item.value) fetched.set(groupId, item.value[1])
         })
-        setLatest(old => Object.fromEntries(result.flatMap(group => {
-          const item = fetched.get(group.id) || (!answered.has(group.id) ? old[group.id] : undefined)
-          return item ? [[group.id, item] as const] : []
-        })))
+        setLatest(old => {
+          const next: Record<string, Discussion> = {}
+          let changed = false
+          for (const group of result) {
+            const fetchedItem = fetched.get(group.id) || (!answered.has(group.id) ? old[group.id] : undefined)
+            if (!fetchedItem) {
+              if (old[group.id]) changed = true
+              continue
+            }
+            const previous = old[group.id]
+            if (previous && sameDiscussionSnapshot(previous, fetchedItem)) {
+              next[group.id] = previous
+            } else {
+              next[group.id] = fetchedItem
+              changed = true
+            }
+          }
+          return changed || Object.keys(next).length !== Object.keys(old).length ? next : old
+        })
       }
     } catch (e) { if (alive.current) setError(String(e)) }
     finally { loading.current = false }
   }
-  useEffect(() => { alive.current = true; void load(); const timer = setInterval(() => void load(), 5000); return () => { alive.current = false; clearInterval(timer) } }, [client])
+  useEffect(() => {
+    alive.current = true
+    void load()
+    const timer = setInterval(() => {
+      if (document.visibilityState !== 'hidden') void load()
+    }, 10000)
+    return () => { alive.current = false; clearInterval(timer) }
+  }, [client])
   useEffect(() => { writeGroupNavigation(scope, navigation) }, [scope, navigation])
   useEffect(() => {
     if (!navigation.groupId && groups.length) setNavigation((old) => old.groupId ? old : { ...old, groupId: groups[0].id })
   }, [groups, navigation.groupId])
   const group = groups.find(g => g.id === navigation.groupId)
-  const createButton = <button className="primary-button compact group-create-button" onClick={() => setDialog(true)}><Icon name="plus" size={14} />新建群聊</button>
+  const createButton = <button className="primary-button compact group-create-button" onClick={() => setDialog(true)}><Icon name="plus" size={14} />{translate(locale, 'groups.create')}</button>
   const deleteGroup = (id: string) => {
     loadRevision.current += 1
     const remaining = groups.filter(item => item.id !== id)
@@ -114,25 +155,25 @@ function GroupWorkspace({ client, scope }: { client: HubClient; scope: string })
   return <div className="group-workspace">
     <aside className="group-list">
       <header className="group-list-header">
-        <div><small>GROUP CHATS</small><h2>群聊</h2></div>
+        <div><small>GROUP CHATS</small><h2>{translate(locale, 'groups.title')}</h2></div>
         {createButton}
       </header>
       {error && <p role="alert" className="group-warning group-list-error">{error}<button className="text-button" onClick={() => void load()}>重新加载</button></p>}
-      {!loaded && !error && <p className="group-picker-empty">正在读取群聊…</p>}
+      {!loaded && !error && <p className="group-picker-empty">{translate(locale, 'groups.loading')}</p>}
       {loaded && !groups.length && <div className="group-list-empty">
         <span className="group-empty-mark"><Icon name="agents" size={22} /></span>
-        <strong>还没有群聊</strong>
-        <p>把多个 Agent 组织成一个有终点的讨论，选出更完整的方案。</p>
+        <strong>{translate(locale, 'groups.emptyTitle')}</strong>
+        <p>{translate(locale, 'groups.emptyDesc')}</p>
         {createButton}
       </div>}
       <div className="group-list-items">
         {groups.map(g => {
           const recent = latest[g.id]
           const waiting = recent?.executions?.some(e => e.status === 'waiting_approval')
-          const state = g.status === 'archived' ? '已归档' : waiting ? '等待审批' : g.activeDiscussionId ? '讨论中' : '空闲'
+          const state = g.status === 'archived' ? translate(locale, 'groups.state.archived') : waiting ? translate(locale, 'groups.state.waiting') : g.activeDiscussionId ? translate(locale, 'groups.state.running') : translate(locale, 'groups.state.idle')
           return <button className={`group-list-item ${g.id === navigation.groupId ? 'selected' : ''}`} key={g.id} aria-current={g.id === navigation.groupId ? 'true' : undefined} onClick={() => setNavigation(old => ({ ...old, groupId: g.id }))}>
             <span className="group-list-top">
-              <span className={`group-mode-badge ${g.allowTools ? 'tools' : ''}`}>{g.allowTools ? '允许工具' : '纯文本'}</span>
+              <span className={`group-mode-badge ${g.allowTools ? 'tools' : ''}`}>{g.allowTools ? translate(locale, 'groups.mode.tools') : translate(locale, 'groups.mode.text')}</span>
               <span className={`group-state ${waiting ? 'waiting' : g.activeDiscussionId ? 'running' : ''}`}>{state}</span>
             </span>
             <strong>{g.name}</strong>
@@ -143,7 +184,21 @@ function GroupWorkspace({ client, scope }: { client: HubClient; scope: string })
       </div>
     </aside>
     {group
-      ? <GroupPane key={group.id} client={client} group={group} selectedId={navigation.discussions[group.id] || ''} onSelect={id => setNavigation(old => ({ ...old, discussions: { ...old.discussions, [group.id]: id } }))} onGroupChanged={g => { if (alive.current) setGroups(old => old.map(item => item.id === g.id ? g : item)) }} onDiscussionChanged={d => setLatest(old => {
+      ? <GroupPane key={group.id} client={client} group={group} selectedId={navigation.discussions[group.id] || ''} onSelect={id => setNavigation(old => ({ ...old, discussions: { ...old.discussions, [group.id]: id } }))} onGroupChanged={g => { if (alive.current) setGroups(old => {
+        const index = old.findIndex(item => item.id === g.id)
+        if (index < 0) return [g, ...old]
+        const previous = old[index]
+        if (
+          g.version <= previous.version
+          && g.status === previous.status
+          && g.activeDiscussionId === previous.activeDiscussionId
+          && g.name === previous.name
+          && g.allowTools === previous.allowTools
+        ) return old
+        const next = [...old]
+        next[index] = g
+        return next
+      }) }} onDiscussionChanged={d => setLatest(old => {
         const current = old[group.id]
         return !current || current.id === d.id || discussionActive(d.status) ? { ...old, [group.id]: d } : old
       })} onDeleted={() => deleteGroup(group.id)} />
@@ -197,7 +252,10 @@ function GroupPane({ client, group, selectedId, onSelect, onGroupChanged, onDisc
         }
       } catch (e) { if (!canceled) setError(String(e)) } finally { loading = false }
     }
-    void refresh(); const timer = setInterval(() => void refresh(), 6000)
+    void refresh()
+    const timer = setInterval(() => {
+      if (document.visibilityState !== 'hidden') void refresh()
+    }, 10000)
     return () => { canceled = true; alive.current = false; clearInterval(timer) }
   }, [client, group.id, selectedId])
   const active = !!group.activeDiscussionId || history.some(d => discussionActive(d.status))

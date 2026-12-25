@@ -16,13 +16,68 @@ export const emptyEvents = (discussionId: string): DiscussionEvents => ({ discus
 export const discussionActive = (status: string) => ['pending', 'running', 'canceling'].includes(status)
 export const executionActive = (status: string) => ['pending', 'submitted', 'running', 'waiting_approval'].includes(status)
 export const discussionRefreshDelay = (status?: string) => status && discussionActive(status) ? 5000 : 15000
+
+export function sameDiscussionSnapshot(left: Discussion, right: Discussion): boolean {
+  if (left === right) return true
+  if (
+    left.id !== right.id
+    || left.version !== right.version
+    || left.status !== right.status
+    || left.phase !== right.phase
+    || left.activeRevision !== right.activeRevision
+    || left.lastSeq !== right.lastSeq
+    || left.callCount !== right.callCount
+    || left.canResume !== right.canResume
+    || left.updatedAt !== right.updatedAt
+    || left.deadline !== right.deadline
+  ) return false
+  if (left.executions.length !== right.executions.length || left.revisions.length !== right.revisions.length) return false
+  for (let index = 0; index < left.executions.length; index += 1) {
+    const a = left.executions[index]
+    const b = right.executions[index]
+    if (
+      a.id !== b.id
+      || a.revision !== b.revision
+      || a.round !== b.round
+      || a.agentId !== b.agentId
+      || a.kind !== b.kind
+      || a.attempt !== b.attempt
+      || a.status !== b.status
+      || a.output !== b.output
+      || a.error !== b.error
+      || a.lastTurnSeq !== b.lastTurnSeq
+      || a.sessionId !== b.sessionId
+      || a.turnId !== b.turnId
+    ) return false
+  }
+  for (let index = 0; index < left.revisions.length; index += 1) {
+    const a = left.revisions[index]
+    const b = right.revisions[index]
+    if (
+      a.revision !== b.revision
+      || a.reason !== b.reason
+      || a.status !== b.status
+      || a.summary !== b.summary
+    ) return false
+  }
+  return true
+}
+
 export function mergeDiscussionHistory(current: Discussion[], incoming: Discussion[]) {
   const byId = new Map(current.map(item => [item.id, item]))
+  let changed = false
   for (const item of incoming) {
     const previous = byId.get(item.id)
-    if (!previous || item.version >= previous.version) byId.set(item.id, item)
+    if (!previous || item.version > previous.version) {
+      byId.set(item.id, item)
+      changed = true
+    }
   }
-  return [...byId.values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id))
+  if (!changed) return current
+  const next = [...byId.values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id))
+  return next.length === current.length && next.every((item, index) => item === current[index])
+    ? current
+    : next
 }
 export function resolveDiscussionSelection(selectedId: string, discussions: Discussion[], activeDiscussionId: string) {
   if (selectedId && discussions.some(item => item.id === selectedId)) return selectedId

@@ -1,18 +1,21 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useShallow } from 'zustand/react/shallow'
 import { useAppStore } from './store/useAppStore'
 import { isDesktopRuntime, onServiceExit, onServiceLog } from './lib/tauri'
 import { applyThemeToDocument } from './lib/themes'
+import { applyLocaleToDocument, translate } from './lib/i18n'
 import { Sidebar } from './components/Sidebar'
 import { TopBar } from './components/TopBar'
-import { ChatView } from './components/ChatView'
-import { AgentsView } from './components/AgentsView'
-import { SettingsView } from './components/SettingsView'
-import { QuickStartDialog } from './components/QuickStartDialog'
-import { ConnectionDialog } from './components/ConnectionDialog'
-import { WorkspaceView } from './components/WorkspaceView'
-import { GroupChatView } from './components/GroupChatView'
-import { ProjectGroupsView } from './components/ProjectGroupsView'
-import { CompareView } from './components/CompareView'
+
+const ChatView = lazy(() => import('./components/ChatView').then((module) => ({ default: module.ChatView })))
+const AgentsView = lazy(() => import('./components/AgentsView').then((module) => ({ default: module.AgentsView })))
+const SettingsView = lazy(() => import('./components/SettingsView').then((module) => ({ default: module.SettingsView })))
+const WorkspaceView = lazy(() => import('./components/WorkspaceView').then((module) => ({ default: module.WorkspaceView })))
+const GroupChatView = lazy(() => import('./components/GroupChatView').then((module) => ({ default: module.GroupChatView })))
+const ProjectGroupsView = lazy(() => import('./components/ProjectGroupsView').then((module) => ({ default: module.ProjectGroupsView })))
+const CompareView = lazy(() => import('./components/CompareView').then((module) => ({ default: module.CompareView })))
+const QuickStartDialog = lazy(() => import('./components/QuickStartDialog').then((module) => ({ default: module.QuickStartDialog })))
+const ConnectionDialog = lazy(() => import('./components/ConnectionDialog').then((module) => ({ default: module.ConnectionDialog })))
 
 const SIDEBAR_COLLAPSED_KEY = 'zinta.desktop.sidebar.collapsed'
 
@@ -24,6 +27,7 @@ export function App() {
     serviceState,
     error,
     notice,
+    locale,
     theme,
     customThemes,
     clearNotice,
@@ -32,7 +36,23 @@ export function App() {
     boot,
     activateLocal,
     openWorkspace,
-  } = useAppStore()
+  } = useAppStore(useShallow((state) => ({
+    booted: state.booted,
+    page: state.page,
+    workspaceRequest: state.workspaceRequest,
+    serviceState: state.serviceState,
+    error: state.error,
+    notice: state.notice,
+    locale: state.locale,
+    theme: state.theme,
+    customThemes: state.customThemes,
+    clearNotice: state.clearNotice,
+    appendServiceLog: state.appendServiceLog,
+    handleServiceExit: state.handleServiceExit,
+    boot: state.boot,
+    activateLocal: state.activateLocal,
+    openWorkspace: state.openWorkspace,
+  })))
   const [quickOpen, setQuickOpen] = useState(false)
   const [quickWorkdir, setQuickWorkdir] = useState<string | null>(null)
   const [quickKeepPage, setQuickKeepPage] = useState(false)
@@ -51,15 +71,26 @@ export function App() {
     applyThemeToDocument(theme, customThemes)
   }, [theme, customThemes])
 
+  useLayoutEffect(() => {
+    applyLocaleToDocument(locale)
+    let active = true
+    void import('./lib/domI18n').then(({ applyDomTranslations }) => {
+      if (active) applyDomTranslations(locale)
+    })
+    return () => { active = false }
+  }, [locale])
+
   useEffect(() => {
     window.localStorage.setItem(SIDEBAR_COLLAPSED_KEY, sidebarCollapsed ? '1' : '0')
   }, [sidebarCollapsed])
 
   useEffect(() => {
-    if (bootStarted.current) return
+    if (booted || bootStarted.current) return
     bootStarted.current = true
-    void boot()
-  }, [boot])
+    void boot().finally(() => {
+      bootStarted.current = false
+    })
+  }, [boot, booted])
 
   useEffect(() => {
     if (page === 'workspace') setWorkspaceMounted(true)
@@ -91,7 +122,7 @@ export function App() {
       <div className="splash-screen">
         <div className="brand-mark large">Z</div>
         <h1>Zinta Desktop</h1>
-        <p>正在读取连接配置并准备本地服务…</p>
+        <p>{translate(locale, 'app.loading')}</p>
       </div>
     )
   }
@@ -100,8 +131,8 @@ export function App() {
     return (
       <div className="splash-screen">
         <div className="brand-mark large">Z</div>
-        <h1>请使用 Tauri 启动桌面端</h1>
-        <p>{error || '当前页面运行在普通浏览器中，无法启动本地 Sidecar。'}</p>
+        <h1>{translate(locale, 'app.tauriTitle')}</h1>
+        <p>{error || translate(locale, 'app.browserError')}</p>
         <code>cd desktop && npm install && npm run tauri dev</code>
       </div>
     )
@@ -121,61 +152,72 @@ export function App() {
         />
         {(error || serviceState === 'error') && (
           <div className="error-banner">
-            <span>{error || '服务连接异常'}</span>
+            <span>{error || translate(locale, 'app.serviceError')}</span>
             {useAppStore.getState().mode === 'local' && (
               <button className="secondary-button compact" onClick={() => void activateLocal().catch(() => undefined)}>
-                重启本地服务
+                {translate(locale, 'app.restartLocal')}
               </button>
             )}
           </div>
         )}
-        <main className="page-content">
-          {page === 'chat' && <ChatView onQuickStart={() => openQuickStart()} />}
-          {page === 'groups' && <GroupChatView />}
-          {page === 'projects' && <ProjectGroupsView />}
-          {page === 'compare' && (
-            <CompareView
-              onQuickStart={() => openQuickStart()}
-              onOpenSession={(agentId, sessionId) => {
-                void useAppStore.getState().openAgentSession(agentId, sessionId).catch(() => undefined)
-              }}
-              onOpenWorkspace={(path) => {
-                openWorkspace(path)
-              }}
-            />
-          )}
+        <main className={`page-content${page === 'projects' || page === 'groups' ? ' is-flush' : ''}`}>
+          <Suspense fallback={<div className="empty-state"><p>{translate(locale, 'app.loading')}</p></div>}>
+            {page === 'chat' && <ChatView onQuickStart={() => openQuickStart()} />}
+            {page === 'groups' && <GroupChatView />}
+            {page === 'projects' && <ProjectGroupsView />}
+            {page === 'compare' && (
+              <CompareView
+                onQuickStart={() => openQuickStart()}
+                onOpenSession={(agentId, sessionId) => {
+                  void useAppStore.getState().openAgentSession(agentId, sessionId).catch(() => undefined)
+                }}
+                onOpenWorkspace={(path) => {
+                  openWorkspace(path)
+                }}
+              />
+            )}
+            {page === 'agents' && <AgentsView onQuickStart={() => openQuickStart()} />}
+            {page === 'settings' && <SettingsView onConnectRemote={() => setConnectOpen(true)} />}
+          </Suspense>
           {workspaceMounted && (
             <div
               className={`workspace-page-keepalive${page === 'workspace' ? '' : ' is-hidden'}`}
               aria-hidden={page !== 'workspace'}
             >
-              <WorkspaceView
-                onQuickStart={(workdir) => openQuickStart(workdir, { keepPage: true })}
-                requestPath={workspaceRequest?.path}
-                requestWorktreePath={workspaceRequest?.worktreePath}
-                requestToken={workspaceRequest?.token}
-              />
+              <Suspense fallback={page === 'workspace' ? <div className="empty-state"><p>{translate(locale, 'app.loading')}</p></div> : null}>
+                <WorkspaceView
+                  visible={page === 'workspace'}
+                  onQuickStart={(workdir) => openQuickStart(workdir, { keepPage: true })}
+                  requestPath={workspaceRequest?.path}
+                  requestWorktreePath={workspaceRequest?.worktreePath}
+                  requestToken={workspaceRequest?.token}
+                />
+              </Suspense>
             </div>
           )}
-          {page === 'agents' && <AgentsView onQuickStart={() => openQuickStart()} />}
-          {page === 'settings' && <SettingsView onConnectRemote={() => setConnectOpen(true)} />}
         </main>
       </div>
 
       {quickOpen && (
-        <QuickStartDialog
-          initialWorkdir={quickWorkdir ?? undefined}
-          keepPage={quickKeepPage}
-          onClose={() => { setQuickOpen(false); setQuickWorkdir(null); setQuickKeepPage(false) }}
-        />
+        <Suspense fallback={null}>
+          <QuickStartDialog
+            initialWorkdir={quickWorkdir ?? undefined}
+            keepPage={quickKeepPage}
+            onClose={() => { setQuickOpen(false); setQuickWorkdir(null); setQuickKeepPage(false) }}
+          />
+        </Suspense>
       )}
-      {connectOpen && <ConnectionDialog onClose={() => setConnectOpen(false)} />}
+      {connectOpen && (
+        <Suspense fallback={null}>
+          <ConnectionDialog onClose={() => setConnectOpen(false)} />
+        </Suspense>
+      )}
 
       {notice && (
         <div className={`toast ${notice.kind}`} role="status" aria-live="polite">
           <span className="toast-mark" />
           <span>{notice.text}</span>
-          <button type="button" aria-label="关闭通知" onClick={clearNotice}>×</button>
+          <button type="button" aria-label={translate(locale, 'app.closeNotice')} onClick={clearNotice}>×</button>
         </div>
       )}
     </div>

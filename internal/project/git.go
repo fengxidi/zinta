@@ -163,7 +163,7 @@ func localMode(repo protocol.ProjectRepository) bool {
 	return strings.TrimSpace(repo.RemoteURL) == "" && strings.TrimSpace(repo.LocalPath) != ""
 }
 
-func localRepositoryPath(ctx context.Context, raw string) (string, error) {
+func localDirectoryPath(raw string) (string, error) {
 	path := strings.TrimSpace(raw)
 	if strings.HasPrefix(path, "~/") {
 		if home, err := os.UserHomeDir(); err == nil {
@@ -178,10 +178,35 @@ func localRepositoryPath(ctx context.Context, raw string) (string, error) {
 	if err != nil || !st.IsDir() {
 		return "", fmt.Errorf("%w: local repository path is not a directory: %s", protocol.ErrBadRequest, path)
 	}
+	return path, nil
+}
+
+func localRepositoryPath(ctx context.Context, raw string) (string, error) {
+	path, err := localDirectoryPath(raw)
+	if err != nil {
+		return "", err
+	}
 	if _, err := runGit(ctx, path, "rev-parse", "--git-dir"); err != nil {
 		return "", fmt.Errorf("%w: local path is not a Git repository: %s", protocol.ErrBadRequest, path)
 	}
 	return path, nil
+}
+
+// localPlainMode reports whether a local repository path is a normal directory
+// rather than a Git working tree. Business data and document tasks run directly
+// in that directory without branch or merge operations.
+func localPlainMode(ctx context.Context, repo protocol.ProjectRepository) (bool, error) {
+	if !localMode(repo) {
+		return false, nil
+	}
+	path, err := localDirectoryPath(repo.LocalPath)
+	if err != nil {
+		return false, err
+	}
+	if _, err := runGit(ctx, path, "rev-parse", "--git-dir"); err != nil {
+		return true, nil
+	}
+	return false, nil
 }
 
 func repoBranchRef(repo protocol.ProjectRepository, branch string) string {
@@ -222,6 +247,11 @@ func (g *CommandGit) CreateTaskBranch(ctx context.Context, repo protocol.Project
 	lock := g.repoLock(repo.ID)
 	lock.Lock()
 	defer lock.Unlock()
+	if plain, err := localPlainMode(ctx, repo); err != nil {
+		return "", err
+	} else if plain {
+		return "", nil
+	}
 	path, err := g.ensureRepository(ctx, repo)
 	if err != nil {
 		return "", err
@@ -230,9 +260,9 @@ func (g *CommandGit) CreateTaskBranch(ctx context.Context, repo protocol.Project
 		if sha, verifyErr := runGit(ctx, path, "rev-parse", "--verify", "refs/heads/"+branch); verifyErr == nil {
 			return sha, nil
 		}
-		baseSHA, err := runGit(ctx, path, "rev-parse", "--verify", "refs/heads/"+base)
+		baseSHA, err := g.ensureBaseSHA(ctx, path, repo, base)
 		if err != nil {
-			return "", fmt.Errorf("base branch %q unavailable: %w", base, err)
+			return "", err
 		}
 		if _, err := runGit(ctx, path, "update-ref", "refs/heads/"+branch, baseSHA); err != nil {
 			return "", err
@@ -245,9 +275,9 @@ func (g *CommandGit) CreateTaskBranch(ctx context.Context, repo protocol.Project
 			return fields[0], nil
 		}
 	}
-	baseSHA, err := runGit(ctx, path, "rev-parse", "--verify", repoBranchRef(repo, base))
+	baseSHA, err := g.ensureBaseSHA(ctx, path, repo, base)
 	if err != nil {
-		return "", fmt.Errorf("base branch %q unavailable: %w", base, err)
+		return "", err
 	}
 	if _, err := runGit(ctx, path, "push", "origin", baseSHA+":refs/heads/"+branch); err != nil {
 		return "", err
@@ -256,7 +286,69 @@ func (g *CommandGit) CreateTaskBranch(ctx context.Context, repo protocol.Project
 	return baseSHA, nil
 }
 
+func (g *CommandGit) ensureBaseSHA(ctx context.Context, path string, repo protocol.ProjectRepository, base string) (string, error) {
+	ref := repoBranchRef(repo, base)
+	if sha, err := runGit(ctx, path, "rev-parse", "--verify", ref); err == nil {
+		return sha, nil
+	}
+	if count, err := runGit(ctx, path, "rev-list", "--all", "--count"); err == nil && strings.TrimSpace(count) == "0" {
+		sha, initErr := createEmptyBaseCommit(ctx, path, base)
+		if initErr != nil {
+			return "", initErr
+		}
+		if localMode(repo) {
+			return sha, nil
+		}
+		if _, err := runGit(ctx, path, "push", "origin", sha+":refs/heads/"+base); err != nil {
+			return "", fmt.Errorf("initialize remote base branch %q: %w", base, err)
+		}
+		if _, err := runGit(ctx, path, "fetch", "origin", base); err != nil {
+			return "", err
+		}
+		return runGit(ctx, path, "rev-parse", "--verify", ref)
+	}
+	available := ""
+	if out, err := runGit(ctx, path, "for-each-ref", "--format=%(refname:short)", "refs/heads/"); err == nil {
+		available = strings.Join(strings.Fields(out), ", ")
+	}
+	if available != "" {
+		return "", fmt.Errorf("base branch %q unavailable; available branches: %s", base, available)
+	}
+	return "", fmt.Errorf("base branch %q unavailable", base)
+}
+
+func createEmptyBaseCommit(ctx context.Context, path, base string) (string, error) {
+	empty, err := os.CreateTemp("", "zinta-empty-tree-*")
+	if err != nil {
+		return "", err
+	}
+	emptyPath := empty.Name()
+	if closeErr := empty.Close(); closeErr != nil {
+		_ = os.Remove(emptyPath)
+		return "", closeErr
+	}
+	defer os.Remove(emptyPath)
+	tree, err := runGit(ctx, path, "hash-object", "-t", "tree", emptyPath)
+	if err != nil {
+		return "", err
+	}
+	commit, err := runGit(ctx, path, "commit-tree", strings.TrimSpace(tree), "-m", "chore: initialize repository")
+	if err != nil {
+		return "", err
+	}
+	commit = strings.TrimSpace(commit)
+	if _, err := runGit(ctx, path, "update-ref", "refs/heads/"+base, commit); err != nil {
+		return "", err
+	}
+	return commit, nil
+}
+
 func (g *CommandGit) InspectBranch(ctx context.Context, repo protocol.ProjectRepository, baseBranch, branch string) (BranchInfo, error) {
+	if plain, err := localPlainMode(ctx, repo); err != nil {
+		return BranchInfo{}, err
+	} else if plain {
+		return BranchInfo{DiffSummary: "非 Git 普通目录模式：任务直接在本地目录执行", BaseBranch: baseBranch}, nil
+	}
 	if err := validateGitBranch(branch); err != nil {
 		return BranchInfo{}, err
 	}
@@ -310,6 +402,11 @@ func truncateUTF8(s string, limit int) string {
 }
 
 func (g *CommandGit) RunChecks(ctx context.Context, repo protocol.ProjectRepository, branch string) ([]protocol.TaskCheckResult, error) {
+	if plain, err := localPlainMode(ctx, repo); err != nil {
+		return nil, err
+	} else if plain {
+		return []protocol.TaskCheckResult{}, nil
+	}
 	if err := validateGitBranch(branch); err != nil {
 		return nil, err
 	}
@@ -386,6 +483,11 @@ func (g *CommandGit) RunChecks(ctx context.Context, repo protocol.ProjectReposit
 }
 
 func (g *CommandGit) MergeBranch(ctx context.Context, repo protocol.ProjectRepository, targetBranch, sourceBranch string) (MergeResult, error) {
+	if plain, err := localPlainMode(ctx, repo); err != nil {
+		return MergeResult{}, err
+	} else if plain {
+		return MergeResult{Merged: true}, nil
+	}
 	if err := validateGitBranch(targetBranch); err != nil {
 		return MergeResult{}, err
 	}
@@ -460,6 +562,11 @@ func (g *CommandGit) MergeBranch(ctx context.Context, repo protocol.ProjectRepos
 }
 
 func (g *CommandGit) CreateVerifyBranch(ctx context.Context, repo protocol.ProjectRepository, targetBranch, verifyBranch string) (string, error) {
+	if plain, err := localPlainMode(ctx, repo); err != nil {
+		return "", err
+	} else if plain {
+		return "", nil
+	}
 	if err := validateGitBranch(verifyBranch); err != nil {
 		return "", err
 	}

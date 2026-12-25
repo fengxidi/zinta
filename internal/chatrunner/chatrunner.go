@@ -24,6 +24,7 @@ import (
 	"unicode/utf8"
 
 	"zinta/internal/adapter"
+	"zinta/internal/artifacts"
 	"zinta/internal/hubws"
 	"zinta/internal/protocol"
 	"zinta/internal/store"
@@ -68,16 +69,20 @@ func New(st store.Store, hub *hubws.Hub, log *slog.Logger) *Service {
 
 // Request describes one turn to start.
 type Request struct {
-	Discussion  bool   // group-owned discussion turn; keeps its session private to the discussion
-	AllowTools  bool   // discussion member may use the normal tool/MCP execution path
-	Project     bool   // project-group turn; its session is private to the project requirement
-	Workdir     string // optional per-turn working directory override (agent worktree)
-	User        protocol.User
-	Agent       protocol.Agent
-	Prompt      string
-	Attachments []protocol.Attachment
-	SessionID   string // empty = create a new session
-	IP          string // for audit
+	Discussion       bool   // group-owned discussion turn; keeps its session private to the discussion
+	AllowTools       bool   // discussion member may use the normal tool/MCP execution path
+	Project          bool   // project-group turn; its session is private to the project requirement
+	Workdir          string // optional per-turn working directory override (agent worktree)
+	WorktreeRepoURL  string // remote Git URL used to prepare a missing worktree
+	WorktreeRepoPath string // local Git repository path used to prepare a missing worktree
+	WorktreeBranch   string // task branch to check out when preparing a missing worktree
+	CollectArtifacts bool   // scan Workdir after a successful business-task turn
+	User             protocol.User
+	Agent            protocol.Agent
+	Prompt           string
+	Attachments      []protocol.Attachment
+	SessionID        string // empty = create a new session
+	IP               string // for audit
 	// IdempotencyKey replays the turn an earlier request with the same key
 	// started, instead of starting a second one (design §7.1.6).
 	IdempotencyKey string
@@ -110,6 +115,7 @@ type EndState struct {
 	Status          string // done | error | canceled | timeout
 	Error           string
 	NativeSessionID string
+	Artifacts       []string
 }
 
 // Wait blocks until the turn finished and returns its final state.
@@ -300,6 +306,7 @@ func (s *Service) Start(ctx context.Context, req Request) (*Stream, bool, error)
 		SessionID:    session.ID,
 		Seq:          maxSeq + 1,
 		PromptDigest: digest(req.Prompt),
+		Prompt:       req.Prompt,
 		Status:       protocol.TurnQueued,
 		CreatedAt:    protocol.Now(),
 	}
@@ -353,7 +360,7 @@ func (s *Service) Start(ctx context.Context, req Request) (*Stream, bool, error)
 	}
 	tctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
 
-	src, approve, err := s.dispatch(tctx, req, session, turn)
+	src, approve, waitEnd, err := s.dispatch(tctx, req, session, turn)
 	if err != nil {
 		cancel()
 		now := protocol.Now()
@@ -378,7 +385,7 @@ func (s *Service) Start(ctx context.Context, req Request) (*Stream, bool, error)
 	s.running[turn.ID] = st
 	s.mu.Unlock()
 
-	go s.consume(tctx, cancel, req, session, turn, src, st)
+	go s.consume(tctx, cancel, req, session, turn, src, waitEnd, st)
 	return st, false, nil
 }
 
@@ -524,45 +531,18 @@ func (s *Service) DecideApproval(ctx context.Context, userID, turnID, approvalID
 }
 
 // dispatch picks the execution path for the agent type.
-func (s *Service) dispatch(ctx context.Context, req Request, session protocol.Session, turn protocol.Turn) (<-chan protocol.Event, func(string, protocol.ApprovalDecision, string) error, error) {
+func (s *Service) dispatch(ctx context.Context, req Request, session protocol.Session, turn protocol.Turn) (<-chan protocol.Event, func(string, protocol.ApprovalDecision, string) error, func() hubws.EndResult, error) {
 	req.MCP = mcpBindingForAgent(req.MCP, req.Agent)
 	pure := req.Discussion && !req.AllowTools
 	if req.Agent.Conn.Mode == protocol.ConnModeHTTP {
 		events, err := s.dispatchHTTP(ctx, req, session)
-		return events, nil, err
+		return events, nil, nil, err
 	}
-	stream, err := s.hub.ExecuteWithOptions(ctx, req.Agent, session.ID, adapter.PromptWithAttachments(req.Prompt, req.Attachments), session.NativeSessionID, agentTimeout(req.Agent), req.MCP, hubws.ExecuteOptions{Discussion: pure, Workdir: req.Workdir, Attachments: req.Attachments})
+	stream, err := s.hub.ExecuteWithOptions(ctx, req.Agent, session.ID, adapter.PromptWithAttachments(req.Prompt, req.Attachments), session.NativeSessionID, agentTimeout(req.Agent), req.MCP, hubws.ExecuteOptions{Discussion: pure, Workdir: req.Workdir, WorktreeRepoURL: req.WorktreeRepoURL, WorktreeRepoPath: req.WorktreeRepoPath, WorktreeBranch: req.WorktreeBranch, CollectArtifacts: req.CollectArtifacts, Attachments: req.Attachments})
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	if pure {
-		// Runner-side runtime/configuration rejection arrives as an end frame.
-		// Surface it to consume, which otherwise only observes event frames.
-		events := make(chan protocol.Event, 64)
-		go func() {
-			defer close(events)
-			for ev := range stream.Events {
-				select {
-				case events <- ev:
-				case <-ctx.Done():
-					return
-				}
-			}
-			end := stream.Wait()
-			if end.Kind == protocol.EndKindError {
-				message := end.Message
-				if message == "" {
-					message = "runner rejected discussion execution"
-				}
-				select {
-				case events <- protocol.Event{Type: protocol.EventError, Text: message}:
-				case <-ctx.Done():
-				}
-			}
-		}()
-		return events, nil, nil
-	}
-	return stream.Events, stream.Approve, nil
+	return stream.Events, stream.Approve, stream.Wait, nil
 }
 
 // mcpBindingForAgent copies the caller-scoped binding and records which Agent
@@ -618,7 +598,7 @@ func (s *Service) dispatchHTTP(ctx context.Context, req Request, session protoco
 // consume drains upstream events, persists and mirrors them, and settles the
 // turn bookkeeping exactly once.
 func (s *Service) consume(ctx context.Context, cancel context.CancelFunc, req Request,
-	session protocol.Session, turn protocol.Turn, src <-chan protocol.Event, st *Stream) {
+	session protocol.Session, turn protocol.Turn, src <-chan protocol.Event, waitEnd func() hubws.EndResult, st *Stream) {
 
 	defer cancel()
 	defer s.unlockSession(session.ID)
@@ -633,10 +613,11 @@ func (s *Service) consume(ctx context.Context, cancel context.CancelFunc, req Re
 	}
 
 	var (
-		nativeID string
-		count    int
-		textLen  int
-		errMsg   string
+		nativeID      string
+		count         int
+		textLen       int
+		errMsg        string
+		sawEventError bool
 	)
 
 	for ev := range src {
@@ -654,6 +635,7 @@ func (s *Service) consume(ctx context.Context, cancel context.CancelFunc, req Re
 		case protocol.EventResult:
 			textLen += len(ev.Text)
 		case protocol.EventError:
+			sawEventError = true
 			errMsg = ev.Text
 		case protocol.EventText:
 			textLen += len(ev.Text)
@@ -680,6 +662,36 @@ func (s *Service) consume(ctx context.Context, cancel context.CancelFunc, req Re
 		}
 	}
 
+	var artifactPaths []string
+	if waitEnd != nil {
+		result := waitEnd()
+		if result.Kind == protocol.EndKindError && status == protocol.TurnDone {
+			status, end = protocol.TurnError, protocol.EndError
+			errMsg = result.Message
+			if errMsg == "" {
+				errMsg = "runner ended the turn with an error"
+			}
+		}
+		if status == protocol.TurnDone {
+			artifactPaths = append([]string(nil), result.Artifacts...)
+		}
+	}
+	if req.CollectArtifacts && waitEnd == nil && status == protocol.TurnDone {
+		scanned, scanErr := artifacts.Scan(req.Workdir)
+		if scanErr != nil {
+			status, end = protocol.TurnError, protocol.EndError
+			errMsg = "collect deliverables: " + scanErr.Error()
+		} else {
+			artifactPaths = scanned
+		}
+	}
+	if status == protocol.TurnError && errMsg != "" && !sawEventError {
+		count++
+		ev := protocol.Event{Type: protocol.EventError, Text: errMsg, Seq: count, TurnID: turn.ID, At: protocol.Now()}
+		s.persistEvent(ctx, turn.ID, ev)
+		st.publish(ev)
+	}
+
 	now := protocol.Now()
 	bg, cancelBg := context.WithTimeout(context.WithoutCancel(ctx), writeTimeout)
 	defer cancelBg()
@@ -694,7 +706,7 @@ func (s *Service) consume(ctx context.Context, cancel context.CancelFunc, req Re
 		})
 	}
 
-	st.finish(EndState{Status: end, Error: errMsg, NativeSessionID: nativeID})
+	st.finish(EndState{Status: end, Error: errMsg, NativeSessionID: nativeID, Artifacts: append([]string(nil), artifactPaths...)})
 }
 
 // persistEvent writes one event durably before it is mirrored to callers. A

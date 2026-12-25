@@ -142,7 +142,7 @@ Token 形态 `agt_<32B base62>`,只存哈希;创建时明文**仅展示一次**�
 ### 3.4 Turn + Audit
 
 ```
-turns: id, sessionId, seq, promptDigest(截断 512B 摘要), status(queued|streaming|done|error|canceled|timeout),
+turns: id, sessionId, seq, promptDigest(截断 512B 摘要), prompt(完整提示词,用于会话回放;旧记录为空时回退 promptDigest), status(queued|streaming|done|error|canceled|timeout),
        error, eventsCount, textLen, createdAt, startedAt, finishedAt
 turn_events: turnId, seq, type(text|thinking|tool_call|tool_result|approval_request|approval_resolved|result|error|status), text, toolName, toolCallId, toolStatus, sessionId, approval(JSON), createdAt
 audit_log: id, at, userId, action(register|unregister|chat|turn_error|mcp_tool_call|...), target, ip, meta
@@ -234,6 +234,7 @@ CREATE TABLE turns (
   session_id    VARCHAR(32)  NOT NULL,
   seq           INT          NOT NULL,        -- session 内自增
   prompt_digest VARCHAR(512) NOT NULL,        -- 前 512B 截断摘要
+  prompt        MEDIUMTEXT NULL,              -- 完整提示词；旧记录为空时回退 prompt_digest
   status        ENUM('queued','streaming','done','error','canceled','timeout') NOT NULL,
   error         VARCHAR(1024) NULL,
   events_count  INT          NOT NULL DEFAULT 0,
@@ -915,7 +916,7 @@ MCP 规范要求 HTTP 传输支持 OAuth;T3 Code 的 `/mcp` 就是"服务端即�
 | 字段              | 校验规则                                                                             | 失败处理                                                                   |
 | ----------------- | ------------------------------------------------------------------------------------ | -------------------------------------------------------------------------- | ---------------------------- |
 | `prompt`          | UTF-8 有效;长度 ≤ 1 MB(覆盖大段代码粘贴);禁止 NUL 字节                               | 400 `bad_request`                                                          |
-| `name`            | `^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`(DNS-1123 label);长度 1-63                     | 400 `bad_request`                                                          |
+| `name`            | Agent 展示名;UTF-8 去除首尾空白后非空;长度 ≤ 64 个字符;允许中文、大小写、空格和常见符号 | 400 `bad_request`                                                          |
 | `description`     | UTF-8;长度 ≤ 2 KB;HTML 转义后存储(防 XSS)                                            | 400 `bad_request`                                                          |
 | `visibility`      | 枚举: `private` \| `public`;默认 `private`(最小暴露原则)                             | 400 `bad_request`                                                          |
 | `conn.native`     | 由 runner 侧 adapter `Validate()` 校验;hub 仅做 JSON schema 基础校验(类型、必填字段) | 400 `bad_request`                                                          |

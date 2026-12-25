@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { useShallow } from 'zustand/react/shallow'
 import { HubClient } from '../lib/api'
 import { connectionScope } from '../lib/discussion'
-import { requirementStatusLabel, roleLabel, summarizeGroupMembers, type ProjectGroup, type ProjectRequirement } from '../lib/projectGroups'
+import { mergeProjectRequirements, requirementStatusLabel, roleLabel, summarizeGroupMembers, type ProjectGroup, type ProjectRequirement } from '../lib/projectGroups'
 import { useAppStore } from '../store/useAppStore'
 import { ConfirmDialog } from './ConfirmDialog'
 import { Icon } from './Icon'
+import { translate } from '../lib/i18n'
 import { ProjectGroupDialog } from './project/ProjectGroupDialog'
 import { RequirementPanel } from './project/RequirementPanel'
 import type { Page } from '../types'
@@ -24,7 +26,14 @@ async function allPages<T>(load: (cursor: string) => Promise<Page<T>>) {
 }
 
 export function ProjectGroupsView() {
-  const { mode, activeProfileId, profiles, localService, currentUser, serviceState } = useAppStore()
+  const { mode, activeProfileId, profiles, localService, currentUser, serviceState } = useAppStore(useShallow((state) => ({
+    mode: state.mode,
+    activeProfileId: state.activeProfileId,
+    profiles: state.profiles,
+    localService: state.localService,
+    currentUser: state.currentUser,
+    serviceState: state.serviceState,
+  })))
   const profile = profiles.find(item => item.id === activeProfileId)
   const url = mode === 'local' ? localService?.url : profile?.hubUrl
   const token = mode === 'local' ? localService?.token : profile?.token
@@ -47,6 +56,7 @@ export function ProjectGroupsView() {
 function navigationKey(scope: string) { return `zinta.project-groups.nav.${scope}` }
 
 function ProjectWorkspace({ scope, client }: { scope: string; client: HubClient }) {
+  const locale = useAppStore((s) => s.locale) ?? 'zh-CN'
   const [groups, setGroups] = useState<ProjectGroup[]>([])
   const [selectedGroupId, setSelectedGroupId] = useState(() => window.localStorage.getItem(navigationKey(scope)) || '')
   const [requirements, setRequirements] = useState<ProjectRequirement[]>([])
@@ -58,6 +68,7 @@ function ProjectWorkspace({ scope, client }: { scope: string; client: HubClient 
   const [deleteTarget, setDeleteTarget] = useState<ProjectGroup | null>(null)
   const [prompt, setPrompt] = useState('')
   const [busy, setBusy] = useState(false)
+  const [sidebarHidden, setSidebarHidden] = useState(false)
   const alive = useRef(true)
   useEffect(() => { alive.current = true; return () => { alive.current = false } }, [])
   useEffect(() => { window.localStorage.setItem(navigationKey(scope), selectedGroupId) }, [scope, selectedGroupId])
@@ -95,37 +106,51 @@ function ProjectWorkspace({ scope, client }: { scope: string; client: HubClient 
   useEffect(() => {
     if (!selectedGroup) return
     let stopped = false
+    let inFlight = false
+    let timer: number | undefined
+    const pollDelay = activeRequirement ? 2500 : 10000
     const poll = async () => {
+      if (inFlight || stopped) return
+      inFlight = true
       try {
         const [group, page] = await Promise.all([client.getProjectGroup(selectedGroup.id), client.listProjectRequirements(selectedGroup.id)])
         if (stopped || !alive.current) return
-        setGroups(current => current.map(item => item.id === group.id ? group : item))
-        const latest = page.items || []
-        setRequirements(current => {
-          const byId = new Map(current.map(item => [item.id, item]))
-          for (const item of latest) {
-            const previous = byId.get(item.id)
-            if (!previous || item.version >= previous.version) byId.set(item.id, item)
-          }
-          return [...byId.values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+        setGroups(current => {
+          const index = current.findIndex(item => item.id === group.id)
+          if (index < 0) return [group, ...current]
+          const previous = current[index]
+          if (group.version <= previous.version) return current
+          const next = [...current]
+          next[index] = group
+          return next
         })
+        const latest = page.items || []
+        setRequirements(current => mergeProjectRequirements(current, latest))
         if (selectedRequirementId) {
           const fresh = await client.getProjectRequirement(selectedRequirementId)
           if (!stopped && alive.current) {
-            setRequirements(current => {
-              const byId = new Map(current.map(item => [item.id, item]))
-              const previous = byId.get(fresh.id)
-              if (!previous || fresh.version >= previous.version) byId.set(fresh.id, fresh)
-              return [...byId.values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-            })
+            setRequirements(current => mergeProjectRequirements(current, [fresh]))
           }
         }
       } catch (e) { if (!stopped && alive.current) setError(String(e)) }
+      finally { inFlight = false }
     }
-    void poll()
-    const timer = window.setInterval(() => void poll(), 2500)
-    return () => { stopped = true; window.clearInterval(timer) }
-  }, [client, selectedGroup?.id, selectedRequirementId])
+    const schedule = () => {
+      if (stopped) return
+      timer = window.setTimeout(() => {
+        if (document.visibilityState === 'hidden') {
+          schedule()
+          return
+        }
+        void poll().finally(schedule)
+      }, pollDelay)
+    }
+    void poll().finally(schedule)
+    return () => {
+      stopped = true
+      if (timer !== undefined) window.clearTimeout(timer)
+    }
+  }, [client, selectedGroup?.id, selectedRequirementId, activeRequirement?.id])
 
   const updateGroup = (saved: ProjectGroup) => setGroups(current => current.some(group => group.id === saved.id) ? current.map(group => group.id === saved.id ? saved : group) : [saved, ...current])
   const updateRequirement = (saved: ProjectRequirement) => {
@@ -142,12 +167,12 @@ function ProjectWorkspace({ scope, client }: { scope: string; client: HubClient 
     } catch (e) { setError(String(e)) } finally { setBusy(false) }
   }
 
-  return <div className="project-workspace">
+  return <div className={`project-workspace${sidebarHidden ? ' sidebar-hidden' : ''}`}>
     <aside className="project-sidebar">
-      <header className="project-sidebar-header"><div><small>PROJECT GROUPS</small><h2>项目组</h2></div><button className="primary-button compact" onClick={() => { setEditing(null); setDialogOpen(true) }}><Icon name="plus" size={13} />新建</button></header>
+      <header className="project-sidebar-header"><div><small>PROJECT GROUPS</small><h2>{translate(locale, 'projects.title')}</h2></div><button className="primary-button compact" onClick={() => { setEditing(null); setDialogOpen(true) }}><Icon name="plus" size={13} />新建</button></header>
       {error && <p role="alert" className="project-banner warning">{error}</p>}
-      {!loaded && !error && <p className="project-muted">正在读取项目组…</p>}
-      {loaded && !groups.length && <div className="project-empty"><span className="group-empty-mark"><Icon name="workspace" size={22} /></span><strong>还没有项目组</strong><p>创建项目组，配置负责人、开发 Agent 和验证环境。</p></div>}
+      {!loaded && !error && <p className="project-muted">{translate(locale, 'projects.loading')}</p>}
+      {loaded && !groups.length && <div className="project-empty"><span className="group-empty-mark"><Icon name="workspace" size={22} /></span><strong>{translate(locale, 'projects.emptyTitle')}</strong><p>{translate(locale, 'projects.emptyDesc')}</p></div>}
       <div className="project-group-list">
         {groups.map(group => <button key={group.id} className={`project-group-item ${group.id === selectedGroupId ? 'selected' : ''}`} aria-current={group.id === selectedGroupId ? 'true' : undefined} onClick={() => setSelectedGroupId(group.id)}>
           <span className="project-group-item-top"><strong>{group.name}</strong><span className={`project-status-pill status-${group.status}`}>{group.status === 'archived' ? '已归档' : group.activeRequirementId ? '需求进行中' : '空闲'}</span></span>
@@ -158,20 +183,30 @@ function ProjectWorkspace({ scope, client }: { scope: string; client: HubClient 
     </aside>
 
     <main className="project-main">
-      {!selectedGroup ? <div className="project-empty project-empty-main"><span className="group-empty-mark"><Icon name="workspace" size={24} /></span><h2>项目组</h2><p>选择一个项目组，或者先创建一个项目组。</p></div> : <>
+      {!selectedGroup ? <div className="project-empty project-empty-main"><span className="group-empty-mark"><Icon name="workspace" size={24} /></span><h2>项目组</h2><p>{translate(locale, 'projects.selectTitle')}</p></div> : <>
         <header className="project-header">
-          <div><div className="project-title-line"><h2>{selectedGroup.name}</h2><span className="group-mode-badge">单项目 · 多仓库</span></div><p>{selectedGroup.description || '通过分支和工作目录协调多个 Agent 协作。'}</p><div className="project-member-line">{summarizeGroupMembers(selectedGroup.members).map(member => <span key={member.agentId} className="project-member-chip"><strong>{member.name}</strong><em>{roleLabel(member.role)}{member.repositoryCount > 1 ? ` · ${member.repositoryCount} 个仓库` : ''}</em></span>)}</div></div>
-          <div className="project-header-actions"><button className="secondary-button compact" disabled={!!selectedGroup.activeRequirementId || selectedGroup.status === 'archived'} onClick={() => { setEditing(selectedGroup); setDialogOpen(true) }}><Icon name="edit" size={13} />编辑</button><button className="secondary-button compact" disabled={!!selectedGroup.activeRequirementId || selectedGroup.status === 'archived'} onClick={() => void client.archiveProjectGroup(selectedGroup).then(updateGroup).catch(e => setError(String(e)))}>{selectedGroup.status === 'archived' ? '已归档' : '归档'}</button><button className="danger-button compact" disabled={!!selectedGroup.activeRequirementId} onClick={() => setDeleteTarget(selectedGroup)}><Icon name="trash" size={13} />删除</button></div>
+          <div><div className="project-title-line"><button type="button" className="icon-button project-sidebar-toggle" onClick={() => setSidebarHidden(v => !v)} title={sidebarHidden ? "显示项目组列表" : "收起项目组列表"} aria-label={sidebarHidden ? "显示项目组列表" : "收起项目组列表"}><Icon name="panel" size={15} /></button><h2>{selectedGroup.name}</h2><span className="group-mode-badge">{translate(locale, 'projects.modeBadge')}</span></div><p>{selectedGroup.description || '通过分支和工作目录协调多个 Agent 协作。'}</p><div className="project-member-line">{summarizeGroupMembers(selectedGroup.members).map(member => <span key={member.agentId} className="project-member-chip"><strong>{member.name}</strong><em>{roleLabel(member.role)}{member.repositoryCount > 1 ? ` · ${member.repositoryCount} 个仓库` : ''}</em></span>)}</div></div>
+          <div className="project-header-actions"><button className="secondary-button compact" disabled={!!selectedGroup.activeRequirementId || selectedGroup.status === 'archived'} onClick={() => { setEditing(selectedGroup); setDialogOpen(true) }}><Icon name="edit" size={13} />{translate(locale, 'projects.edit')}</button><button className="secondary-button compact" disabled={!!selectedGroup.activeRequirementId || selectedGroup.status === 'archived'} onClick={() => void client.archiveProjectGroup(selectedGroup).then(updateGroup).catch(e => setError(String(e)))}>{selectedGroup.status === 'archived' ? translate(locale, 'projects.archived') : translate(locale, 'projects.archive')}</button><button className="danger-button compact" disabled={!!selectedGroup.activeRequirementId} onClick={() => setDeleteTarget(selectedGroup)}><Icon name="trash" size={13} />{translate(locale, 'projects.delete')}</button></div>
         </header>
 
         <div className="project-requirement-bar">
-          <label><span>需求记录</span><select value={selectedRequirementId} onChange={event => setSelectedRequirementId(event.target.value)}><option value="">选择需求</option>{requirements.map(item => <option key={item.id} value={item.id}>{item.title} · {requirementStatusLabel(item.status)}</option>)}</select></label>
-          {requirements.length > 0 && <span className="project-muted">{requirements.length} 个需求 · 同一时间只运行一个</span>}
+          <label><span>{translate(locale, 'projects.requirements')}</span><select value={selectedRequirementId} onChange={event => setSelectedRequirementId(event.target.value)}><option value="">{translate(locale, 'projects.selectRequirement')}</option>{requirements.map(item => <option key={item.id} value={item.id}>{item.title} · {requirementStatusLabel(item.status)}</option>)}</select></label>
+          <div className="project-requirement-bar-actions">
+            {requirements.length > 0 && <span className="project-muted">{requirements.length} 个需求 · 同一时间只运行一个</span>}
+            {!activeRequirement && selectedRequirementId && (
+              <button type="button" className="primary-button compact" onClick={() => setSelectedRequirementId('')}>
+                <Icon name="plus" size={13} />新需求
+              </button>
+            )}
+            <button type="button" className="secondary-button compact" onClick={() => void loadRequirements(selectedGroup.id, true)} title="刷新需求状态">
+              <Icon name="refresh" size={13} />刷新
+            </button>
+          </div>
         </div>
 
         {selectedRequirement
           ? <RequirementPanel key={selectedRequirement.id} client={client} group={selectedGroup} requirement={selectedRequirement} onChanged={updateRequirement} />
-          : <div className="project-new-requirement"><span className="group-empty-mark"><Icon name="chat" size={22} /></span><h3>{activeRequirement ? '请选择一个需求继续查看' : '发送第一个需求给负责人'}</h3><p>{activeRequirement ? '当前项目仍有进行中的需求，完成或取消后才能发起新需求。' : '负责人会先与你确认需求，再生成团队和任务计划，由你确认后开始执行。'}</p>{!activeRequirement && <div className="project-requirement-composer"><textarea rows={4} value={prompt} onChange={event => setPrompt(event.target.value)} placeholder="描述要完成的功能、范围和期望结果…" /><button className="primary-button" disabled={busy || !prompt.trim()} onClick={() => void startRequirement()}><Icon name="play" size={14} />{busy ? '发送中…' : '发送给负责人'}</button></div>}</div>}
+          : <div className="project-new-requirement"><span className="group-empty-mark"><Icon name="chat" size={22} /></span><h3>{activeRequirement ? translate(locale, 'projects.selectReqTitle') : translate(locale, 'projects.newReqTitle')}</h3><p>{activeRequirement ? '当前项目仍有进行中的需求，完成或取消后才能发起新需求。' : '负责人会先与你确认需求，再生成团队和任务计划，由你确认后开始执行。'}</p>{!activeRequirement && <div className="project-requirement-composer"><textarea rows={4} value={prompt} onChange={event => setPrompt(event.target.value)} placeholder={translate(locale, 'projects.reqPlaceholder')} /><button className="primary-button" disabled={busy || !prompt.trim()} onClick={() => void startRequirement()}><Icon name="play" size={14} />{busy ? translate(locale, 'projects.sending') : translate(locale, 'projects.sendToLeader')}</button></div>}</div>}
       </>}
     </main>
 

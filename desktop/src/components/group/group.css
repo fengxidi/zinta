@@ -305,3 +305,44 @@
   .group-round-title p { white-space: normal; }
   .group-list { width: 190px; padding-inline: 10px; }
 }
+
+/* Enterprise workbench overrides */
+.group-list { padding: 16px 12px; border-right-color: var(--border); background: var(--bg-soft); }
+.group-list-header small { font-family: var(--sans); font-size: 10px; letter-spacing: .05em; }
+.group-list-item { border: 0; border-radius: var(--radius); }
+.group-list-item:hover { border: 0; background: var(--surface); }
+.group-list-item.selected { border: 0; background: var(--surface-2); box-shadow: inset 2px 0 0 var(--accent); }
+.group-list-empty { border: 0; border-radius: var(--radius); background: var(--surface); }
+.group-empty-mark { border: 0; border-radius: var(--radius); background: var(--surface-2); }
+.group-mode-badge { border: 0; font-family: var(--sans); font-size: 10px; letter-spacing: .02em; text-transform: none; }
+.group-state.running::before { box-shadow: none; }
+.group-header { padding: 16px 24px; border-bottom-color: var(--border); background: var(--bg); }
+.group-title-line h2 { font-size: 20px; font-weight: 650; }
+.group-discussion-bar { background: var(--bg); }
+.group-summary {
+  border: 0;
+  border-top: 2px solid var(--accent);
+  border-radius: var(--radius);
+  background: var(--surface);
+  box-shadow: none;
+}
+.group-summary > header small { font-family: var(--sans); letter-spacing: .04em; }
+.group-composer { box-shadow: none; }
+.group-composer-kicker { font-family: var(--sans); letter-spacing: .04em; }
+.group-mode-option,
+.group-editor-panel,
+.group-selected-member,
+.group-transcript-message,
+.group-progress-note,
+.group-composer-extra { border: 0; border-radius: var(--radius); background: var(--surface); box-shadow: none; }
+.group-mode-option.active { box-shadow: inset 2px 0 0 var(--accent); }
+.group-editor-heading > span { border: 0; background: var(--surface-2); }
+.group-form input,
+.group-form textarea,
+.group-form select { border-radius: var(--radius-sm); }
+.group-form-error { border: 0; border-radius: var(--radius-sm); }
+
+.group-welcome,
+.group-timeline { background: transparent; }
+.group-topic { border: 0; border-left: 2px solid var(--accent); border-radius: var(--radius); background: var(--surface); }
+.group-round-heading { background: var(--bg); }

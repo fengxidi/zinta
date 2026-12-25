@@ -37,15 +37,22 @@ describe('agent presets', () => {
     })
   })
 
-  it('validates names and required fields', () => {
+  it('allows Unicode display names and validates only required fields and length', () => {
     const input = defaultQuickAgent('acp')
-    input.name = 'Bad Name'
-    expect(validateQuickAgent(input)).toContain('Agent 名称')
-    input.name = 'my-acp'
-    expect(validateQuickAgent(input)).toContain('工作目录')
+    input.name = 'Luca 财务分析 / 智能体'
     input.binary = 'opencode'
     input.workdir = '/tmp'
     expect(validateQuickAgent(input)).toBeNull()
+    input.name = '   '
+    expect(validateQuickAgent(input)).toContain('Agent 名称')
+    input.name = '名'.repeat(65)
+    expect(validateQuickAgent(input)).toContain('64')
+    input.name = 'my-acp'
+    input.binary = ''
+    input.workdir = ''
+    expect(validateQuickAgent(input)).toContain('工作目录')
+    input.binary = 'opencode'
+    input.workdir = '/tmp'
     input.runnerKeyMode = 'manual'
     expect(validateQuickAgent(input)).toContain('Runner Key')
   })

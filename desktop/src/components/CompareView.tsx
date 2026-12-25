@@ -1,12 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { Agent, ApprovalDecision, ApprovalEntry, ChatEvent } from '../types'
-import {
-  applyCompareEvent,
-  compareStatusFromEnd,
-  createCompareRun,
-  type CompareRunState,
-  type CompareRunStatus,
-} from '../lib/compare'
+import { compareStatusFromEnd, createCompareRun, type CompareRunState, type CompareRunStatus } from '../lib/compare'
+import { applyChatEvents } from '../lib/chatEvents'
+import { createEventBatcher } from '../lib/eventBatcher'
 import { hubClientForCurrentState, useAppStore } from '../store/useAppStore'
 import { ActivityDetails } from './ActivityDetails'
 import { ApprovalDialog } from './ApprovalDialog'
@@ -116,6 +112,9 @@ export function CompareView({ onQuickStart, onOpenSession, onOpenWorkspace }: Co
       const controller = new AbortController()
       controllers.current.set(run.id, controller)
       void (async () => {
+        const batcher = createEventBatcher<ChatEvent>((events) => {
+          updateRun(run.id, (current) => ({ ...current, message: applyChatEvents(current.message, events) }))
+        }, 50)
         try {
           const result = await client.streamAgentMessage(run.agent.id, text, null, {
             onMeta: (meta) => {
@@ -127,9 +126,10 @@ export function CompareView({ onQuickStart, onOpenSession, onOpenWorkspace }: Co
               }))
             },
             onEvent: (event: ChatEvent) => {
-              updateRun(run.id, (current) => applyCompareEvent(current, event))
+              batcher.push(event)
             },
           }, controller.signal)
+          batcher.flush()
           const status = compareStatusFromEnd(result.end.status)
           updateRun(run.id, (current) => ({
             ...current,
@@ -141,6 +141,7 @@ export function CompareView({ onQuickStart, onOpenSession, onOpenWorkspace }: Co
             message: { ...current.message, status: status === 'error' ? 'error' : status, statusText: undefined },
           }))
         } catch (err) {
+          batcher.flush()
           const aborted = controller.signal.aborted
             || (err instanceof DOMException && err.name === 'AbortError')
           const status: CompareRunStatus = aborted ? 'canceled' : 'error'
@@ -158,6 +159,7 @@ export function CompareView({ onQuickStart, onOpenSession, onOpenWorkspace }: Co
             },
           }))
         } finally {
+          batcher.clear()
           controllers.current.delete(run.id)
         }
       })()
@@ -369,7 +371,10 @@ export function CompareView({ onQuickStart, onOpenSession, onOpenWorkspace }: Co
                       </div>
                     </ActivityDetails>
                   )}
-                  <Markdown content={run.message.content || (run.status === 'streaming' && !run.message.statusText ? '正在等待 Agent 响应…' : '')} />
+                  <Markdown
+                    streaming={run.status === 'streaming'}
+                    content={run.message.content || (run.status === 'streaming' && !run.message.statusText ? '正在等待 Agent 响应…' : '')}
+                  />
                   {run.error && <div className="inline-error compare-run-error">{run.error}</div>}
                   {pendingApproval && run.turnId && (
                     <ApprovalDialog

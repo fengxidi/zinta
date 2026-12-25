@@ -10,6 +10,66 @@ import (
 	"zinta/internal/protocol"
 )
 
+func TestCreateAndPatchAgentAllowsUnicodeDisplayName(t *testing.T) {
+	t.Parallel()
+	s, st := newTestServer(t)
+	u, token := seedUser(t, st, "u-display-name", "owner")
+	createBody := `{"name":"Luca 财务分析 · 智能体","type":"codex","description":"finance","visibility":"private","conn":{"mode":"ws-connector","native":{"workdir":"/tmp"}}}`
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/agents", strings.NewReader(createBody))
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create status = %d: %s", rec.Code, rec.Body.String())
+	}
+	var created protocol.Agent
+	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+	if created.Name != "Luca 财务分析 · 智能体" || created.OwnerID != u.ID {
+		t.Fatalf("created agent = %+v", created)
+	}
+	patchBody := `{"name":"Luca / 财务分析 (v2)"}`
+	req = httptest.NewRequest(http.MethodPatch, "/api/v1/agents/"+created.ID, strings.NewReader(patchBody))
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Content-Type", "application/json")
+	rec = httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("patch status = %d: %s", rec.Code, rec.Body.String())
+	}
+	var patched protocol.Agent
+	if err := json.Unmarshal(rec.Body.Bytes(), &patched); err != nil {
+		t.Fatal(err)
+	}
+	if patched.Name != "Luca / 财务分析 (v2)" {
+		t.Fatalf("patched name = %q", patched.Name)
+	}
+}
+
+func TestValidateAgentName(t *testing.T) {
+	tests := []struct {
+		name string
+		want string
+		ok   bool
+	}{
+		{name: "Luca 财务分析 / 智能体", want: "Luca 财务分析 / 智能体", ok: true},
+		{name: "  Luca (Finance)  ", want: "Luca (Finance)", ok: true},
+		{name: "   ", ok: false},
+		{name: strings.Repeat("名", 65), ok: false},
+	}
+	for _, tc := range tests {
+		got, err := validateAgentName(tc.name)
+		if tc.ok && (err != nil || got != tc.want) {
+			t.Fatalf("validateAgentName(%q) = %q, %v", tc.name, got, err)
+		}
+		if !tc.ok && err == nil {
+			t.Fatalf("validateAgentName(%q) unexpectedly succeeded", tc.name)
+		}
+	}
+}
+
 func TestPatchAndForceDeleteAgent(t *testing.T) {
 	t.Parallel()
 	s, st := newTestServer(t)

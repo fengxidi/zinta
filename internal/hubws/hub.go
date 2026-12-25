@@ -444,7 +444,7 @@ func (h *Hub) routeEnd(c *conn, f *protocol.Frame) {
 	if w == nil {
 		return
 	}
-	h.finishWaiter(w, endInfo{kind: f.Kind, message: f.Message})
+	h.finishWaiter(w, endInfo{kind: f.Kind, message: f.Message, artifacts: append([]string(nil), f.Artifacts...)})
 }
 
 func (h *Hub) routeCheckResult(f *protocol.Frame) {

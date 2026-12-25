@@ -129,7 +129,7 @@ async function loadHistory(sessionId, token) {
     turns.sort((a, b) => a.seq - b.seq)
     const entries = []
     for (const turn of turns) {
-      messages.value.push({ role: 'user', content: turn.promptDigest || '', status: 'done' })
+      messages.value.push({ role: 'user', content: turn.prompt || turn.promptDigest || '', status: 'done' })
       const assistant = { role: 'assistant', content: '', status: initialStatus(turn), turnId: turn.id }
       messages.value.push(assistant)
       entries.push({ turn, idx: messages.value.length - 1 })
@@ -489,7 +489,7 @@ watch(
           <div class="chat-session-meta">
             <span>{{ t('chat.turns', { n: s.turns }) }}</span>
             <span v-if="s.status === 'closed'" class="chat-badge">{{ t('chat.paused') }}</span>
-            <span v-if="s.shareToken" :title="t('chat.shared')">🔗</span>
+            <span v-if="s.shareToken" class="chat-badge" :title="t('chat.shared')">{{ t('chat.shared') }}</span>
             <span>{{ fmtTime(s.updatedAt || s.createdAt) }}</span>
             <button
               v-if="s.status !== 'closed'"

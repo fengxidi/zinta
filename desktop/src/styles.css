@@ -1,74 +1,83 @@
 /* Zinta Desktop — Quiet Workbench */
-:root {
-  font-family: "IBM Plex Sans", "Noto Sans CJK SC", "Noto Sans", "Microsoft YaHei", "PingFang SC", sans-serif;
+ :root {
+  --sans: "IBM Plex Sans", "Noto Sans CJK SC", "Noto Sans", "Microsoft YaHei", "PingFang SC", sans-serif;
+  --mono: "JetBrains Mono", "IBM Plex Mono", "Cascadia Code", "Noto Sans Mono", "DejaVu Sans Mono", monospace;
+  font-family: var(--sans);
   font-size: 15px;
-  color: #f6f3ed;
-  background: #20242b;
+  color: #efeeea;
+  background: #15171b;
   font-synthesis: none;
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
+  font-variant-numeric: tabular-nums;
 
-  --bg: #20242b;
-  --bg-soft: #252a32;
-  --surface: #2a303a;
-  --surface-2: #323945;
-  --surface-3: #3d4654;
-  --surface-glass: rgba(35, 40, 49, 0.92);
-  --text: #f6f3ed;
-  --text-soft: #d8dbe0;
-  --muted: #b4bac5;
-  --faint: #8f98a6;
-  --border: rgba(240, 236, 228, 0.12);
-  --border-strong: rgba(240, 236, 228, 0.22);
-  --accent: #e8ae5a;
-  --accent-bright: #ffd18b;
-  --accent-fill: #dfa44e;
-  --accent-fill-hover: #ecb761;
-  --accent-ink: #271806;
-  --accent-soft: rgba(232, 174, 90, 0.12);
-  --teal: #78a8d8;
-  --teal-soft: rgba(120, 168, 216, 0.12);
-  --success: #7bb5ca;
-  --warning: #efb55f;
-  --danger: #f27f7a;
-  --danger-soft: rgba(242, 127, 122, 0.12);
-  --warning-soft: rgba(239,181,95,.10);
-  --code-text: #dce3eb;
-  --log-text: #aebac8;
-  --overlay: rgba(8,10,14,.72);
-  --mono: "JetBrains Mono", "Cascadia Code", "Noto Sans Mono", "DejaVu Sans Mono", monospace;
-  --radius-sm: 9px;
-  --radius: 14px;
-  --radius-lg: 18px;
-  --shadow-panel: 0 12px 30px rgba(6, 9, 14, 0.2), inset 0 1px 0 rgba(255, 255, 255, 0.035);
-  --app-background: radial-gradient(circle at 86% -8%, rgba(232, 174, 90, 0.09), transparent 28%), radial-gradient(circle at 52% 108%, rgba(120, 168, 216, 0.07), transparent 34%), linear-gradient(145deg, #252a33 0%, #20242b 55%, #1d2128 100%);
-  --grid-image: linear-gradient(rgba(236, 239, 245, 0.045) 1px, transparent 1px), linear-gradient(90deg, rgba(236, 239, 245, 0.045) 1px, transparent 1px);
-  --sidebar-background: linear-gradient(180deg, rgba(42, 48, 58, 0.98), rgba(34, 39, 47, 0.98));
-  --sidebar-shadow: 10px 0 32px rgba(8, 11, 16, 0.18);
-  --sidebar-accent-line: linear-gradient(to bottom, transparent, rgba(120, 168, 216, 0.22) 24%, transparent 82%);
-  --topbar-background: rgba(31, 36, 44, 0.88);
-  --panel-background: linear-gradient(180deg, rgba(49, 56, 68, 0.98), rgba(41, 47, 58, 0.98));
-  --panel-highlight: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.1), transparent);
-  --mode-card-background: linear-gradient(145deg, rgba(50, 57, 68, 0.96), rgba(39, 45, 55, 0.96));
-  --inset-background: #20252d;
-  --input-background: #222831;
-  --input-background-focus: #282f3a;
-  --placeholder: #858e9b;
-  --table-background: rgba(35, 40, 49, 0.72);
-  --table-head-background: #303742;
-  --secondary-button-background: #343b47;
-  --secondary-button-hover: #404856;
-  --chat-chrome-background: rgba(43, 49, 60, 0.94);
-  --composer-background: rgba(40, 46, 56, 0.96);
-  --code-background: #171c23;
-  --tool-background: rgba(42, 49, 60, 0.92);
-  --tool-body-background: rgba(32, 38, 47, 0.88);
-  --thinking-background: rgba(232, 174, 90, 0.045);
-  --modal-background: linear-gradient(160deg, #343b48, #292f39);
-  --approval-background: linear-gradient(155deg, #353a47, #2b303b);
-  --toast-background: #343b47;
-  --log-background: #181d24;
-  --ease: 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  --bg: #15171b;
+  --bg-soft: #181b20;
+  --surface: #1e2126;
+  --surface-2: #24282e;
+  --surface-3: #2c3138;
+  --surface-glass: #1e2126;
+  --text: #efeeea;
+  --text-soft: #d3d5d6;
+  --muted: #989fa7;
+  --faint: #717983;
+  --border: rgba(233, 236, 240, 0.08);
+  --border-strong: rgba(233, 236, 240, 0.15);
+  --accent: #c99752;
+  --accent-bright: #ddb172;
+  --accent-fill: #c99752;
+  --accent-fill-hover: #d5a45e;
+  --accent-ink: #1c1408;
+  --accent-soft: rgba(201, 151, 82, 0.11);
+  --teal: var(--accent);
+  --teal-soft: var(--accent-soft);
+  --success: #789681;
+  --success-soft: rgba(120, 150, 129, 0.11);
+  --warning: #c99752;
+  --danger: #c96f6b;
+  --danger-soft: rgba(201, 111, 107, 0.11);
+  --warning-soft: rgba(201, 151, 82, 0.10);
+  --code-text: #dce1e7;
+  --log-text: #a9b1bb;
+  --overlay: rgba(7, 9, 12, 0.72);
+  --radius-sm: 6px;
+  --radius: 10px;
+  --radius-lg: 12px;
+  --shadow-panel: none;
+  --app-background: #15171b;
+  --grid-image: none;
+  --sidebar-background: #181b20;
+  --sidebar-shadow: none;
+  --sidebar-accent-line: none;
+  --topbar-background: #15171b;
+  --panel-background: #1e2126;
+  --panel-highlight: none;
+  --mode-card-background: #1c1f24;
+  --inset-background: #181b20;
+  --input-background: #181b20;
+  --input-background-focus: #1c2026;
+  --placeholder: #6f767f;
+  --table-background: #1b1e23;
+  --table-head-background: #22262c;
+  --secondary-button-background: #292d34;
+  --secondary-button-hover: #323740;
+  --chat-chrome-background: #1a1d22;
+  --composer-background: #1b1e23;
+  --code-background: #111317;
+  --tool-background: #1c2025;
+  --tool-body-background: #171a1f;
+  --thinking-background: rgba(201, 151, 82, 0.04);
+  --modal-background: #1e2126;
+  --approval-background: #22262c;
+  --toast-background: #282c33;
+  --log-background: #121418;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --ease: 160ms ease;
   color-scheme: dark;
 }
 
@@ -1072,6 +1081,9 @@ input[type="radio"], input[type="checkbox"] { width: auto; min-height: 0; accent
 .agent-status.offline { color: var(--muted); }
 .agent-status.disabled { color: var(--danger); border-color: rgba(255, 118, 111, 0.2); background: var(--danger-soft); }
 .message-list { flex: 1; min-height: 0; overflow-y: auto; padding: 26px clamp(20px, 4vw, 52px) 28px; display: flex; flex-direction: column; gap: 25px; overscroll-behavior: contain; }
+.message-history-loader { width: min(900px, 100%); display: flex; justify-content: center; }
+.message-history-loader .message-history-button { color: var(--faint); font-size: 10.5px; }
+.message-history-loader .message-history-button:hover { color: var(--muted); }
 .message { width: min(900px, 100%); display: flex; gap: 11px; animation: message-enter 220ms ease-out both; }
 @keyframes message-enter { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
 .message.user { align-self: flex-end; flex-direction: row-reverse; width: min(76%, 760px); }
@@ -1081,6 +1093,13 @@ input[type="radio"], input[type="checkbox"] { width: auto; min-height: 0; accent
 .message-body { min-width: 0; border-radius: 12px; padding: 3px 0; }
 .message.user .message-body { padding: 10px 13px; border: 1px solid rgba(117, 184, 244, 0.17); border-radius: 13px 13px 4px 13px; background: linear-gradient(145deg, rgba(117, 184, 244, 0.11), rgba(117, 184, 244, 0.045)); }
 .message-meta { display: flex; align-items: center; gap: 7px; margin-bottom: 6px; color: var(--faint); font-family: var(--mono); font-size: 8.5px; letter-spacing: 0.04em; }
+.message-long-prompt { min-width: 0; display: flex; flex-direction: column; gap: 7px; }
+.message-long-prompt-head { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; color: var(--muted); font-size: 10.5px; }
+.message-long-prompt-badge { padding: 2px 7px; border-radius: 99px; background: rgba(255, 255, 255, 0.06); color: var(--text-soft); font-family: var(--mono); font-size: 9.5px; }
+.message-long-prompt-meta { color: var(--faint); font-variant-numeric: tabular-nums; }
+button.text-button.message-long-prompt-toggle { margin-left: auto; padding: 2px 5px; color: var(--accent); font-size: 10.5px; }
+.message-long-prompt-preview { margin: 0; color: var(--text-soft); font-size: 12px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 6; -webkit-box-orient: vertical; overflow: hidden; }
+.message-long-prompt-full { margin: 0; padding: 10px 12px; max-height: 520px; overflow: auto; border: 1px solid var(--border); border-radius: 9px; background: var(--surface-2); color: var(--text-soft); font-family: var(--mono); font-size: 11.5px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
 .message-status { padding: 2px 6px; border-radius: 99px; background: rgba(255, 255, 255, 0.055); color: var(--muted); }
 .message-duration { color: var(--faint); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .message-status.error, .message-status.timeout { color: #ffb8b2; }

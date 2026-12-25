@@ -1,11 +1,17 @@
 import { useState } from 'react'
+import { useShallow } from 'zustand/react/shallow'
 import { useAppStore } from '../store/useAppStore'
 import type { ApiKey } from '../types'
 import { ConfirmDialog } from './ConfirmDialog'
 import { Icon } from './Icon'
 
 export function KeysView({ embedded = false }: { embedded?: boolean }) {
-  const { keys, createKey, deleteKey, refreshKeys } = useAppStore()
+  const { keys, createKey, deleteKey, refreshKeys } = useAppStore(useShallow((state) => ({
+    keys: state.keys,
+    createKey: state.createKey,
+    deleteKey: state.deleteKey,
+    refreshKeys: state.refreshKeys,
+  })))
   const [name, setName] = useState('desktop')
   const [scope, setScope] = useState<'user' | 'runner'>('user')
   const [createdToken, setCreatedToken] = useState<string | null>(null)

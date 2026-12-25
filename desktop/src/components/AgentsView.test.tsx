@@ -19,6 +19,11 @@ vi.mock('../store/useAppStore', () => ({
     checkAgent: vi.fn(),
     deleteAgent: vi.fn(),
     refreshAgents: vi.fn(),
+    runningAgentIds: Object.entries(store.conversations)
+      .filter(([, conversation]) => conversation.streaming)
+      .map(([id]) => id)
+      .sort()
+      .join('\n'),
   }),
 }))
 

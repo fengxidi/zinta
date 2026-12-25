@@ -46,9 +46,19 @@ func projectGroupBody() string {
     {"agentId":"leader","role":"leader"},
     {"agentId":"dev","role":"developer","repositories":[{"repositoryId":"repo1","workspaceRoot":"/work/dev","projectSubpath":"repo"}]},
     {"agentId":"reviewer","role":"reviewer"}
-  ],
-  "environments":[{"id":"preview","name":"Preview","verifyUrl":"https://preview.example"}]
+  ]
 }`
+}
+
+func TestProjectGroupAllowsCodexLeaderAndReviewer(t *testing.T) {
+	s, st := newTestServer(t)
+	defer s.Close()
+	u, token := seedUser(t, st, "project-codex-owner", "project-codex-owner")
+	seedProjectAgents(t, st, u.ID, "codex")
+	w := projectRequest(s, token, http.MethodPost, "/api/v1/project-groups", projectGroupBody())
+	if w.Code != http.StatusCreated {
+		t.Fatalf("create project group with codex leader/reviewer: %d %s", w.Code, w.Body)
+	}
 }
 
 func TestProjectGroupCRUDValidationAndOwnership(t *testing.T) {
@@ -160,6 +170,8 @@ func (d *apiProjectDeploy) Deploy(_ context.Context, env protocol.ProjectEnviron
 func apiProjectStarter(_ context.Context, req chatrunner.Request) (project.TurnExecution, error) {
 	text := "ok"
 	switch {
+	case strings.Contains(req.Prompt, "[PROJECT_STAGE:solution]"):
+		text = "# Overall Solution\nUse one repository boundary and shared checks."
 	case strings.Contains(req.Prompt, "[PROJECT_STAGE:plan]"):
 		text = "```json\n" + `{"summary":"one task","tasks":[{"id":"T1","title":"Build","description":"Implement it","repositoryId":"repo1","assigneeAgentId":"dev","dependsOn":[],"acceptanceCriteria":["tests"]}]}` + "\n```"
 	case strings.Contains(req.Prompt, "[PROJECT_STAGE:leader-review]"), strings.Contains(req.Prompt, "[PROJECT_STAGE:reviewer-review]"):
@@ -212,6 +224,12 @@ func TestProjectRequirementDiscussionPlanAndCancelAPI(t *testing.T) {
 	})
 	if w := projectRequest(s, token, http.MethodPost, "/api/v1/project-requirements/"+req.ID+"/confirm-spec", `{"spec":"Build it","acceptanceCriteria":["tests pass"]}`); w.Code != http.StatusAccepted {
 		t.Fatalf("confirm spec: %d %s", w.Code, w.Body)
+	}
+	req = waitAPI(func(r protocol.ProjectRequirement) bool {
+		return r.Status == protocol.RequirementStatusSolutionPending && r.LeaderTurnID == ""
+	})
+	if w := projectRequest(s, token, http.MethodPost, "/api/v1/project-requirements/"+req.ID+"/confirm-solution", `{"document":"# Confirmed Solution\nKeep the API stable."}`); w.Code != http.StatusAccepted {
+		t.Fatalf("confirm solution: %d %s", w.Code, w.Body)
 	}
 	req = waitAPI(func(r protocol.ProjectRequirement) bool {
 		return r.Status == protocol.RequirementStatusPlanPending && r.PlanError == "" && len(r.Tasks) == 1

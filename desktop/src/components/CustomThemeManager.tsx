@@ -1,4 +1,5 @@
 import { useState, type CSSProperties, type FormEvent } from 'react'
+import { useShallow } from 'zustand/react/shallow'
 import { useAppStore } from '../store/useAppStore'
 import {
   CUSTOM_THEME_NAME_MAX_LENGTH,
@@ -246,7 +247,14 @@ export function CustomThemeManager() {
     createCustomTheme,
     updateCustomTheme,
     deleteCustomTheme,
-  } = useAppStore()
+  } = useAppStore(useShallow((state) => ({
+    customThemes: state.customThemes,
+    theme: state.theme,
+    setTheme: state.setTheme,
+    createCustomTheme: state.createCustomTheme,
+    updateCustomTheme: state.updateCustomTheme,
+    deleteCustomTheme: state.deleteCustomTheme,
+  })))
   const [editor, setEditor] = useState<EditorState | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<CustomThemePreset | null>(null)
 

@@ -1,17 +1,18 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useShallow } from 'zustand/react/shallow'
 import type { Agent, AgentType, QuickAgentInput } from '../../types'
 import type { HubClient } from '../../lib/api'
 import {
   defaultDeveloperWorkspaceRoot,
   defaultProjectSubpath,
   joinWorkspacePath,
+  nextAvailableProjectSubpath,
   normalizeProjectSubpath,
   normalizeWorkspaceRoot,
   roleLabel,
   splitWorktreePath,
   validateProjectGroup,
   validateProjectSubpath,
-  type ProjectEnvironment,
   type ProjectGroup,
   type ProjectGroupConfig,
   type ProjectMember,
@@ -139,9 +140,9 @@ function defaultGroupConfig(): ProjectGroupConfig {
   return {
     name: '',
     description: '',
+    projectType: 'software',
     repositories: [{ id: 'repo-1', name: '', remoteUrl: '', localPath: '', defaultBranch: 'main', integrationBranch: 'main' }],
     members: [],
-    environments: [{ id: 'env-1', name: 'Preview', webhookUrl: '', verifyUrl: '' }],
   }
 }
 
@@ -166,17 +167,26 @@ function loadDeveloperAssignments(group?: ProjectGroup) {
 }
 
 export function ProjectGroupDialog({ client, group, onClose, onSaved }: { client: HubClient; group?: ProjectGroup; onClose: () => void; onSaved: (group: ProjectGroup) => void }) {
-  const { mode, runnerService, quickStart } = useAppStore()
+  const { mode, runnerService, quickStart } = useAppStore(useShallow((state) => ({
+    mode: state.mode,
+    runnerService: state.runnerService,
+    quickStart: state.quickStart,
+  })))
   const runnerAvailable = mode === 'local' || Boolean(runnerService)
   const [workspaceRoot, setWorkspaceRoot] = useState(() => normalizeWorkspaceRoot(group?.workspaceRoot || ''))
   const lastGroupWorkspaceRootRef = useRef(normalizeWorkspaceRoot(group?.workspaceRoot || ''))
   const [config, setConfig] = useState<ProjectGroupConfig>(() => group ? {
     name: group.name,
     description: group.description,
-    repositories: group.repositories,
+    projectType: group.projectType || 'software',
+    repositories: group.repositories.map(repo => ({
+      ...repo,
+      remoteUrl: repo.remoteUrl || '',
+      localPath: repo.localPath || '',
+    })),
     members: group.members,
-    environments: group.environments,
   } : defaultGroupConfig())
+  const business = config.projectType === 'business'
   const [leaderAgentId, setLeaderAgentId] = useState(() => group?.members.find(member => member.role === 'leader')?.agentId || '')
   const [leaderMode, setLeaderMode] = useState<AgentSourceMode>('existing')
   const [leaderDraft, setLeaderDraft] = useState<QuickAgentInput | null>(null)
@@ -234,8 +244,8 @@ export function ProjectGroupDialog({ client, group, onClose, onSaved }: { client
     description: role === 'leader'
       ? '负责需求澄清、任务拆解、派发、审查和汇总。'
       : role === 'reviewer'
-        ? '独立只读审查，只与负责人沟通，可以要求返工。'
-        : '负责指定仓库的开发任务。',
+        ? '独立审查，只与负责人沟通，可以要求返工。'
+        : business ? '负责业务任务执行，并将交付文件写入任务输出目录。' : '负责指定仓库的开发任务。',
     workdir: workdir || workspaceRoot,
   })
 
@@ -369,11 +379,13 @@ export function ProjectGroupDialog({ client, group, onClose, onSaved }: { client
       const nextRepository = repositoryByID.get(repositoryId)
       const oldDefault = oldRepository ? defaultProjectSubpath(oldRepository.name, oldRepository.id) : ''
       const nextDefault = nextRepository ? defaultProjectSubpath(nextRepository.name, nextRepository.id) : ''
+      const used = current.filter(item => item.key !== key && item.repositoryId === repositoryId).map(item => normalizeProjectSubpath(item.projectSubpath)).filter(Boolean)
+      const uniqueDefault = nextAvailableProjectSubpath(nextDefault, used)
       return current.map(item => item.key === key
         ? {
             ...item,
             repositoryId,
-            projectSubpath: !item.projectSubpath.trim() || item.projectSubpath === oldDefault ? nextDefault : item.projectSubpath,
+            projectSubpath: !item.projectSubpath.trim() || item.projectSubpath === oldDefault ? uniqueDefault : item.projectSubpath,
           }
         : item)
     })
@@ -393,21 +405,19 @@ export function ProjectGroupDialog({ client, group, onClose, onSaved }: { client
       const workspaceRoot = agentId
         ? current.find(item => item.agentId === agentId && item.workspaceRoot.trim())?.workspaceRoot || defaultDeveloperWorkspaceRoot(groupDefault, agentId)
         : groupDefault
+      const usedSubpaths = current.filter(item => item.repositoryId === (repository?.id || '')).map(item => normalizeProjectSubpath(item.projectSubpath)).filter(Boolean)
+      const defaultSubpath = repository ? defaultProjectSubpath(repository.name, repository.id) : ''
       return [...current, newDeveloperAssignment({
         agentId,
         repositoryId: repository?.id || '',
         workspaceRoot,
-        projectSubpath: repository ? defaultProjectSubpath(repository.name, repository.id) : '',
+        projectSubpath: nextAvailableProjectSubpath(defaultSubpath, usedSubpaths),
       })]
     })
   }
 
   const removeDeveloperAssignment = (key: string) => {
     setDeveloperAssignments(current => current.filter(item => item.key !== key))
-  }
-
-  const updateEnvironment = (index: number, patch: Partial<ProjectEnvironment>) => {
-    setConfig(current => ({ ...current, environments: current.environments.map((env, i) => i === index ? { ...env, ...patch } : env) }))
   }
 
   const buildBinding = (assignment: DeveloperAssignmentDraft, workspaceRootOverride = ''): RepoBinding => {
@@ -445,14 +455,16 @@ export function ProjectGroupDialog({ client, group, onClose, onSaved }: { client
       placeholderMembers.push({ agentId: leaderMode === 'create' ? 'pending-leader' : leaderAgentId, name: leaderMode === 'create' ? leaderDraft?.name || 'leader' : agentName(leaderAgentId), role: 'leader' })
     }
     for (const assignment of developerAssignments) {
-      const empty = assignment.agentMode === 'existing' && !assignment.agentId && !assignment.repositoryId && !assignment.workspaceRoot.trim() && !assignment.projectSubpath.trim()
+      const empty = business
+        ? assignment.agentMode === 'existing' && !assignment.agentId
+        : assignment.agentMode === 'existing' && !assignment.agentId && !assignment.repositoryId && !assignment.workspaceRoot.trim() && !assignment.projectSubpath.trim()
       if (empty) continue
       const root = assignment.agentMode === 'create' ? assignment.agentDraft?.workdir || assignment.workspaceRoot : assignment.workspaceRoot
       placeholderMembers.push({
         agentId: assignment.agentMode === 'create' ? `pending-${assignment.key}` : assignment.agentId,
         name: assignment.agentMode === 'create' ? assignment.agentDraft?.name || 'developer' : agentName(assignment.agentId),
         role: 'developer',
-        repositories: [buildBinding(assignment, root)],
+        repositories: business ? undefined : [buildBinding(assignment, root)],
       })
     }
     if (reviewerMode === 'create' || reviewerAgentId) {
@@ -461,7 +473,9 @@ export function ProjectGroupDialog({ client, group, onClose, onSaved }: { client
     const draftPayload: ProjectGroupConfig = {
       ...config,
       workspaceRoot: normalizeWorkspaceRoot(workspaceRoot),
+      repositories: business ? [] : config.repositories,
       members: placeholderMembers,
+      environments: [],
       name: config.name.trim(),
       description: config.description.trim(),
     }
@@ -522,7 +536,9 @@ export function ProjectGroupDialog({ client, group, onClose, onSaved }: { client
       const payload: ProjectGroupConfig = {
         ...config,
         workspaceRoot: normalizeWorkspaceRoot(workspaceRoot),
+        repositories: business ? [] : config.repositories,
         members,
+        environments: [],
         name: config.name.trim(),
         description: config.description.trim(),
       }
@@ -540,55 +556,63 @@ export function ProjectGroupDialog({ client, group, onClose, onSaved }: { client
   ))
 
   return <>
-    <Modal title={group ? '编辑项目组' : '创建项目组'} subtitle="配置项目使用的仓库、团队成员、工作目录和验证环境。" onClose={() => { if (!busy) onClose() }} wide>
+    <Modal title={group ? '编辑项目组' : '创建项目组'} subtitle={business ? '配置业务工作目录、团队成员和任务输出方式。' : '配置项目使用的仓库、团队成员和工作目录。'} onClose={() => { if (!busy) onClose() }} wide>
     <form className="project-dialog-form" onSubmit={event => { event.preventDefault(); void save() }}>
       <section className="project-dialog-section">
         <div className="project-section-heading"><span>01</span><div><h3>项目信息</h3><p>填写项目组名称和用途说明。</p></div></div>
         <div className="project-form-grid project-form-grid-2">
+          <label>项目类型
+            <select aria-label="项目类型" value={config.projectType || 'software'} onChange={event => setConfig({ ...config, projectType: event.target.value as 'software' | 'business' })}>
+              <option value="software">软件开发</option>
+              <option value="business">业务任务</option>
+            </select>
+          </label>
           <label>项目组名称<input required value={config.name} onChange={event => setConfig({ ...config, name: event.target.value })} placeholder="例如：认证平台项目组" /></label>
           <label>说明<input value={config.description} onChange={event => setConfig({ ...config, description: event.target.value })} placeholder="项目目标与协作范围" /></label>
         </div>
       </section>
 
-      <section className="project-dialog-section">
-        <div className="project-section-heading project-section-with-action"><span>02</span><div><h3>仓库</h3><p>添加项目使用的 Git 仓库，支持远程地址或本地路径。</p></div><button type="button" className="secondary-button compact" onClick={addRepository}><Icon name="plus" size={13} />新增仓库</button></div>
-        <div className="project-repository-editor-list">
-          {config.repositories.map((repo, index) => {
-            const source = repositoryModes[repo.id] || (repo.localPath && !repo.remoteUrl ? 'local' : 'remote')
-            return <div className="project-repository-editor" key={repo.id}>
-            <div className="project-source-toggle" role="group" aria-label={`${repo.name || '仓库'}来源`}>
-              <button type="button" className={source === 'remote' ? 'active' : ''} aria-pressed={source === 'remote'} onClick={() => setRepositoryMode(index, 'remote')}>远程地址</button>
-              <button type="button" className={source === 'local' ? 'active' : ''} aria-pressed={source === 'local'} onClick={() => setRepositoryMode(index, 'local')}>本地路径</button>
-            </div>
-            <div className="project-form-grid project-form-grid-4">
-              <label>仓库名称<input required value={repo.name} onChange={event => updateRepository(index, { name: event.target.value })} placeholder="backend" /></label>
-              {source === 'remote'
-                ? <label className="project-field-wide">远程地址<input required value={repo.remoteUrl} onChange={event => updateRepository(index, { remoteUrl: event.target.value })} placeholder="git@github.com:org/repo.git" /></label>
-                : <div className="project-field-wide project-path-picker"><label>本地路径<input required value={repo.localPath || ''} onChange={event => updateRepository(index, { localPath: event.target.value })} placeholder="/path/to/local/repo" /></label><button type="button" className="secondary-button compact" onClick={() => void chooseRepositoryPath(index)}><Icon name="folder" size={13} />选择目录</button></div>}
-              <label>默认分支<input value={repo.defaultBranch} onChange={event => updateRepository(index, { defaultBranch: event.target.value })} /></label>
-              <label>集成分支<input value={repo.integrationBranch} onChange={event => updateRepository(index, { integrationBranch: event.target.value })} /></label>
-            </div>
-            {config.repositories.length > 1 && <button type="button" className="text-button danger" onClick={() => removeRepository(index)}>移除仓库</button>}
-          </div>})}
-        </div>
-      </section>
+      {!business && (
+        <section className="project-dialog-section">
+          <div className="project-section-heading project-section-with-action"><span>02</span><div><h3>仓库</h3><p>添加项目使用的 Git 仓库，支持远程地址或本地路径。</p></div><button type="button" className="secondary-button compact" onClick={addRepository}><Icon name="plus" size={13} />新增仓库</button></div>
+          <div className="project-repository-editor-list">
+            {config.repositories.map((repo, index) => {
+              const source = repositoryModes[repo.id] || (repo.localPath && !repo.remoteUrl ? 'local' : 'remote')
+              return <div className="project-repository-editor" key={repo.id}>
+              <div className="project-source-toggle" role="group" aria-label={`${repo.name || '仓库'}来源`}>
+                <button type="button" className={source === 'remote' ? 'active' : ''} aria-pressed={source === 'remote'} onClick={() => setRepositoryMode(index, 'remote')}>远程地址</button>
+                <button type="button" className={source === 'local' ? 'active' : ''} aria-pressed={source === 'local'} onClick={() => setRepositoryMode(index, 'local')}>本地路径</button>
+              </div>
+              <div className="project-form-grid project-form-grid-4">
+                <label>仓库名称<input required value={repo.name} onChange={event => updateRepository(index, { name: event.target.value })} placeholder="backend" /></label>
+                {source === 'remote'
+                  ? <label className="project-field-wide">远程地址<input required value={repo.remoteUrl || ''} onChange={event => updateRepository(index, { remoteUrl: event.target.value })} placeholder="git@github.com:org/repo.git" /></label>
+                  : <div className="project-field-wide project-path-picker"><label>本地路径<input required value={repo.localPath || ''} onChange={event => updateRepository(index, { localPath: event.target.value })} placeholder="/path/to/local/repo" /></label><button type="button" className="secondary-button compact" onClick={() => void chooseRepositoryPath(index)}><Icon name="folder" size={13} />选择目录</button></div>}
+                <label>默认分支<input value={repo.defaultBranch} onChange={event => updateRepository(index, { defaultBranch: event.target.value })} /></label>
+                <label>集成分支<input value={repo.integrationBranch} onChange={event => updateRepository(index, { integrationBranch: event.target.value })} /></label>
+              </div>
+              {config.repositories.length > 1 && <button type="button" className="text-button danger" onClick={() => removeRepository(index)}>移除仓库</button>}
+            </div>})}
+          </div>
+        </section>
+      )}
 
       <section className="project-dialog-section">
         <div className="project-section-heading project-section-with-action">
-          <span>03</span>
-          <div><h3>成员与工作目录</h3><p>每个开发 Agent 只负责一个仓库；需要负责多个仓库时，可添加多个成员条目。</p></div>
+          <span>{business ? '02' : '03'}</span>
+          <div><h3>{business ? '成员' : '成员与工作目录'}</h3><p>{business ? '业务任务侧选择一个或多个执行 Agent；同一 Agent 的任务串行执行。' : '每个开发 Agent 只负责一个仓库；需要负责多个仓库时，可添加多个成员条目。'}</p></div>
           <button type="button" className="secondary-button compact" onClick={() => addDeveloperAssignment()}><Icon name="plus" size={13} />添加开发 Agent</button>
         </div>
         {!ready && <p className="project-muted">正在读取可用 Agent…</p>}
 
         <div className="project-workspace-default">
           <div className="project-workspace-default-copy">
-            <strong>统一工作目录</strong>
-            <small>新建 Agent 时默认使用此目录，仍可按 Agent 单独修改。</small>
+            <strong>{business ? '业务工作目录' : '统一工作目录'}</strong>
+            <small>{business ? 'Runner 可访问；作为只读输入资料，任务输出写入各自输出目录。' : '新建 Agent 时默认使用此目录，仍可按 Agent 单独修改。'}</small>
           </div>
           <div className="project-path-picker">
-            <input aria-label="项目统一工作目录" value={workspaceRoot} onChange={event => updateGroupWorkspaceRoot(event.target.value)} placeholder="/work/projects" />
-            <button type="button" className="icon-button" aria-label="选择项目统一工作目录" onClick={() => void chooseGroupWorkspaceRoot()}><Icon name="folder" size={14} /></button>
+            <input aria-label={business ? '业务工作目录' : '项目统一工作目录'} value={workspaceRoot} onChange={event => updateGroupWorkspaceRoot(event.target.value)} placeholder={business ? '/data/business' : '/work/projects'} />
+            <button type="button" className="icon-button" aria-label={business ? '选择业务工作目录' : '选择项目统一工作目录'} onClick={() => void chooseGroupWorkspaceRoot()}><Icon name="folder" size={14} /></button>
           </div>
         </div>
 
@@ -623,7 +647,7 @@ export function ProjectGroupDialog({ client, group, onClose, onSaved }: { client
                   {renderAgentOptions()}
                 </select>
               : reviewerDraft && <InlineAgentCreateFields input={reviewerDraft} runnerAvailable={runnerAvailable} onChange={patch => setReviewerDraft(current => current ? { ...current, ...patch } : current)} />}
-            <small>只读审查，只与负责人沟通，可以要求返工。</small>
+            <small>独立审查，只与负责人沟通，可以要求返工。</small>
           </div>
         </div>
         <p className="project-muted">可以先只添加负责人，其他成员在需求规划阶段补充。</p>
@@ -649,11 +673,11 @@ export function ProjectGroupDialog({ client, group, onClose, onSaved }: { client
                   <span className="project-assignment-index">{String(index + 1).padStart(2, '0')}</span>
                   <div>
                     <strong>{assignment.agentMode === 'create' ? assignment.agentDraft?.name || '新建开发 Agent' : assignment.agentId ? agentName(assignment.agentId) : '未选择开发 Agent'}</strong>
-                    <small>{repository ? `${repository.name || repository.id} · 单仓库` : '尚未选择仓库'}{sameAgentCount > 1 ? ' · 同一 Agent 共用工作目录' : ''}</small>
+                    <small>{business ? '业务执行 Agent' : `${repository ? `${repository.name || repository.id} · 单仓库` : '尚未选择仓库'}${sameAgentCount > 1 ? ' · 同一 Agent 共用工作目录' : ''}`}</small>
                   </div>
                 </div>
                 <div className="project-developer-assignment-actions">
-                  {assignment.agentId && index === lastSameAgentIndex && availableRepositories.length > 0 && <button type="button" className="text-button" onClick={() => addDeveloperAssignment(assignment.key)}>再添加仓库</button>}
+                  {!business && assignment.agentId && index === lastSameAgentIndex && availableRepositories.length > 0 && <button type="button" className="text-button" onClick={() => addDeveloperAssignment(assignment.key)}>再添加仓库</button>}
                   <button type="button" className="text-button danger" onClick={() => removeDeveloperAssignment(assignment.key)}>移除</button>
                 </div>
               </div>
@@ -664,12 +688,12 @@ export function ProjectGroupDialog({ client, group, onClose, onSaved }: { client
                     <option value="create">新建开发 Agent</option>
                   </select>
                 </label>
-                <label>负责仓库
+                {!business && <label>负责仓库
                   <select aria-label={`开发成员 ${index + 1} 的仓库`} value={assignment.repositoryId} onChange={event => setAssignmentRepository(assignment.key, event.target.value)} disabled={!config.repositories.length}>
                     <option value="">选择负责仓库</option>
                     {config.repositories.map(repo => <option key={repo.id} value={repo.id}>{repo.name || repo.id}</option>)}
                   </select>
-                </label>
+                </label>}
               </div>
               {assignment.agentMode === 'existing'
                 ? <div className="project-form-grid project-developer-assignment-fields">
@@ -681,7 +705,7 @@ export function ProjectGroupDialog({ client, group, onClose, onSaved }: { client
                     </label>
                   </div>
                 : assignment.agentDraft && <InlineAgentCreateFields input={assignment.agentDraft} runnerAvailable={runnerAvailable} onChange={patch => updateAssignmentDraft(assignment.key, patch)} />}
-              <div className="project-workspace-grid">
+              {!business && <div className="project-workspace-grid">
                 {assignment.agentMode === 'existing' && <label>工作目录
                   <div className="project-path-picker">
                     <input value={assignment.workspaceRoot} onChange={event => updateWorkspaceRoot(assignment.key, event.target.value)} placeholder={workspaceRoot || '/work/agent-id'} />
@@ -695,28 +719,17 @@ export function ProjectGroupDialog({ client, group, onClose, onSaved }: { client
                   <span>最终 worktree</span>
                   <code>{preview || '填写工作目录和项目子路径后自动生成'}</code>
                 </div>
-              </div>
-              {subpathError && assignment.projectSubpath && <p className="project-warning">{subpathError}</p>}
-              {!config.repositories.length && <p className="project-warning">请先添加仓库。</p>}
+              </div>}
+              {!business && subpathError && assignment.projectSubpath && <p className="project-warning">{subpathError}</p>}
+              {!business && !config.repositories.length && <p className="project-warning">请先添加仓库。</p>}
             </article>
           })}
         </div>
         {!developerAssignments.length && <div className="project-empty-inline"><span>尚未添加开发 Agent。</span><button type="button" className="secondary-button compact" onClick={() => addDeveloperAssignment()}><Icon name="plus" size={13} />添加开发 Agent</button></div>}
       </section>
 
-      <section className="project-dialog-section">
-        <div className="project-section-heading project-section-with-action"><span>04</span><div><h3>部署环境</h3><p>配置部署 Webhook 和人工验证地址。</p></div><button type="button" className="secondary-button compact" onClick={() => setConfig({ ...config, environments: [...config.environments, { id: `env-${Date.now()}`, name: '', webhookUrl: '', verifyUrl: '' }] })}><Icon name="plus" size={13} />新增环境</button></div>
-        <div className="project-environment-editor-list">
-          {config.environments.map((env, index) => <div className="project-form-grid project-form-grid-3" key={env.id}>
-            <label>环境名称<input value={env.name} onChange={event => updateEnvironment(index, { name: event.target.value })} placeholder="Preview" /></label>
-            <label>部署 Webhook<input value={env.webhookUrl || ''} onChange={event => updateEnvironment(index, { webhookUrl: event.target.value })} placeholder="https://deploy.example/hook" /></label>
-            <label>人工验证地址<input value={env.verifyUrl || ''} onChange={event => updateEnvironment(index, { verifyUrl: event.target.value })} placeholder="https://preview.example" /></label>
-          </div>)}
-        </div>
-      </section>
-
       {error && <p role="alert" className="group-form-error">{error}</p>}
-      <footer className="project-dialog-footer"><span>负责人和独立审查 Agent 仅做只读审查；开发 Agent 使用独立工作目录和项目子路径，任务分支由 Hub 管理。</span><div><button type="button" className="secondary-button" onClick={onClose} disabled={busy}>取消</button><button className="primary-button" disabled={busy || !ready}>{busy ? '保存中…' : '保存项目组'}</button></div></footer>
+      <footer className="project-dialog-footer"><span>{business ? '业务任务不使用 Git 分支；执行 Agent 按任务写入独立输出目录，负责人和独立审查 Agent 只依据任务材料和交付物清单审查。' : '负责人和独立审查 Agent 负责需求、规划与审查，遵循各自 Agent 的工具和审批配置；开发 Agent 使用独立工作目录和项目子路径，任务分支由 Hub 管理。'}</span><div><button type="button" className="secondary-button" onClick={onClose} disabled={busy}>取消</button><button className="primary-button" disabled={busy || !ready}>{busy ? '保存中…' : '保存项目组'}</button></div></footer>
     </form>
     </Modal>
   </>

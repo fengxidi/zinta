@@ -3,7 +3,7 @@ import { useState, type ReactNode } from 'react'
 interface ActivityDetailsProps {
   className: string
   summary: ReactNode
-  children: ReactNode
+  children: ReactNode | (() => ReactNode)
 }
 
 /** Thinking and tool activity stay collapsed by default; users expand them on demand. */
@@ -18,7 +18,7 @@ export function ActivityDetails({ className, summary, children }: ActivityDetail
       onToggle={(event) => setOpen(event.currentTarget.open)}
     >
       <summary>{summary}</summary>
-      {children}
+      {open ? (typeof children === 'function' ? children() : children) : null}
     </details>
   )
 }

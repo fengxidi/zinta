@@ -29,4 +29,28 @@ describe('consumeNDJSON', () => {
     expect(events).toEqual(['hello'])
     expect(end).toMatchObject({ turnId: 'tn-1', sessionId: 'cs-1', status: 'done' })
   })
+
+  it('yields to the event loop between large event batches', async () => {
+    const enc = new TextEncoder()
+    const lines = Array.from({ length: 501 }, (_, index) => JSON.stringify({
+      type: 'text',
+      text: String(index + 1),
+      seq: index + 1,
+    }))
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(enc.encode(`${lines.join('\n')}\n`))
+        controller.close()
+      },
+    })
+    let timerRan = false
+    setTimeout(() => { timerRan = true }, 0)
+    let yieldedBeforeLastEvent = false
+    await consumeNDJSON(stream, {
+      onEvent: (event) => {
+        if (event.seq === 501) yieldedBeforeLastEvent = timerRan
+      },
+    })
+    expect(yieldedBeforeLastEvent).toBe(true)
+  })
 })

@@ -101,12 +101,17 @@ func (s *Service) advanceRequirement(ctx context.Context, requirementID string) 
 				task.BlockedReason = ""
 				task.Error = ""
 			case task.LeaderDecision == protocol.ReviewDecisionRework && task.ReviewerDecision == protocol.ReviewDecisionRework:
+				leaderDecision, reviewerDecision := task.LeaderDecision, task.ReviewerDecision
+				leaderNotes, reviewerNotes := task.LeaderNotes, task.ReviewerNotes
+				leaderRisk := latestReviewRisk(&req, task.ID, protocol.ProjectRoleLeader)
+				reviewerRisk := latestReviewRisk(&req, task.ID, protocol.ProjectRoleReviewer)
 				task.Status = protocol.TaskStatusRework
 				task.ReworkCount++
 				task.LeaderDecision, task.ReviewerDecision = "", ""
 				task.LeaderNotes, task.ReviewerNotes = "", ""
 				task.ReviewStatus = "needs_rework"
-				s.appendMessage(&req, protocol.ProjectRoleLeader, req.LeaderAgentID, protocol.ProjectRoleDeveloper, task.AssigneeAgentID, task.ID, "审查要求返工："+task.ReviewerNotes)
+				s.appendMessage(&req, protocol.ProjectRoleLeader, req.LeaderAgentID, protocol.ProjectRoleDeveloper, task.AssigneeAgentID, task.ID,
+					formatReworkFeedback("审查要求返工", "", leaderDecision, leaderNotes, leaderRisk, reviewerDecision, reviewerNotes, reviewerRisk))
 			default:
 				task.Status = protocol.TaskStatusBlocked
 				task.BlockedReason = "review_disagreement"
@@ -221,32 +226,56 @@ func (s *Service) advanceRequirement(ctx context.Context, requirementID string) 
 }
 
 func (s *Service) startTaskTurnLocked(ctx context.Context, req *protocol.ProjectRequirement, group protocol.ProjectGroup, task *protocol.ProjectTask, stage string) error {
-	repo := findRepo(group, task.RepositoryID)
-	if repo == nil {
-		return fmt.Errorf("%w: task repository %q is missing", protocol.ErrConflict, task.RepositoryID)
-	}
-	worktree, ok := findDeveloperWorktree(group, task.AssigneeAgentID, repo.ID)
-	if !ok || worktree == "" {
-		return fmt.Errorf("%w: developer %q has no worktree for %q", protocol.ErrConflict, task.AssigneeAgentID, repo.ID)
-	}
-	if task.BaseBranch == "" {
-		task.BaseBranch = repo.IntegrationBranch
-	}
-	if task.BaseBranch == "" {
-		task.BaseBranch = repo.DefaultBranch
-	}
-	if task.BranchName == "" {
-		prefix := "project/"
-		if task.Kind == protocol.ProjectTaskKindConflictFix {
-			prefix = "project/"
+	worktree := ""
+	worktreeRepoURL := ""
+	worktreeRepoPath := ""
+	worktreeBranch := ""
+	business := group.ProjectType == protocol.ProjectTypeBusiness
+	if business {
+		inputRoot := strings.TrimSpace(group.WorkspaceRoot)
+		if inputRoot == "" {
+			return fmt.Errorf("%w: business project has no workspaceRoot", protocol.ErrConflict)
 		}
-		task.BranchName = prefix + req.ID + "/" + task.ID
-		if task.Kind == protocol.ProjectTaskKindConflictFix {
-			task.BranchName = "project/" + req.ID + "/conflict-" + task.ID
+		task.RepositoryID = ""
+		task.BaseBranch = ""
+		task.BranchName = ""
+		task.WorktreePath = ""
+		task.WorkDir = inputRoot
+		if task.OutputDir == "" {
+			task.OutputDir = "outputs/" + req.ID + "/" + task.ID
 		}
-	}
-	if _, err := s.git.CreateTaskBranch(ctx, *repo, task.BaseBranch, task.BranchName); err != nil {
-		return err
+		worktree = joinWorkspacePath(inputRoot, task.OutputDir)
+		if worktree == "" {
+			return fmt.Errorf("%w: business task output directory is invalid", protocol.ErrConflict)
+		}
+	} else {
+		repo := findRepo(group, task.RepositoryID)
+		if repo == nil {
+			return fmt.Errorf("%w: task repository %q is missing", protocol.ErrConflict, task.RepositoryID)
+		}
+		var ok bool
+		worktree, ok = findDeveloperWorktree(group, task.AssigneeAgentID, repo.ID)
+		if !ok || worktree == "" {
+			return fmt.Errorf("%w: developer %q has no worktree for %q", protocol.ErrConflict, task.AssigneeAgentID, repo.ID)
+		}
+		if task.BaseBranch == "" {
+			task.BaseBranch = repo.IntegrationBranch
+		}
+		if task.BaseBranch == "" {
+			task.BaseBranch = repo.DefaultBranch
+		}
+		if task.BranchName == "" {
+			task.BranchName = "project/" + req.ID + "/" + task.ID
+			if task.Kind == protocol.ProjectTaskKindConflictFix {
+				task.BranchName = "project/" + req.ID + "/conflict-" + task.ID
+			}
+		}
+		if _, err := s.git.CreateTaskBranch(ctx, *repo, task.BaseBranch, task.BranchName); err != nil {
+			return err
+		}
+		worktreeRepoURL = repo.RemoteURL
+		worktreeRepoPath = repo.LocalPath
+		worktreeBranch = task.BranchName
 	}
 	agent, err := s.st.AgentByID(ctx, task.AssigneeAgentID)
 	if err != nil {
@@ -275,8 +304,12 @@ func (s *Service) startTaskTurnLocked(ctx context.Context, req *protocol.Project
 		}
 	}
 	task.SessionID = sessionID
-	task.WorktreePath = worktree
+	if !business {
+		task.WorktreePath = worktree
+	}
 	task.Attempt++
+	task.DeliverablePaths = nil
+	task.ExecutionSummary = ""
 	task.TurnActive = true
 	task.WaitingApproval = false
 	task.Status = protocol.TaskStatusRunning
@@ -289,6 +322,8 @@ func (s *Service) startTaskTurnLocked(ctx context.Context, req *protocol.Project
 	turn, err := s.startTurnLocked(ctx, chatrunner.Request{
 		User: user, Agent: agent, Prompt: prompt, SessionID: sessionID,
 		Project: true, AllowTools: true, Workdir: worktree,
+		WorktreeRepoURL: worktreeRepoURL, WorktreeRepoPath: worktreeRepoPath, WorktreeBranch: worktreeBranch,
+		CollectArtifacts: business,
 	}, req.ID, task.ID, turnKey(req.ID, task.ID), func(outcome turnOutcome) {
 		s.finishDeveloperTurn(req.ID, task.ID, outcome)
 	})
@@ -300,18 +335,162 @@ func (s *Service) startTaskTurnLocked(ctx context.Context, req *protocol.Project
 	return nil
 }
 
+func reviewDecisionText(decision string) string {
+	switch decision {
+	case protocol.ReviewDecisionApprove:
+		return "通过"
+	case protocol.ReviewDecisionRework:
+		return "要求返工"
+	default:
+		return decision
+	}
+}
+
+func latestReviewRisk(req *protocol.ProjectRequirement, taskID, role string) string {
+	for i := len(req.Reviews) - 1; i >= 0; i-- {
+		review := req.Reviews[i]
+		if review.TaskID == taskID && review.ReviewerRole == role {
+			return strings.TrimSpace(review.Risk)
+		}
+	}
+	return ""
+}
+
+// formatReworkFeedback keeps both the leader review and the independent review
+// in the message relayed to the developer. The leader owns the channel to the
+// developer, so the reviewer's notes are carried inside the leader's message.
+func formatReworkFeedback(heading, humanNotes, leaderDecision, leaderNotes, leaderRisk, reviewerDecision, reviewerNotes, reviewerRisk string) string {
+	var b strings.Builder
+	b.WriteString(strings.TrimSpace(heading))
+	wroteDetail := false
+	if notes := strings.TrimSpace(humanNotes); notes != "" {
+		b.WriteString("\n人工裁决说明：\n" + notes)
+		wroteDetail = true
+	}
+	appendReview := func(label, decision, notes, risk string) {
+		decision, notes, risk = strings.TrimSpace(decision), strings.TrimSpace(notes), strings.TrimSpace(risk)
+		if decision == "" && notes == "" && risk == "" {
+			return
+		}
+		b.WriteString("\n" + label)
+		if decision != "" {
+			b.WriteString("（" + reviewDecisionText(decision) + "）")
+		}
+		b.WriteString("：")
+		if notes != "" {
+			b.WriteString("\n" + notes)
+		}
+		if risk != "" {
+			b.WriteString("\n主要风险：" + risk)
+		}
+		wroteDetail = true
+	}
+	appendReview("负责人审查", leaderDecision, leaderNotes, leaderRisk)
+	appendReview("独立审查", reviewerDecision, reviewerNotes, reviewerRisk)
+	if !wroteDetail {
+		b.WriteString("\n请根据任务验收标准重新检查并修复问题。")
+	}
+	return strings.TrimSpace(b.String())
+}
+
+// reworkReviewEvidence rebuilds the latest review round for rework turns from
+// the persisted review history. This guarantees the developer receives the
+// complete review notes even if inbox truncation or legacy empty messages
+// occurred.
+func reworkReviewEvidence(req *protocol.ProjectRequirement, taskID string) string {
+	var leader, reviewer, human *protocol.ProjectReview
+	leaderIndex, reviewerIndex, humanIndex := -1, -1, -1
+	for i := range req.Reviews {
+		review := &req.Reviews[i]
+		if review.TaskID != taskID {
+			continue
+		}
+		switch review.ReviewerRole {
+		case protocol.ProjectRoleLeader:
+			leader, leaderIndex = review, i
+		case protocol.ProjectRoleReviewer:
+			reviewer, reviewerIndex = review, i
+		case protocol.ProjectRoleUser:
+			human, humanIndex = review, i
+		}
+	}
+	if human != nil && (human.Decision != protocol.ReviewDecisionRework || humanIndex < leaderIndex || humanIndex < reviewerIndex) {
+		human = nil
+	}
+	if leader == nil && reviewer == nil && human == nil {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("本轮返工审查结果（必须逐项处理；修复并重新验证后再提交）：\n")
+	appendReview := func(label string, review *protocol.ProjectReview) {
+		if review == nil {
+			return
+		}
+		b.WriteString(label)
+		if review.Decision != "" {
+			b.WriteString("（" + reviewDecisionText(review.Decision) + "）")
+		}
+		b.WriteString("：\n")
+		if notes := strings.TrimSpace(review.Notes); notes != "" {
+			b.WriteString(notes + "\n")
+		} else {
+			b.WriteString("（无补充说明）\n")
+		}
+		if risk := strings.TrimSpace(review.Risk); risk != "" {
+			b.WriteString("主要风险：" + risk + "\n")
+		}
+	}
+	appendReview("负责人审查", leader)
+	appendReview("独立审查", reviewer)
+	appendReview("人工裁决", human)
+	return b.String()
+}
+
 func developerPrompt(req *protocol.ProjectRequirement, group protocol.ProjectGroup, task *protocol.ProjectTask, stage, inbox string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "%s\n项目需求：%s\n需求确认：\n%s\n验收标准：\n- %s\n", stage, req.Title, req.Spec, strings.Join(req.AcceptanceCriteria, "\n- "))
-	fmt.Fprintf(&b, "当前任务 %s：%s\n说明：%s\n仓库：%s\n基线分支：%s\n任务分支：%s\n长期 worktree：%s\n", task.ID, task.Title, task.Description, task.RepositoryID, task.BaseBranch, task.BranchName, task.WorktreePath)
+	if evidence := solutionDocumentEvidence(req); evidence != "" {
+		b.WriteString(evidence)
+	}
+	business := group.ProjectType == protocol.ProjectTypeBusiness
+	if business {
+		fmt.Fprintf(&b, "当前任务 %s：%s\n说明：%s\n输入工作目录：%s\n输出目录：%s\n", task.ID, task.Title, task.Description, task.WorkDir, task.OutputDir)
+	} else {
+		fmt.Fprintf(&b, "当前任务 %s：%s\n说明：%s\n仓库：%s\n基线分支：%s\n任务分支：%s\n长期 worktree：%s\n", task.ID, task.Title, task.Description, task.RepositoryID, task.BaseBranch, task.BranchName, task.WorktreePath)
+	}
 	if len(task.AcceptanceCriteria) > 0 {
 		b.WriteString("任务验收：\n- " + strings.Join(task.AcceptanceCriteria, "\n- ") + "\n")
 	}
-	if task.Kind == protocol.ProjectTaskKindConflictFix {
-		b.WriteString("本任务是合并冲突修复。拉取当前任务分支后合并冲突来源分支，在 worktree 内解决冲突、运行检查并 push 当前任务分支；不要直接修改集成分支。\n")
+	if stage == stageRework {
+		if evidence := reworkReviewEvidence(req, task.ID); evidence != "" {
+			b.WriteString(evidence)
+		}
 	}
-	b.WriteString("请在指定的长期 worktree 中执行：git fetch origin，切换到任务分支（如本地不存在则从 origin 创建），完成实现和测试，提交并 push 到该任务分支；禁止 push 集成分支，禁止 force-push。\n")
-	b.WriteString("完成后说明实际修改、测试结果和提交 SHA。\n")
+	if business {
+		outputPath := joinWorkspacePath(group.WorkspaceRoot, task.OutputDir)
+		fmt.Fprintf(&b, "当前是业务任务模式：输入工作目录为 %s，请只读取其中的业务数据和文档；不需要 Git、分支、commit 或 push。\n", task.WorkDir)
+		fmt.Fprintf(&b, "本任务的独立输出目录为 %s；执行进程的当前目录已设为此目录。请只把本次任务创建的交付文件写入该目录，不要覆盖其他任务的输出，也不要修改输入目录中的文件。交付物类型按需求自行决定。\n", outputPath)
+		b.WriteString("完成后请说明产出的文件路径、处理内容、结果和验证情况。\n")
+	} else if task.BranchName == "" {
+		b.WriteString("当前使用非 Git 普通目录模式：请直接在指定工作目录中完成实现、文档或数据处理并验证，不需要 git fetch、切换分支、commit 或 push。不要修改该工作目录之外的路径。\n")
+		b.WriteString("完成后说明实际修改、产物和检查结果。\n")
+	} else {
+		repo := findRepo(group, task.RepositoryID)
+		localRepository := repo != nil && strings.TrimSpace(repo.LocalPath) != "" && strings.TrimSpace(repo.RemoteURL) == ""
+		if localRepository {
+			if task.Kind == protocol.ProjectTaskKindConflictFix {
+				b.WriteString("本任务是合并冲突修复。任务分支已在本地仓库创建；请在指定 worktree 中合并冲突来源分支，解决冲突、运行检查并提交，不需要 git fetch origin 或 push，不要直接修改集成分支。\n")
+			}
+			b.WriteString("请在指定的长期 worktree 中执行：任务分支已在本地仓库创建，直接 git switch 到任务分支（必要时使用 git checkout），完成实现和测试后本地 commit；不需要 git fetch origin 或 git push，不得 force-push，也不要修改集成分支。\n")
+			b.WriteString("完成后说明实际修改、测试结果和提交 SHA。\n")
+		} else {
+			if task.Kind == protocol.ProjectTaskKindConflictFix {
+				b.WriteString("本任务是合并冲突修复。拉取当前任务分支后合并冲突来源分支，在 worktree 内解决冲突、运行检查并 push 当前任务分支；不要直接修改集成分支。\n")
+			}
+			b.WriteString("请在指定的长期 worktree 中执行：git fetch origin，切换到任务分支（如本地不存在则从 origin 创建），完成实现和测试，提交并 push 到该任务分支；禁止 push 集成分支，禁止 force-push。\n")
+			b.WriteString("完成后说明实际修改、测试结果和提交 SHA。\n")
+		}
+	}
 	b.WriteString(messageBlockPrompt() + "\n")
 	if inbox != "" {
 		b.WriteString("未读消息：\n" + inbox + "\n")
@@ -338,6 +517,7 @@ func (s *Service) finishDeveloperTurn(requirementID, taskID string, outcome turn
 	task.LastProgressAt = s.now()
 	req.LastProgressAt = s.now()
 	if strings.TrimSpace(outcome.Text) != "" {
+		task.ExecutionSummary = strings.TrimSpace(outcome.Text)
 		s.appendMessage(&req, protocol.ProjectRoleDeveloper, task.AssigneeAgentID, protocol.ProjectRoleLeader, req.LeaderAgentID, task.ID, outcome.Text)
 		s.appendDeveloperMessages(&req, group, task.AssigneeAgentID, task.ID, outcome.Text)
 	}
@@ -355,6 +535,7 @@ func (s *Service) finishDeveloperTurn(requirementID, taskID string, outcome turn
 		s.mu.Unlock()
 		return
 	}
+	task.DeliverablePaths = append([]string(nil), outcome.Deliverables...)
 	task.Status = protocol.TaskStatusChecks
 	task.ReviewStatus = "awaiting_checks"
 	task.LeaderDecision, task.ReviewerDecision = "", ""
@@ -377,17 +558,25 @@ func (s *Service) checkAndReview(ctx context.Context, requirementID, taskID stri
 	if task == nil || task.Status != protocol.TaskStatusChecks || task.TurnActive {
 		return nil
 	}
-	repo := findRepo(group, task.RepositoryID)
-	if repo == nil {
-		return s.blockTask(requirementID, taskID, "repository_missing", "任务仓库不存在")
-	}
-	info, err := s.git.InspectBranch(ctx, *repo, task.BaseBranch, task.BranchName)
-	if err != nil {
-		return s.failTaskInfrastructure(requirementID, taskID, "branch_unavailable", err.Error())
-	}
-	checks, err := s.git.RunChecks(ctx, *repo, task.BranchName)
-	if err != nil {
-		return s.failTaskInfrastructure(requirementID, taskID, "checks_failed", err.Error())
+	var info BranchInfo
+	var checks []protocol.TaskCheckResult
+	if group.ProjectType == protocol.ProjectTypeBusiness {
+		info = BranchInfo{DiffSummary: "业务任务输出目录: " + task.OutputDir}
+		checks = []protocol.TaskCheckResult{}
+	} else {
+		repo := findRepo(group, task.RepositoryID)
+		if repo == nil {
+			return s.blockTask(requirementID, taskID, "repository_missing", "任务仓库不存在")
+		}
+		var err error
+		info, err = s.git.InspectBranch(ctx, *repo, task.BaseBranch, task.BranchName)
+		if err != nil {
+			return s.failTaskInfrastructure(requirementID, taskID, "branch_unavailable", err.Error())
+		}
+		checks, err = s.git.RunChecks(ctx, *repo, task.BranchName)
+		if err != nil {
+			return s.failTaskInfrastructure(requirementID, taskID, "checks_failed", err.Error())
+		}
 	}
 	s.mu.Lock()
 	req, _, err = s.loadOwnedRequirementLocked(ctx, requirementID)
@@ -459,7 +648,7 @@ func (s *Service) startReviewTurnLocked(ctx context.Context, req *protocol.Proje
 		return protocol.ErrOffline
 	}
 	if s.opts.ValidateAgent != nil {
-		if err := s.opts.ValidateAgent(ctx, req.OwnerUserID, agent.ID, false); err != nil {
+		if err := s.opts.ValidateAgent(ctx, req.OwnerUserID, agent.ID, true); err != nil {
 			return err
 		}
 	}
@@ -482,23 +671,31 @@ func (s *Service) startReviewTurnLocked(ctx context.Context, req *protocol.Proje
 	} else {
 		req.ReviewerSessionID = sessionID
 	}
-	repo := findRepo(group, task.RepositoryID)
-	if repo == nil {
-		return fmt.Errorf("%w: task repository missing", protocol.ErrConflict)
-	}
-	diff, err := s.git.InspectBranch(ctx, *repo, task.BaseBranch, task.BranchName)
-	if err != nil {
-		return err
+	business := group.ProjectType == protocol.ProjectTypeBusiness
+	var repo *protocol.ProjectRepository
+	diff := BranchInfo{}
+	if business {
+		diff = BranchInfo{DiffSummary: "业务任务输出目录: " + task.OutputDir}
+	} else {
+		repo = findRepo(group, task.RepositoryID)
+		if repo == nil {
+			return fmt.Errorf("%w: task repository missing", protocol.ErrConflict)
+		}
+		var inspectErr error
+		diff, inspectErr = s.git.InspectBranch(ctx, *repo, task.BaseBranch, task.BranchName)
+		if inspectErr != nil {
+			return inspectErr
+		}
 	}
 	inbox := s.takeInbox(req, agentID, role)
-	prompt := reviewPrompt(req, task, repo, diff, checksSummary(task.CheckResults), role, inbox)
+	prompt := reviewPrompt(req, group, task, repo, diff, checksSummary(task.CheckResults), role, inbox)
 	task.TurnActive = true
 	task.WaitingApproval = false
 	task.ProgressWarningAt = nil
 	task.LastProgressAt = s.now()
 	turn, err := s.startTurnLocked(ctx, chatrunner.Request{
 		User: user, Agent: agent, Prompt: prompt, SessionID: sessionID,
-		Project: true, Discussion: true, AllowTools: false,
+		Project: true, AllowTools: true, Workdir: "",
 	}, req.ID, task.ID, turnKey(req.ID, task.ID), func(outcome turnOutcome) {
 		s.finishReviewTurn(req.ID, task.ID, role, outcome)
 	})
@@ -511,34 +708,56 @@ func (s *Service) startReviewTurnLocked(ctx context.Context, req *protocol.Proje
 	return nil
 }
 
-func reviewPrompt(req *protocol.ProjectRequirement, task *protocol.ProjectTask, repo *protocol.ProjectRepository, diff BranchInfo, checks, role, inbox string) string {
+func reviewPrompt(req *protocol.ProjectRequirement, group protocol.ProjectGroup, task *protocol.ProjectTask, repo *protocol.ProjectRepository, diff BranchInfo, checks, role, inbox string) string {
 	taskKind := ""
 	if role == protocol.ProjectRoleLeader {
 		taskKind = stageLeaderReview
 	} else {
 		taskKind = stageReviewerReview
 	}
-	roleRule := "你是项目负责人，负责技术审查。"
+	roleRule := "你是项目负责人，负责审查任务结果。"
 	if role == protocol.ProjectRoleReviewer {
-		roleRule = "你是独立审查 Agent。只向负责人提交审查结论，不能直接联系开发 Agent；发现返工必须写清原因。"
+		roleRule = "你是独立审查 Agent。只向负责人提交审查结论，不能直接联系执行 Agent；发现返工必须写清原因。"
 	}
+	evidence := ""
+	if group.ProjectType == protocol.ProjectTypeBusiness {
+		var deliverables strings.Builder
+		if len(task.DeliverablePaths) == 0 {
+			deliverables.WriteString("（未发现输出文件）")
+		} else {
+			for _, path := range task.DeliverablePaths {
+				deliverables.WriteString("- " + path + "\n")
+			}
+		}
+		if task.ExecutionSummary == "" {
+			evidence = fmt.Sprintf("当前是业务任务模式，没有 Git 分支或 diff。审查不需要访问文件系统，也不需要与执行 Agent 共享目录。\n任务输出目录（相对输入工作目录）：%s\n实际交付物清单（Runner 扫描）：\n%s", task.OutputDir, deliverables.String())
+		} else {
+			evidence = fmt.Sprintf("当前是业务任务模式，没有 Git 分支或 diff。审查不需要访问文件系统，也不需要与执行 Agent 共享目录。\n任务输出目录（相对输入工作目录）：%s\n执行结果：\n%s\n实际交付物清单（Runner 扫描）：\n%s", task.OutputDir, task.ExecutionSummary, deliverables.String())
+		}
+	} else if repo == nil || task.BranchName == "" {
+		evidence = fmt.Sprintf("工作目录：%s\n当前为非 Git 普通目录模式，无分支、commit 和 Git Diff；请结合任务结果与工作目录内容进行只读审查，不要修改文件。\n", task.WorktreePath)
+	} else {
+		evidence = fmt.Sprintf("仓库：%s，分支：%s，commit：%s，领先基线：%d\nDiff 摘要：\n%s\nDiff 内容：\n%s\n", repo.ID, task.BranchName, diff.CommitSHA, diff.Ahead, diff.DiffSummary, diff.DiffPatch)
+	}
+	taskCriteria := strings.Join(task.AcceptanceCriteria, "；")
+	if taskCriteria == "" {
+		taskCriteria = "无额外任务验收标准"
+	}
+	solution := solutionDocumentEvidence(req)
 	return fmt.Sprintf(`%s
 %s
 需求：%s
 需求确认：%s
 验收标准：%s
-任务：%s %s
-仓库：%s，分支：%s，commit：%s，领先基线：%d
-检查结果：%s
-Diff 摘要：
-%s
-Diff 内容：
-%s
+%s任务：%s %s
+任务说明：%s
+任务验收：%s
+%s检查结果：%s
 未读消息：
 %s
 请只输出 JSON：{"decision":"approve|rework","notes":"审查说明","risk":"主要风险"}。不要写代码，不要假定未展示的证据。`,
-		taskKind, roleRule, req.Title, req.Spec, strings.Join(req.AcceptanceCriteria, "；"), task.ID, task.Title,
-		repo.ID, task.BranchName, diff.CommitSHA, diff.Ahead, checks, diff.DiffSummary, diff.DiffPatch, inbox)
+		taskKind, roleRule, req.Title, req.Spec, strings.Join(req.AcceptanceCriteria, "；"), solution, task.ID, task.Title, task.Description, taskCriteria,
+		evidence, checks, inbox)
 }
 
 func checksSummary(results []protocol.TaskCheckResult) string {
@@ -719,6 +938,25 @@ func (s *Service) integrateRequirement(ctx context.Context, requirementID string
 	if req.Terminal() || req.Status != protocol.RequirementStatusIntegrating {
 		return nil
 	}
+	if group.ProjectType == protocol.ProjectTypeBusiness {
+		_, _, err = s.mutateProjectRequirement(ctx, requirementID, func(current *protocol.ProjectRequirement, _ *protocol.ProjectGroup) (bool, error) {
+			if current.Terminal() {
+				return false, nil
+			}
+			for _, task := range current.Tasks {
+				if task.Status == protocol.TaskStatusSucceeded {
+					current.MergedTaskIDs = appendUniqueIDs(current.MergedTaskIDs, task.ID)
+				}
+			}
+			current.Conflict = nil
+			current.Status = protocol.RequirementStatusVerifying
+			current.Phase = protocol.ProjectPhaseHumanVerification
+			current.BlockReason = ""
+			s.appendMessage(current, protocol.ProjectRoleSystem, "", protocol.ProjectRoleUser, "", "", "任务已完成，等待人工功能验证。")
+			return true, nil
+		})
+		return err
+	}
 	merged := map[string]bool{}
 	for _, id := range req.MergedTaskIDs {
 		merged[id] = true
@@ -824,24 +1062,39 @@ func (s *Service) integrateRequirement(ctx context.Context, requirementID string
 		if err != nil {
 			return s.markRequirementBlocked(requirementID, "verify_branch_failed", err.Error())
 		}
+		if sha == "" {
+			continue
+		}
 		verifyBranches[id] = verifyBranch
 		verifyCommits[id] = sha
 	}
+	hasEnvironments := len(group.Environments) > 0
 	_, _, err = s.mutateProjectRequirement(ctx, requirementID, func(current *protocol.ProjectRequirement, _ *protocol.ProjectGroup) (bool, error) {
 		if current.Terminal() {
 			return false, nil
 		}
 		current.VerifyBranches = verifyBranches
 		current.VerifyCommits = verifyCommits
-		current.Status = protocol.RequirementStatusDeploying
-		current.Phase = protocol.ProjectPhaseDeployment
+		if hasEnvironments {
+			current.Status = protocol.RequirementStatusDeploying
+			current.Phase = protocol.ProjectPhaseDeployment
+		} else {
+			current.Status = protocol.RequirementStatusVerifying
+			current.Phase = protocol.ProjectPhaseHumanVerification
+			current.BlockReason = ""
+			if len(verifyBranches) > 0 {
+				s.appendMessage(current, protocol.ProjectRoleSystem, "", protocol.ProjectRoleUser, "", "", "分支已合并并创建验证分支，等待人工功能验证。")
+			} else {
+				s.appendMessage(current, protocol.ProjectRoleSystem, "", protocol.ProjectRoleUser, "", "", "任务已完成，等待人工功能验证。")
+			}
+		}
 		return true, nil
 	})
 	if err != nil {
 		return err
 	}
-	if len(group.Environments) == 0 {
-		return s.markRequirementBlocked(requirementID, "deployment_missing", "项目组没有配置部署环境")
+	if !hasEnvironments {
+		return nil
 	}
 	var deployments []protocol.ProjectDeployment
 	var deployErr error

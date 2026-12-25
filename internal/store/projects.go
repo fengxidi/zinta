@@ -18,6 +18,9 @@ func cloneCheckCommands(in []protocol.CheckCommand) []protocol.CheckCommand {
 
 func cloneProjectGroup(g protocol.ProjectGroup) protocol.ProjectGroup {
 	out := g
+	if out.ProjectType == "" {
+		out.ProjectType = protocol.ProjectTypeSoftware
+	}
 	out.Repositories = make([]protocol.ProjectRepository, len(g.Repositories))
 	for i, repo := range g.Repositories {
 		out.Repositories[i] = repo
@@ -35,6 +38,7 @@ func cloneProjectGroup(g protocol.ProjectGroup) protocol.ProjectGroup {
 func cloneProjectTask(t protocol.ProjectTask) protocol.ProjectTask {
 	out := t
 	out.AcceptanceCriteria = append([]string(nil), t.AcceptanceCriteria...)
+	out.DeliverablePaths = append([]string(nil), t.DeliverablePaths...)
 	out.DependsOn = append([]string(nil), t.DependsOn...)
 	out.ConflictFiles = append([]string(nil), t.ConflictFiles...)
 	out.CheckResults = make([]protocol.TaskCheckResult, len(t.CheckResults))
@@ -47,6 +51,10 @@ func cloneProjectTask(t protocol.ProjectTask) protocol.ProjectTask {
 func cloneProjectRequirement(r protocol.ProjectRequirement) protocol.ProjectRequirement {
 	out := r
 	out.AcceptanceCriteria = append([]string(nil), r.AcceptanceCriteria...)
+	if r.SolutionConfirmedAt != nil {
+		at := *r.SolutionConfirmedAt
+		out.SolutionConfirmedAt = &at
+	}
 	out.TeamProposals = append([]protocol.ProjectAgentProposal(nil), r.TeamProposals...)
 	out.Tasks = make([]protocol.ProjectTask, len(r.Tasks))
 	for i, task := range r.Tasks {

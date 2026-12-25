@@ -19,6 +19,10 @@ import type {
 import { consumeNDJSON, type NDJSONHandlers } from './ndjson'
 import { httpFetch } from './tauri'
 
+// Keep replay pages small enough that one NDJSON read stays interactive on the
+// WebView thread. Large turns stream across a few async requests instead.
+const TURN_EVENTS_PAGE_LIMIT = 2000
+
 export class ApiError extends Error {
   readonly status: number
   readonly code: string
@@ -183,6 +187,10 @@ export class HubClient {
     return this.request(`/api/v1/sessions?${params}`)
   }
 
+  async getSession(sessionId: string): Promise<Session> {
+    return this.request(`/api/v1/sessions/${encodeURIComponent(sessionId)}`)
+  }
+
   async createSession(input: {
     agentId: string
     nativeSessionId?: string
@@ -222,7 +230,7 @@ export class HubClient {
       signal?.throwIfAborted()
       let response: Response
       try {
-        response = await httpFetch(this.baseURL(`/api/v1/turns/${encodeURIComponent(turnId)}/events?limit=200&after=${cursor}`), {
+        response = await httpFetch(this.baseURL(`/api/v1/turns/${encodeURIComponent(turnId)}/events?limit=${TURN_EVENTS_PAGE_LIMIT}&after=${cursor}`), {
           headers: { ...this.headers(), Accept: 'application/x-ndjson' },
           signal,
         })
@@ -423,11 +431,17 @@ export class HubClient {
   async confirmProjectSpec(id: string, spec: string, acceptanceCriteria: string[]): Promise<ProjectRequirement> {
     return this.request(`/api/v1/project-requirements/${encodeURIComponent(id)}/confirm-spec`, { method: 'POST', body: JSON.stringify({ spec, acceptanceCriteria }) })
   }
+  async confirmProjectSolution(id: string, document: string): Promise<ProjectRequirement> {
+    return this.request(`/api/v1/project-requirements/${encodeURIComponent(id)}/confirm-solution`, { method: 'POST', body: JSON.stringify({ document }) })
+  }
   async updateProjectPlan(id: string, summary: string, tasks: ProjectTask[], agents: ProjectAgentProposal[] = []): Promise<ProjectRequirement> {
     return this.request(`/api/v1/project-requirements/${encodeURIComponent(id)}/plan`, { method: 'PUT', body: JSON.stringify({ summary, tasks, agents }) })
   }
   async confirmProjectPlan(id: string): Promise<ProjectRequirement> {
     return this.request(`/api/v1/project-requirements/${encodeURIComponent(id)}/confirm-plan`, { method: 'POST', body: '{}' })
+  }
+  async retryProjectPlan(id: string): Promise<ProjectRequirement> {
+    return this.request(`/api/v1/project-requirements/${encodeURIComponent(id)}/plan/retry`, { method: 'POST', body: '{}' })
   }
   async resolveProjectDisagreement(id: string, taskId: string, decision: string, notes: string): Promise<ProjectRequirement> {
     return this.request(`/api/v1/project-requirements/${encodeURIComponent(id)}/disagreement`, { method: 'POST', body: JSON.stringify({ taskId, decision, notes }) })

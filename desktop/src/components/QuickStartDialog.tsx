@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react'
+import { useShallow } from 'zustand/react/shallow'
 import { useAppStore } from '../store/useAppStore'
 import { pickDirectory } from '../lib/tauri'
 import {
@@ -21,7 +22,15 @@ interface QuickStartDialogProps {
 }
 
 export function QuickStartDialog({ onClose, initialWorkdir, keepPage = false }: QuickStartDialogProps) {
-  const { mode, profiles, activeProfileId, quickStart, runnerService, setPage, setSettingsTab } = useAppStore()
+  const { mode, profiles, activeProfileId, quickStart, runnerService, setPage, setSettingsTab } = useAppStore(useShallow((state) => ({
+    mode: state.mode,
+    profiles: state.profiles,
+    activeProfileId: state.activeProfileId,
+    quickStart: state.quickStart,
+    runnerService: state.runnerService,
+    setPage: state.setPage,
+    setSettingsTab: state.setSettingsTab,
+  })))
   const [input, setInput] = useState<QuickAgentInput>(() => ({
     ...defaultQuickAgent(),
     ...(initialWorkdir ? { workdir: initialWorkdir } : {}),
@@ -125,9 +134,9 @@ export function QuickStartDialog({ onClose, initialWorkdir, keepPage = false }: 
               <input
                 value={input.name}
                 onChange={(event) => update('name', event.target.value)}
-                placeholder="my-codex"
+                placeholder="例如：Luca 财务分析"
               />
-              <small>小写字母、数字和短横线，例如 backend-agent。</small>
+              <small>支持中文和任意字符，最多 64 个字符。</small>
             </label>
             <label className="field">
               <span>可见性</span>

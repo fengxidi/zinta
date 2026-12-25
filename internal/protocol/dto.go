@@ -158,17 +158,21 @@ func (Session) TableName() string { return "sessions" }
 
 // Turn is one "prompt -> full answer" execution unit.
 type Turn struct {
-	ID           string     `gorm:"primaryKey;size:32" json:"id"`
-	SessionID    string     `gorm:"size:32;not null;index:idx_turns_session" json:"sessionId"`
-	Seq          int        `gorm:"not null" json:"seq"`
-	PromptDigest string     `gorm:"size:512;not null" json:"promptDigest"`
-	Status       string     `gorm:"size:16;not null" json:"status"`
-	Error        string     `gorm:"size:1024" json:"error,omitempty"`
-	EventsCount  int        `gorm:"not null;default:0" json:"eventsCount"`
-	TextLen      int        `gorm:"not null;default:0" json:"textLen"`
-	CreatedAt    time.Time  `gorm:"not null" json:"createdAt"`
-	StartedAt    *time.Time `json:"startedAt,omitempty"`
-	FinishedAt   *time.Time `json:"finishedAt,omitempty"`
+	ID           string `gorm:"primaryKey;size:32" json:"id"`
+	SessionID    string `gorm:"size:32;not null;index:idx_turns_session" json:"sessionId"`
+	Seq          int    `gorm:"not null" json:"seq"`
+	PromptDigest string `gorm:"size:512;not null" json:"promptDigest"`
+	// Prompt stores the complete prompt actually executed so conversation
+	// history can be replayed without truncation. PromptDigest stays for list
+	// previews, share links and backward compatibility with older rows.
+	Prompt      string     `gorm:"type:mediumtext" json:"prompt,omitempty"`
+	Status      string     `gorm:"size:16;not null" json:"status"`
+	Error       string     `gorm:"size:1024" json:"error,omitempty"`
+	EventsCount int        `gorm:"not null;default:0" json:"eventsCount"`
+	TextLen     int        `gorm:"not null;default:0" json:"textLen"`
+	CreatedAt   time.Time  `gorm:"not null" json:"createdAt"`
+	StartedAt   *time.Time `json:"startedAt,omitempty"`
+	FinishedAt  *time.Time `json:"finishedAt,omitempty"`
 }
 
 func (Turn) TableName() string { return "turns" }

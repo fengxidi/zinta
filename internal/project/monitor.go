@@ -337,6 +337,10 @@ func (s *Service) Recover(ctx context.Context) error {
 			req.ProgressWarningAt = nil
 			s.appendMessage(&req, protocol.ProjectRoleSystem, "", protocol.ProjectRoleLeader, req.LeaderAgentID, "", "Hub 重启，负责人当前 Turn 已中断。")
 			switch req.Status {
+			case protocol.RequirementStatusSolutionPlanning:
+				req.Status = protocol.RequirementStatusSolutionPending
+				req.Phase = protocol.ProjectPhaseLeaderSolution
+				req.SolutionError = "Hub 重启，整体方案生成未完成；可人工编辑方案后确认"
 			case protocol.RequirementStatusPlanning:
 				req.Status = protocol.RequirementStatusPlanPending
 				req.Phase = protocol.ProjectPhaseLeaderPlan

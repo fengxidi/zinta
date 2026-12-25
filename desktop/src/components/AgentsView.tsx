@@ -1,9 +1,11 @@
 import { useMemo, useState } from 'react'
-import { useAppStore } from '../store/useAppStore'
+import { useShallow } from 'zustand/react/shallow'
+import { selectRunningAgentIds, useAppStore } from '../store/useAppStore'
 import type { Agent } from '../types'
 import { EditAgentDialog } from './EditAgentDialog'
 import { ConfirmDialog } from './ConfirmDialog'
 import { Icon } from './Icon'
+import { translate } from '../lib/i18n'
 
 interface AgentsViewProps {
   onQuickStart: () => void
@@ -11,16 +13,25 @@ interface AgentsViewProps {
 
 export function AgentsView({ onQuickStart }: AgentsViewProps) {
   const {
+    locale = 'zh-CN',
     agents,
     currentUser,
-    selectedAgentId = null,
-    streaming = false,
-    conversations = {},
     selectAgent,
     checkAgent,
     deleteAgent,
     refreshAgents,
-  } = useAppStore()
+    runningAgentIds = '',
+  } = useAppStore(useShallow((state) => ({
+    locale: state.locale,
+    agents: state.agents,
+    currentUser: state.currentUser,
+    selectAgent: state.selectAgent,
+    checkAgent: state.checkAgent,
+    deleteAgent: state.deleteAgent,
+    refreshAgents: state.refreshAgents,
+    runningAgentIds: selectRunningAgentIds(state),
+  })))
+  const runningIds = useMemo(() => new Set(runningAgentIds ? runningAgentIds.split('\n') : []), [runningAgentIds])
   const [query, setQuery] = useState('')
   const [type, setType] = useState('')
   const [status, setStatus] = useState('')
@@ -52,7 +63,7 @@ export function AgentsView({ onQuickStart }: AgentsViewProps) {
         <div className="agents-panel-head">
           <div className="agents-panel-summary">
             <div className="agents-panel-title">
-              <h2>Agent 列表</h2>
+              <h2>{translate(locale, 'agents.title')}</h2>
               <span className="agents-result-count">
                 {filtered.length === agents.length ? `${agents.length} 个` : `${filtered.length} / ${agents.length}`}
               </span>
@@ -74,7 +85,7 @@ export function AgentsView({ onQuickStart }: AgentsViewProps) {
             <input
               value={query}
               onChange={(event) => setQuery(event.target.value)}
-              placeholder="搜索名称、所有者或描述"
+              placeholder={translate(locale, 'agents.searchPlaceholder')}
             />
           </label>
           <select aria-label="按类型筛选" value={type} onChange={(event) => setType(event.target.value)}>
@@ -88,10 +99,10 @@ export function AgentsView({ onQuickStart }: AgentsViewProps) {
             <option value="disabled">已停用</option>
           </select>
           {(query || type || status) && (
-            <button className="text-button" type="button" onClick={clearFilters}>清除筛选</button>
+            <button className="text-button" type="button" onClick={clearFilters}>{translate(locale, 'agents.clearFilters')}</button>
           )}
           <button className="secondary-button agents-refresh" onClick={() => refreshAgents()}>
-            <Icon name="refresh" size={14} />刷新
+            <Icon name="refresh" size={14} />{translate(locale, 'agents.refresh')}
           </button>
         </div>
 
@@ -99,18 +110,18 @@ export function AgentsView({ onQuickStart }: AgentsViewProps) {
           <table className="data-table agents-table">
             <thead>
               <tr>
-                <th>Agent</th>
-                <th>类型</th>
-                <th>状态</th>
-                <th>可见性</th>
-                <th>最近检测</th>
-                <th>操作</th>
+                <th>{translate(locale, 'agents.col.agent')}</th>
+                <th>{translate(locale, 'agents.col.type')}</th>
+                <th>{translate(locale, 'agents.col.status')}</th>
+                <th>{translate(locale, 'agents.col.visibility')}</th>
+                <th>{translate(locale, 'agents.col.lastCheck')}</th>
+                <th>{translate(locale, 'agents.col.actions')}</th>
               </tr>
             </thead>
             <tbody>
               {filtered.map((agent) => {
                 const owned = agent.ownerId === currentUser?.id
-                const processing = Boolean(conversations[agent.id]?.streaming || (selectedAgentId === agent.id && streaming))
+                const processing = runningIds.has(agent.id)
                 return (
                   <tr key={agent.id}>
                     <td>
@@ -127,27 +138,27 @@ export function AgentsView({ onQuickStart }: AgentsViewProps) {
                     </td>
                     <td><span className="tag agent-type-tag">{agentTypeLabel(agent.type)}</span></td>
                     <td><span className={`tag status ${agent.status}`}>{agentStatusLabel(agent.status)}</span></td>
-                    <td><span className={`agent-visibility ${agent.visibility}`}>{agent.visibility === 'public' ? '公开' : '私有'}</span></td>
+                    <td><span className={`agent-visibility ${agent.visibility}`}>{agent.visibility === 'public' ? translate(locale, 'agents.visibility.public') : translate(locale, 'agents.visibility.private')}</span></td>
                     <td>
                       <div className="agent-check-cell">
                         {agent.lastCheck ? (
                           <>
                             <span className={`agent-check-result ${agent.lastCheck.ok ? 'ok' : 'error'}`}>
-                              {agent.lastCheck.ok ? '通过' : '失败'}
+                              {agent.lastCheck.ok ? translate(locale, 'agents.check.ok') : translate(locale, 'agents.check.fail')}
                             </span>
                             {agent.lastCheck.detail && (
                               <small title={agent.lastCheck.detail}>{agent.lastCheck.detail}</small>
                             )}
                           </>
                         ) : (
-                          <span className="agent-check-none">未检测</span>
+                          <span className="agent-check-none">{translate(locale, 'agents.check.none')}</span>
                         )}
                       </div>
                     </td>
                     <td>
                       <div className="row-actions agent-row-actions">
                         <button className="secondary-button compact agent-chat-action" onClick={() => selectAgent(agent.id)} title={`与 ${agent.name} 对话`} aria-label={`与 ${agent.name} 对话`}>
-                          <Icon name="play" size={13} /><span>对话</span>
+                          <Icon name="play" size={13} /><span>{translate(locale, 'agents.action.chat')}</span>
                         </button>
                         {owned && (
                           <button className="text-button agent-icon-action" onClick={() => setEditing(agent)} title={`编辑 ${agent.name}`} aria-label={`编辑 ${agent.name}`}>
@@ -179,14 +190,14 @@ export function AgentsView({ onQuickStart }: AgentsViewProps) {
                   <td colSpan={6} className="table-empty agents-empty-cell">
                     <div className="agents-empty">
                       <span className="agents-empty-icon"><Icon name="agents" size={22} /></span>
-                      <strong>{agents.length === 0 ? '还没有 Agent' : '没有符合条件的 Agent'}</strong>
-                      <span>{agents.length === 0 ? '快捷启动一个本地 Agent，或从远程 Hub 连接已有 Agent。' : '调整搜索词或筛选条件后再试。'}</span>
+                      <strong>{agents.length === 0 ? translate(locale, 'agents.emptyTitle') : translate(locale, 'agents.emptyFilteredTitle')}</strong>
+                      <span>{agents.length === 0 ? translate(locale, 'agents.emptyDesc') : translate(locale, 'agents.emptyFilteredDesc')}</span>
                       {agents.length === 0 ? (
                         <button className="primary-button compact" onClick={onQuickStart}>
                           <Icon name="plus" size={13} />快捷启动 Agent
                         </button>
                       ) : (
-                        <button className="secondary-button compact" onClick={clearFilters}>清除筛选</button>
+                        <button className="secondary-button compact" onClick={clearFilters}>{translate(locale, 'agents.clearFilters')}</button>
                       )}
                     </div>
                   </td>

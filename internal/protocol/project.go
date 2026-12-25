@@ -8,6 +8,11 @@ const (
 )
 
 const (
+	ProjectTypeSoftware = "software"
+	ProjectTypeBusiness = "business"
+)
+
+const (
 	ProjectRoleUser      = "user"
 	ProjectRoleSystem    = "system"
 	ProjectRoleLeader    = "leader"
@@ -16,23 +21,26 @@ const (
 )
 
 const (
-	RequirementStatusClarifying  = "clarifying"
-	RequirementStatusSpecPending = "spec_pending"
-	RequirementStatusPlanning    = "planning"
-	RequirementStatusPlanPending = "plan_pending"
-	RequirementStatusExecuting   = "executing"
-	RequirementStatusIntegrating = "integrating"
-	RequirementStatusDeploying   = "deploying"
-	RequirementStatusVerifying   = "verifying"
-	RequirementStatusAccepted    = "accepted"
-	RequirementStatusRework      = "rework"
-	RequirementStatusConflict    = "conflict"
-	RequirementStatusBlocked     = "blocked"
-	RequirementStatusCanceled    = "canceled"
+	RequirementStatusClarifying       = "clarifying"
+	RequirementStatusSpecPending      = "spec_pending"
+	RequirementStatusSolutionPlanning = "solution_planning"
+	RequirementStatusSolutionPending  = "solution_pending"
+	RequirementStatusPlanning         = "planning"
+	RequirementStatusPlanPending      = "plan_pending"
+	RequirementStatusExecuting        = "executing"
+	RequirementStatusIntegrating      = "integrating"
+	RequirementStatusDeploying        = "deploying"
+	RequirementStatusVerifying        = "verifying"
+	RequirementStatusAccepted         = "accepted"
+	RequirementStatusRework           = "rework"
+	RequirementStatusConflict         = "conflict"
+	RequirementStatusBlocked          = "blocked"
+	RequirementStatusCanceled         = "canceled"
 )
 
 const (
 	ProjectPhaseLeaderDiscussion  = "leader_discussion"
+	ProjectPhaseLeaderSolution    = "leader_solution"
 	ProjectPhaseLeaderPlan        = "leader_plan"
 	ProjectPhaseTaskExecution     = "task_execution"
 	ProjectPhaseReview            = "review"
@@ -137,6 +145,7 @@ type ProjectGroup struct {
 	Name                string               `json:"name"`
 	Description         string               `json:"description" gorm:"type:text"`
 	WorkspaceRoot       string               `json:"workspaceRoot,omitempty" gorm:"size:512"`
+	ProjectType         string               `json:"projectType" gorm:"size:32;not null;default:software"`
 	Status              string               `json:"status"`
 	Repositories        []ProjectRepository  `json:"repositories" gorm:"serializer:json;type:longtext"`
 	Members             []ProjectMember      `json:"members" gorm:"serializer:json;type:longtext"`
@@ -165,9 +174,14 @@ type ProjectTask struct {
 	Title              string            `json:"title"`
 	Description        string            `json:"description" gorm:"type:text"`
 	AcceptanceCriteria []string          `json:"acceptanceCriteria,omitempty"`
-	RepositoryID       string            `json:"repositoryId"`
+	RepositoryID       string            `json:"repositoryId,omitempty"`
 	AssigneeAgentID    string            `json:"assigneeAgentId"`
 	WorktreePath       string            `json:"worktreePath,omitempty"`
+	WorkDir            string            `json:"workDir,omitempty" gorm:"size:512"`
+	OutputDir          string            `json:"outputDir,omitempty" gorm:"size:512"`
+	DeliverablePaths   []string          `json:"deliverablePaths,omitempty" gorm:"serializer:json;type:text"`
+	ExecutionSummary   string            `json:"executionSummary,omitempty" gorm:"type:text"`
+	SolutionVersion    int               `json:"solutionVersion,omitempty"`
 	BaseBranch         string            `json:"baseBranch,omitempty"`
 	BranchName         string            `json:"branchName,omitempty"`
 	DependsOn          []string          `json:"dependsOn,omitempty"`
@@ -254,40 +268,45 @@ type HumanVerification struct {
 }
 
 type ProjectRequirement struct {
-	ID                 string                 `json:"id" gorm:"primaryKey;size:64"`
-	GroupID            string                 `json:"groupId" gorm:"index;index:idx_project_req_idempotency,priority:2;size:64"`
-	OwnerUserID        string                 `json:"ownerUserId" gorm:"index;index:idx_project_req_idempotency,priority:1;size:64"`
-	IdempotencyKey     string                 `json:"-" gorm:"index:idx_project_req_idempotency,priority:3;size:128"`
-	RequestHash        string                 `json:"-" gorm:"size:64"`
-	Title              string                 `json:"title"`
-	OriginalPrompt     string                 `json:"originalPrompt" gorm:"type:longtext"`
-	Spec               string                 `json:"spec" gorm:"type:longtext"`
-	AcceptanceCriteria []string               `json:"acceptanceCriteria,omitempty" gorm:"serializer:json;type:text"`
-	Status             string                 `json:"status"`
-	Phase              string                 `json:"phase"`
-	Version            int                    `json:"version"`
-	PlanSummary        string                 `json:"planSummary,omitempty" gorm:"type:text"`
-	PlanError          string                 `json:"planError,omitempty" gorm:"type:text"`
-	BlockReason        string                 `json:"blockReason,omitempty" gorm:"type:text"`
-	TeamProposals      []ProjectAgentProposal `json:"teamProposals,omitempty" gorm:"serializer:json;type:longtext"`
-	Tasks              []ProjectTask          `json:"tasks" gorm:"serializer:json;type:longtext"`
-	Messages           []ProjectMessage       `json:"messages" gorm:"serializer:json;type:longtext"`
-	Reviews            []ProjectReview        `json:"reviews" gorm:"serializer:json;type:longtext"`
-	Deployments        []ProjectDeployment    `json:"deployments" gorm:"serializer:json;type:longtext"`
-	MergedTaskIDs      []string               `json:"mergedTaskIds,omitempty" gorm:"serializer:json;type:text"`
-	VerifyBranches     map[string]string      `json:"verifyBranches,omitempty" gorm:"serializer:json;type:text"`
-	VerifyCommits      map[string]string      `json:"verifyCommits,omitempty" gorm:"serializer:json;type:text"`
-	Conflict           *ProjectConflict       `json:"conflict,omitempty" gorm:"serializer:json;type:text"`
-	HumanVerification  *HumanVerification     `json:"humanVerification,omitempty" gorm:"serializer:json;type:text"`
-	LeaderAgentID      string                 `json:"leaderAgentId" gorm:"size:32"`
-	LeaderSessionID    string                 `json:"leaderSessionId,omitempty" gorm:"size:32"`
-	LeaderTurnID       string                 `json:"leaderTurnId,omitempty" gorm:"index;size:32"`
-	ReviewerSessionID  string                 `json:"reviewerSessionId,omitempty" gorm:"size:32"`
-	ProgressWarningAt  *time.Time             `json:"progressWarningAt,omitempty"`
-	WaitingApproval    bool                   `json:"waitingApproval,omitempty"`
-	LastProgressAt     time.Time              `json:"lastProgressAt"`
-	CreatedAt          time.Time              `json:"createdAt"`
-	UpdatedAt          time.Time              `json:"updatedAt"`
+	ID                  string                 `json:"id" gorm:"primaryKey;size:64"`
+	GroupID             string                 `json:"groupId" gorm:"index;index:idx_project_req_idempotency,priority:2;size:64"`
+	OwnerUserID         string                 `json:"ownerUserId" gorm:"index;index:idx_project_req_idempotency,priority:1;size:64"`
+	IdempotencyKey      string                 `json:"-" gorm:"index:idx_project_req_idempotency,priority:3;size:128"`
+	RequestHash         string                 `json:"-" gorm:"size:64"`
+	Title               string                 `json:"title"`
+	OriginalPrompt      string                 `json:"originalPrompt" gorm:"type:longtext"`
+	Spec                string                 `json:"spec" gorm:"type:longtext"`
+	AcceptanceCriteria  []string               `json:"acceptanceCriteria,omitempty" gorm:"serializer:json;type:text"`
+	SolutionRequired    bool                   `json:"solutionRequired,omitempty" gorm:"not null;default:false"`
+	SolutionDocument    string                 `json:"solutionDocument,omitempty" gorm:"type:longtext"`
+	SolutionVersion     int                    `json:"solutionVersion,omitempty"`
+	SolutionError       string                 `json:"solutionError,omitempty" gorm:"type:text"`
+	SolutionConfirmedAt *time.Time             `json:"solutionConfirmedAt,omitempty"`
+	Status              string                 `json:"status"`
+	Phase               string                 `json:"phase"`
+	Version             int                    `json:"version"`
+	PlanSummary         string                 `json:"planSummary,omitempty" gorm:"type:text"`
+	PlanError           string                 `json:"planError,omitempty" gorm:"type:text"`
+	BlockReason         string                 `json:"blockReason,omitempty" gorm:"type:text"`
+	TeamProposals       []ProjectAgentProposal `json:"teamProposals,omitempty" gorm:"serializer:json;type:longtext"`
+	Tasks               []ProjectTask          `json:"tasks" gorm:"serializer:json;type:longtext"`
+	Messages            []ProjectMessage       `json:"messages" gorm:"serializer:json;type:longtext"`
+	Reviews             []ProjectReview        `json:"reviews" gorm:"serializer:json;type:longtext"`
+	Deployments         []ProjectDeployment    `json:"deployments" gorm:"serializer:json;type:longtext"`
+	MergedTaskIDs       []string               `json:"mergedTaskIds,omitempty" gorm:"serializer:json;type:text"`
+	VerifyBranches      map[string]string      `json:"verifyBranches,omitempty" gorm:"serializer:json;type:text"`
+	VerifyCommits       map[string]string      `json:"verifyCommits,omitempty" gorm:"serializer:json;type:text"`
+	Conflict            *ProjectConflict       `json:"conflict,omitempty" gorm:"serializer:json;type:text"`
+	HumanVerification   *HumanVerification     `json:"humanVerification,omitempty" gorm:"serializer:json;type:text"`
+	LeaderAgentID       string                 `json:"leaderAgentId" gorm:"size:32"`
+	LeaderSessionID     string                 `json:"leaderSessionId,omitempty" gorm:"size:32"`
+	LeaderTurnID        string                 `json:"leaderTurnId,omitempty" gorm:"index;size:32"`
+	ReviewerSessionID   string                 `json:"reviewerSessionId,omitempty" gorm:"size:32"`
+	ProgressWarningAt   *time.Time             `json:"progressWarningAt,omitempty"`
+	WaitingApproval     bool                   `json:"waitingApproval,omitempty"`
+	LastProgressAt      time.Time              `json:"lastProgressAt"`
+	CreatedAt           time.Time              `json:"createdAt"`
+	UpdatedAt           time.Time              `json:"updatedAt"`
 }
 
 func (ProjectRequirement) TableName() string { return "project_requirements" }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { applyDiscussionEvent, discussionRefreshDelay, effectiveStageExecutions, executionMessage, mergeDiscussionHistory, resolveDiscussionSelection, summarySources, canRetry, canResumeDiscussion, connectionScope, emptyEvents, memberDisabledReason, orderedExecutions, pendingGroupApproval, validateConfig, validateTopic, type Discussion, type DiscussionEvent, type DiscussionExecution, type GroupConfig } from './discussion'
+import { applyDiscussionEvent, discussionRefreshDelay, effectiveStageExecutions, executionMessage, mergeDiscussionHistory, resolveDiscussionSelection, sameDiscussionSnapshot, summarySources, canRetry, canResumeDiscussion, connectionScope, emptyEvents, memberDisabledReason, orderedExecutions, pendingGroupApproval, validateConfig, validateTopic, type Discussion, type DiscussionEvent, type DiscussionExecution, type GroupConfig } from './discussion'
 import type { Agent } from '../types'
 
 import { members, config, execution, discussion } from './discussion.fixtures'
@@ -190,6 +190,25 @@ describe('group refresh policy', () => {
     const merged = mergeDiscussionHistory([older, newer], [stale, updated, created])
     expect(merged.map(item => item.id)).toEqual(['created', 'newer', 'older'])
     expect(merged.find(item => item.id === 'newer')).toEqual(updated)
+  })
+  it('keeps the current history reference when a poll returns unchanged versions', () => {
+    const current = [
+      { ...discussion, id: 'newer', createdAt: '2026-12-18T11:00:00Z', version: 4 },
+      { ...discussion, id: 'older', createdAt: '2026-12-18T10:00:00Z', version: 3 },
+    ]
+    const incoming = current.map(item => ({ ...item }))
+    const merged = mergeDiscussionHistory(current, incoming)
+    expect(merged).toBe(current)
+    expect(merged[0]).toBe(current[0])
+  })
+  it('compares discussion snapshots without serializing the full payload', () => {
+    const base = { ...discussion, executions: [{ ...execution, output: 'complete output' }] }
+    expect(sameDiscussionSnapshot(base, { ...base })).toBe(true)
+    expect(sameDiscussionSnapshot(base, { ...base, lastSeq: base.lastSeq + 1 })).toBe(false)
+    expect(sameDiscussionSnapshot(base, {
+      ...base,
+      executions: [{ ...base.executions[0], status: 'succeeded' }],
+    })).toBe(false)
   })
   it('recovers from a stale restored discussion id without overriding a valid selection', () => {
     const items = [{ ...discussion, id: 'd1' }, { ...discussion, id: 'd2' }]

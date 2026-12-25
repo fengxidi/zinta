@@ -1,7 +1,9 @@
 import { useState } from 'react'
+import { useShallow } from 'zustand/react/shallow'
 import { useAppStore, type SettingsTab } from '../store/useAppStore'
 import { stopService } from '../lib/tauri'
 import { THEME_OPTIONS } from '../lib/themes'
+import { LOCALE_OPTIONS, localeOptionLabel, translate, type I18nKey, type Locale } from '../lib/i18n'
 import type { Profile } from '../types'
 import { ConfirmDialog } from './ConfirmDialog'
 import { CustomThemeManager } from './CustomThemeManager'
@@ -13,12 +15,12 @@ interface SettingsViewProps {
 }
 
 const settingsTabs = [
-  { id: 'general', label: '常规与外观', icon: 'sun' },
-  { id: 'service', label: '本地服务', icon: 'terminal' },
-  { id: 'remote', label: '远程连接', icon: 'globe' },
-  { id: 'keys', label: 'API Keys', icon: 'key' },
-  { id: 'logs', label: '运行日志', icon: 'file' },
-] as const satisfies ReadonlyArray<{ id: SettingsTab; label: string; icon: IconName }>
+  { id: 'general', labelKey: 'settings.tab.general', icon: 'sun' },
+  { id: 'service', labelKey: 'settings.tab.service', icon: 'terminal' },
+  { id: 'remote', labelKey: 'settings.tab.remote', icon: 'globe' },
+  { id: 'keys', labelKey: 'settings.tab.keys', icon: 'key' },
+  { id: 'logs', labelKey: 'settings.tab.logs', icon: 'file' },
+] as const satisfies ReadonlyArray<{ id: SettingsTab; labelKey: I18nKey; icon: IconName }>
 
 export function SettingsView({ onConnectRemote }: SettingsViewProps) {
   const {
@@ -30,6 +32,8 @@ export function SettingsView({ onConnectRemote }: SettingsViewProps) {
     activeProfileId,
     logs,
     error,
+    locale = 'zh-CN',
+    setLocale,
     theme,
     historyStorage,
     setTheme,
@@ -39,7 +43,27 @@ export function SettingsView({ onConnectRemote }: SettingsViewProps) {
     removeProfile,
     settingsTab,
     setSettingsTab,
-  } = useAppStore()
+  } = useAppStore(useShallow((state) => ({
+    mode: state.mode,
+    serviceState: state.serviceState,
+    localService: state.localService,
+    runnerService: state.runnerService,
+    profiles: state.profiles,
+    activeProfileId: state.activeProfileId,
+    logs: state.logs,
+    error: state.error,
+    locale: state.locale,
+    setLocale: state.setLocale,
+    theme: state.theme,
+    historyStorage: state.historyStorage,
+    setTheme: state.setTheme,
+    setHistoryStorage: state.setHistoryStorage,
+    activateLocal: state.activateLocal,
+    activateRemote: state.activateRemote,
+    removeProfile: state.removeProfile,
+    settingsTab: state.settingsTab,
+    setSettingsTab: state.setSettingsTab,
+  })))
   const [busy, setBusy] = useState(false)
   const [deleting, setDeleting] = useState<Profile | null>(null)
   const darkThemes = THEME_OPTIONS.filter((item) => item.mode === 'dark')
@@ -92,7 +116,7 @@ export function SettingsView({ onConnectRemote }: SettingsViewProps) {
             onClick={() => setSettingsTab(tab.id)}
           >
             <Icon name={tab.icon} size={15} />
-            {tab.label}
+            {translate(locale, tab.labelKey)}
           </button>
         ))}
       </section>
@@ -101,23 +125,38 @@ export function SettingsView({ onConnectRemote }: SettingsViewProps) {
         <section className="panel">
           <div className="panel-heading">
             <div>
-              <span className="eyebrow">APPEARANCE</span>
-              <h2>界面主题</h2>
+              <span className="eyebrow">{translate(locale, 'settings.appearance.eyebrow')}</span>
+              <h2>{translate(locale, 'settings.appearance.title')}</h2>
             </div>
-            <span className="muted">自动保存到本机</span>
+            <span className="muted">{translate(locale, 'settings.appearance.saved')}</span>
+          </div>
+          <div className="storage-choice">
+            <div>
+              <strong>{translate(locale, 'settings.language.title')}</strong>
+              <p>{translate(locale, 'settings.language.desc')}</p>
+            </div>
+            <select
+              aria-label={translate(locale, 'topbar.languageLabel')}
+              value={locale}
+              onChange={(event) => setLocale?.(event.target.value as Locale)}
+            >
+              {LOCALE_OPTIONS.map((option) => (
+                <option key={option.id} value={option.id}>{localeOptionLabel(option.id, locale)}</option>
+              ))}
+            </select>
           </div>
           <div className="theme-groups">
             <CustomThemeManager />
             <ThemeGroup
-              title="夜间配色"
-              description="低亮度表面与高对比文字，适合长时间编码。"
+              title={translate(locale, 'settings.appearance.dark')}
+              description={translate(locale, 'settings.appearance.darkDesc')}
               options={darkThemes}
               activeTheme={theme}
               onSelect={setTheme}
             />
             <ThemeGroup
-              title="日间配色"
-              description="明亮背景与柔和色块，适合白天和高亮环境。"
+              title={translate(locale, 'settings.appearance.light')}
+              description={translate(locale, 'settings.appearance.lightDesc')}
               options={lightThemes}
               activeTheme={theme}
               onSelect={setTheme}
@@ -130,8 +169,8 @@ export function SettingsView({ onConnectRemote }: SettingsViewProps) {
         <section className="panel">
           <div className="panel-heading">
             <div>
-              <span className="eyebrow">SERVICE</span>
-              <h2>当前运行状态</h2>
+              <span className="eyebrow">{translate(locale, 'settings.service.eyebrow')}</span>
+              <h2>{translate(locale, 'settings.service.title')}</h2>
             </div>
             <span className={`connection-badge ${serviceState}`}>{mode.toUpperCase()} · {serviceState}</span>
           </div>
@@ -215,7 +254,7 @@ export function SettingsView({ onConnectRemote }: SettingsViewProps) {
                 </div>
               </div>
             ))}
-            {profiles.length === 0 && <p className="muted">还没有远程连接配置。</p>}
+            {profiles.length === 0 && <p className="muted">{translate(locale, 'settings.remote.empty')}</p>}
           </div>
         </section>
       )}
@@ -228,7 +267,7 @@ export function SettingsView({ onConnectRemote }: SettingsViewProps) {
             <h2>Sidecar 日志</h2>
             <span className="muted">最近 {logs.length} 行</span>
           </div>
-          <pre className="log-view">{logs.length ? logs.slice(-80).join('\n') : '暂无日志'}</pre>
+          <pre className="log-view">{logs.length ? logs.slice(-80).join('\n') : translate(locale, 'settings.logs.empty')}</pre>
         </section>
       )}
 

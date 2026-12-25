@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react'
 import { useAppStore } from '../store/useAppStore'
-import { buildNativeConfigParts, parseArgs } from '../lib/agentPresets'
+import { buildNativeConfigParts, parseArgs, validateAgentName } from '../lib/agentPresets'
 import { useAgentModels, withCurrentModel } from '../lib/agentModels'
 import { supportsThinking, withCurrentThinking } from '../lib/thinkingModes'
 import { pickDirectory } from '../lib/tauri'
@@ -81,8 +81,9 @@ export function EditAgentDialog({ agent, onClose }: EditAgentDialogProps) {
 
   const submit = async () => {
     const nextName = name.trim()
-    if (!/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(nextName)) {
-      setError('Agent 名称只能包含小写字母、数字和短横线，且必须以字母或数字开头结尾。')
+    const nameError = validateAgentName(name)
+    if (nameError) {
+      setError(nameError)
       return
     }
     if (ws && agent.type === 'acp' && !binary.trim()) {
