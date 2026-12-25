@@ -22,9 +22,10 @@ const titleKeys: Record<string, { title: I18nKey; subtitle: I18nKey }> = {
 interface TopBarProps {
   onQuickStart: () => void
   onConnectRemote: () => void
+  onOpenCommand?: () => void
 }
 
-export function TopBar({ onQuickStart, onConnectRemote }: TopBarProps) {
+export function TopBar({ onQuickStart, onConnectRemote, onOpenCommand }: TopBarProps) {
   const {
     page,
     mode,
@@ -56,6 +57,7 @@ export function TopBar({ onQuickStart, onConnectRemote }: TopBarProps) {
   const darkThemes = THEME_OPTIONS.filter((item) => item.mode === 'dark')
   const lightThemes = THEME_OPTIONS.filter((item) => item.mode === 'light')
   const runningCount = runningAgentCount
+  const commandShortcut = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘K' : 'Ctrl K'
   return (
     <>
       <header className={`topbar${page === 'workspace' ? ' is-workspace' : ''}`}>
@@ -73,6 +75,13 @@ export function TopBar({ onQuickStart, onConnectRemote }: TopBarProps) {
           </button>
         </div>
         <div className="topbar-actions">
+          {onOpenCommand && (
+            <button type="button" className="command-trigger" onClick={onOpenCommand} title={translate(locale, 'topbar.command')} aria-keyshortcuts="Control+K Meta+K Control+Shift+P Meta+Shift+P">
+              <Icon name="search" size={14} />
+              <span>{translate(locale, 'topbar.command')}</span>
+              <kbd>{commandShortcut}</kbd>
+            </button>
+          )}
           {runningCount > 0 && (
             <span className="topbar-running" title={translate(locale, 'topbar.running', { count: runningCount })}>
               <span className="processing-spinner" />{translate(locale, 'topbar.running', { count: runningCount })}

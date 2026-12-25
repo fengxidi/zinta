@@ -4,6 +4,7 @@ import { canRetry, discussionActive, effectiveStageExecutions, executionActive, 
 import { ApprovalDialog } from '../ApprovalDialog'
 import { Markdown } from '../Markdown'
 import { RichMessage } from './RichMessage'
+import { Icon } from '../Icon'
 
 export function DiscussionTimeline({ discussion: d, events, busy, onRetry, onTranscript, onApproval, onCancelTurn }: {
   discussion: Discussion; events: DiscussionEvents; busy: boolean
@@ -22,6 +23,8 @@ export function DiscussionTimeline({ discussion: d, events, busy, onRetry, onTra
   const initialized = useRef(false)
   const [newOutput, setNewOutput] = useState(false)
   const [copied, setCopied] = useState('')
+  const [search, setSearch] = useState('')
+  const searchRef = useRef<HTMLInputElement>(null)
   const memberOrder = new Map(d.members.map((member, index) => [member.agentId, index]))
   const memberEntries = [...effectiveStageExecutions(d, revision).members].sort((a, b) => a.round - b.round || (memberOrder.get(a.agentId) ?? 99) - (memberOrder.get(b.agentId) ?? 99) || a.attempt - b.attempt)
   const summaryExecution = entries.find(e => e.kind === 'summary')
@@ -52,6 +55,11 @@ export function DiscussionTimeline({ discussion: d, events, busy, onRetry, onTra
     pendingSource.current = null
   }, [revision])
   useEffect(() => {
+    setSearch('')
+    following.current = discussionActive(d.status)
+  }, [d.id])
+
+  useEffect(() => {
     if (!copied) return
     const timer = setTimeout(() => setCopied(''), 2400)
     return () => clearTimeout(timer)
@@ -63,8 +71,67 @@ export function DiscussionTimeline({ discussion: d, events, busy, onRetry, onTra
   }
   const pauseFollowing = () => { following.current = false }
   const rounds = Array.from(new Set(memberEntries.map(e => String(e.round)))) as string[]
-  return <div className="group-timeline-wrap">
-    <div ref={scroller} className="group-timeline" tabIndex={0} aria-label="讨论过程" onPointerDown={pauseFollowing} onWheel={event => { if (event.deltaY < 0) pauseFollowing() }} onTouchMove={pauseFollowing} onKeyDown={event => { if (['ArrowUp', 'PageUp', 'Home'].includes(event.key)) pauseFollowing() }} onScroll={() => {
+  const normalizedSearch = search.trim().toLowerCase()
+  const executionMatches = (e: DiscussionExecution) => {
+    if (!normalizedSearch) return true
+    const message = executionMessage(e, events)
+    return `${e.agentName || ''} ${e.agentId || ''} ${e.role || ''} ${statusLabel(e.status)} ${e.output || ''} ${message.content || ''}`.toLowerCase().includes(normalizedSearch)
+  }
+  const summaryMatches = !normalizedSearch
+    || `${summaryText} ${summaryExecution?.agentName || ''} ${summaryExecution?.agentId || ''}`.toLowerCase().includes(normalizedSearch)
+  const searchCount = normalizedSearch
+    ? memberEntries.filter(executionMatches).length + (summaryMatches && summaryText ? 1 : 0)
+    : null
+  const jumpToFirstMatch = () => {
+    if (!normalizedSearch) return
+    const match = memberEntries.find(executionMatches)
+    if (match) {
+      jumpToSource(match)
+      return
+    }
+    if (summaryMatches) document.getElementById(`discussion-${d.id}-summary`)?.scrollIntoView({ block: 'start' })
+  }
+  return <div className="group-timeline-wrap" onKeyDown={event => {
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'f') {
+      event.preventDefault()
+      searchRef.current?.focus()
+    }
+  }}>
+    <div className="group-timeline-bar">
+      <label className="group-timeline-search">
+        <Icon name="search" size={14} />
+        <input
+          ref={searchRef}
+          value={search}
+          onChange={event => { setSearch(event.target.value); following.current = false }}
+          onKeyDown={event => {
+            if (event.key === 'Escape') {
+              setSearch('')
+              scroller.current?.focus()
+            } else if (event.key === 'Enter') {
+              event.preventDefault()
+              jumpToFirstMatch()
+            }
+          }}
+          placeholder="搜索讨论内容…"
+          aria-label="搜索讨论内容"
+        />
+        {search && (
+          <button type="button" onClick={() => { setSearch(''); scroller.current?.focus() }} aria-label="清除讨论搜索" title="清除讨论搜索">
+            <Icon name="close" size={13} />
+          </button>
+        )}
+      </label>
+      {searchCount !== null ? <span className="group-search-count">{searchCount} 条匹配</span> : <span className="group-search-hint">Ctrl/⌘+F</span>}
+    </div>
+    <div ref={scroller} className="group-timeline" tabIndex={0} aria-label="讨论过程" onPointerDown={pauseFollowing} onWheel={event => { if (event.deltaY < 0) pauseFollowing() }} onTouchMove={pauseFollowing} onKeyDown={event => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'f') {
+        event.preventDefault()
+        searchRef.current?.focus()
+        return
+      }
+      if (['ArrowUp', 'PageUp', 'Home'].includes(event.key)) pauseFollowing()
+    }} onScroll={() => {
       const el = scroller.current!
       following.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 2
       if (following.current) setNewOutput(false)
@@ -94,10 +161,13 @@ export function DiscussionTimeline({ discussion: d, events, busy, onRetry, onTra
         {!!d.revisions?.length && d.revisions.length > 1 && result?.reason && <p className="group-revision-note">修订说明：{result.reason}</p>}
       </article>
 
+      {normalizedSearch && searchCount === 0 && <div className="group-search-empty">没有匹配的讨论内容</div>}
       {rounds.map(round => {
         const roundNumber = Number(round)
         const roundEntries = memberEntries.filter(e => String(e.round) === round)
+        const visibleEntries = normalizedSearch ? roundEntries.filter(executionMatches) : roundEntries
         const roundSettled = roundEntries.filter(e => !executionActive(e.status)).length
+        if (normalizedSearch && visibleEntries.length === 0) return null
         return <section key={round} id={`discussion-${d.id}-round-${roundNumber}`} className="group-round">
           <div className="group-round-heading">
             <span className="group-round-index">{String(roundNumber).padStart(2, '0')}</span>
@@ -107,7 +177,7 @@ export function DiscussionTimeline({ discussion: d, events, busy, onRetry, onTra
             </div>
             <span className="group-round-count">{roundSettled}/{roundEntries.length} 已结束</span>
           </div>
-          <div className="group-round-body">{roundEntries.map(e => {
+          <div className="group-round-body">{visibleEntries.map(e => {
             const streamed = events.messages[e.id]
             const message = executionMessage(e, events)
             const approval = pendingGroupApproval(d, e, streamed)
@@ -140,7 +210,7 @@ export function DiscussionTimeline({ discussion: d, events, busy, onRetry, onTra
         </section>
       })}
 
-      {(!!summaryExecution || !!result?.summary || !discussionActive(d.status)) && <article className="group-summary" id={`discussion-${d.id}-summary`}>
+      {(!!summaryExecution || !!result?.summary || !discussionActive(d.status)) && (!normalizedSearch || summaryMatches) && <article className="group-summary" id={`discussion-${d.id}-summary`}>
         <header>
           <div><small>MODERATOR RESULT</small><h3>{revision === d.activeRevision ? `最终结论${result?.status === 'partial' ? ' · 部分结果' : ''}` : `历史结论 · 修订 ${revision}`}</h3></div>
           {!!summaryText && <button className="secondary-button compact" onClick={() => void navigator.clipboard.writeText(summaryText).then(() => setCopied('已复制')).catch(() => setCopied('复制失败，请手动选择文本'))}>{copied || '复制结论'}</button>}

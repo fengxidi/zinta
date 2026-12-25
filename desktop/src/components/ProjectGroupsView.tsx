@@ -6,6 +6,7 @@ import { mergeProjectRequirements, requirementStatusLabel, roleLabel, summarizeG
 import { useAppStore } from '../store/useAppStore'
 import { ConfirmDialog } from './ConfirmDialog'
 import { Icon } from './Icon'
+import { FeedbackState, LoadingState } from './FeedbackState'
 import { translate } from '../lib/i18n'
 import { ProjectGroupDialog } from './project/ProjectGroupDialog'
 import { RequirementPanel } from './project/RequirementPanel'
@@ -26,7 +27,8 @@ async function allPages<T>(load: (cursor: string) => Promise<Page<T>>) {
 }
 
 export function ProjectGroupsView() {
-  const { mode, activeProfileId, profiles, localService, currentUser, serviceState } = useAppStore(useShallow((state) => ({
+  const { locale = 'zh-CN', mode, activeProfileId, profiles, localService, currentUser, serviceState } = useAppStore(useShallow((state) => ({
+    locale: state.locale,
     mode: state.mode,
     activeProfileId: state.activeProfileId,
     profiles: state.profiles,
@@ -49,7 +51,11 @@ export function ProjectGroupsView() {
     }
     return () => { active = false }
   }, [identity])
-  if (!resolved || resolved.identity !== identity) return <div className="empty-state"><h2>项目组</h2><p>{error || (identity.ready ? '正在加载当前连接的项目组…' : '请先连接 Hub。')}</p></div>
+  if (!resolved || resolved.identity !== identity) return (
+    <div className="feedback-page-shell">
+      <FeedbackState panel icon="workspace" title={translate(locale, 'projects.title')} description={error || (identity.ready ? translate(locale, 'common.connecting') : translate(locale, 'common.connectFirst'))} error={Boolean(error)} />
+    </div>
+  )
   return <ProjectWorkspace key={resolved.scope} scope={resolved.scope} client={resolved.client} />
 }
 
@@ -158,6 +164,24 @@ function ProjectWorkspace({ scope, client }: { scope: string; client: HubClient 
     setSelectedRequirementId(saved.id)
   }
 
+  useEffect(() => {
+    if (!requirements.length) return
+    const onRequirementShortcut = (event: KeyboardEvent) => {
+      if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+      const key = event.key.toLowerCase()
+      if (key !== 'j' && key !== 'k') return
+      const target = event.target as HTMLElement | null
+      if (target && (target.matches('input, textarea, select, [contenteditable="true"]') || target.closest('.terminal-host'))) return
+      event.preventDefault()
+      const current = requirements.findIndex((item) => item.id === selectedRequirementId)
+      const step = key === 'j' ? 1 : -1
+      const next = current < 0 ? 0 : (current + step + requirements.length) % requirements.length
+      setSelectedRequirementId(requirements[next].id)
+    }
+    window.addEventListener('keydown', onRequirementShortcut)
+    return () => window.removeEventListener('keydown', onRequirementShortcut)
+  }, [requirements, selectedRequirementId])
+
   const startRequirement = async () => {
     if (!selectedGroup || !prompt.trim() || busy) return
     setBusy(true); setError('')
@@ -171,8 +195,8 @@ function ProjectWorkspace({ scope, client }: { scope: string; client: HubClient 
     <aside className="project-sidebar">
       <header className="project-sidebar-header"><div><small>PROJECT GROUPS</small><h2>{translate(locale, 'projects.title')}</h2></div><button className="primary-button compact" onClick={() => { setEditing(null); setDialogOpen(true) }}><Icon name="plus" size={13} />新建</button></header>
       {error && <p role="alert" className="project-banner warning">{error}</p>}
-      {!loaded && !error && <p className="project-muted">{translate(locale, 'projects.loading')}</p>}
-      {loaded && !groups.length && <div className="project-empty"><span className="group-empty-mark"><Icon name="workspace" size={22} /></span><strong>{translate(locale, 'projects.emptyTitle')}</strong><p>{translate(locale, 'projects.emptyDesc')}</p></div>}
+      {!loaded && !error && <LoadingState compact label={translate(locale, 'projects.loading')} className="project-sidebar-loading" />}
+      {loaded && !groups.length && <FeedbackState compact icon="workspace" title={translate(locale, 'projects.emptyTitle')} description={translate(locale, 'projects.emptyDesc')} className="project-list-feedback" />}
       <div className="project-group-list">
         {groups.map(group => <button key={group.id} className={`project-group-item ${group.id === selectedGroupId ? 'selected' : ''}`} aria-current={group.id === selectedGroupId ? 'true' : undefined} onClick={() => setSelectedGroupId(group.id)}>
           <span className="project-group-item-top"><strong>{group.name}</strong><span className={`project-status-pill status-${group.status}`}>{group.status === 'archived' ? '已归档' : group.activeRequirementId ? '需求进行中' : '空闲'}</span></span>
@@ -183,14 +207,14 @@ function ProjectWorkspace({ scope, client }: { scope: string; client: HubClient 
     </aside>
 
     <main className="project-main">
-      {!selectedGroup ? <div className="project-empty project-empty-main"><span className="group-empty-mark"><Icon name="workspace" size={24} /></span><h2>项目组</h2><p>{translate(locale, 'projects.selectTitle')}</p></div> : <>
+      {!selectedGroup ? <FeedbackState icon="workspace" title={translate(locale, 'projects.title')} description={translate(locale, 'projects.selectTitle')} className="project-empty-main" /> : <>
         <header className="project-header">
           <div><div className="project-title-line"><button type="button" className="icon-button project-sidebar-toggle" onClick={() => setSidebarHidden(v => !v)} title={sidebarHidden ? "显示项目组列表" : "收起项目组列表"} aria-label={sidebarHidden ? "显示项目组列表" : "收起项目组列表"}><Icon name="panel" size={15} /></button><h2>{selectedGroup.name}</h2><span className="group-mode-badge">{translate(locale, 'projects.modeBadge')}</span></div><p>{selectedGroup.description || '通过分支和工作目录协调多个 Agent 协作。'}</p><div className="project-member-line">{summarizeGroupMembers(selectedGroup.members).map(member => <span key={member.agentId} className="project-member-chip"><strong>{member.name}</strong><em>{roleLabel(member.role)}{member.repositoryCount > 1 ? ` · ${member.repositoryCount} 个仓库` : ''}</em></span>)}</div></div>
           <div className="project-header-actions"><button className="secondary-button compact" disabled={!!selectedGroup.activeRequirementId || selectedGroup.status === 'archived'} onClick={() => { setEditing(selectedGroup); setDialogOpen(true) }}><Icon name="edit" size={13} />{translate(locale, 'projects.edit')}</button><button className="secondary-button compact" disabled={!!selectedGroup.activeRequirementId || selectedGroup.status === 'archived'} onClick={() => void client.archiveProjectGroup(selectedGroup).then(updateGroup).catch(e => setError(String(e)))}>{selectedGroup.status === 'archived' ? translate(locale, 'projects.archived') : translate(locale, 'projects.archive')}</button><button className="danger-button compact" disabled={!!selectedGroup.activeRequirementId} onClick={() => setDeleteTarget(selectedGroup)}><Icon name="trash" size={13} />{translate(locale, 'projects.delete')}</button></div>
         </header>
 
         <div className="project-requirement-bar">
-          <label><span>{translate(locale, 'projects.requirements')}</span><select value={selectedRequirementId} onChange={event => setSelectedRequirementId(event.target.value)}><option value="">{translate(locale, 'projects.selectRequirement')}</option>{requirements.map(item => <option key={item.id} value={item.id}>{item.title} · {requirementStatusLabel(item.status)}</option>)}</select></label>
+          <label><span>{translate(locale, 'projects.requirements')}</span><select value={selectedRequirementId} onChange={event => setSelectedRequirementId(event.target.value)} aria-keyshortcuts="Alt+K Alt+J" title="Alt+K / Alt+J 切换需求"><option value="">{translate(locale, 'projects.selectRequirement')}</option>{requirements.map(item => <option key={item.id} value={item.id}>{item.title} · {requirementStatusLabel(item.status)}</option>)}</select></label>
           <div className="project-requirement-bar-actions">
             {requirements.length > 0 && <span className="project-muted">{requirements.length} 个需求 · 同一时间只运行一个</span>}
             {!activeRequirement && selectedRequirementId && (

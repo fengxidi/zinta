@@ -103,17 +103,20 @@ describe('project group rendered UI', () => {
     expect(html).toContain('确认需求并编写整体方案')
     expect(html).toContain('发送给负责人')
     expect(html).toContain('需求确认')
+    expect(html).toContain('class="project-stage-jumps"')
+    expect(html).toContain('搜索协作消息…')
+    expect(html).toContain('id="project-req1-messages"')
   })
   it('collapses completed requirement analysis and execution by default', () => {
     const active = renderToStaticMarkup(<RequirementPanel client={client} group={group} requirement={requirement()} onChanged={() => {}} />)
-    expect(active).toContain('<details class="project-panel-section project-collapsible-section" open="">')
+    expect(active).toContain('<details id="project-req1-analysis" class="project-panel-section project-collapsible-section" open="">')
 
     const completed = renderToStaticMarkup(<RequirementPanel client={client} group={group} requirement={requirement({
       status: 'verifying', phase: 'human_verification', spec: 'Confirmed requirement',
       tasks: [{ id: 'T1', kind: 'development', title: 'Task', description: 'd', repositoryId: 'repo1', assigneeAgentId: 'dev', status: 'succeeded', attempt: 1, autoRetries: 0, reworkCount: 0, lastProgressAt: '', createdAt: '', updatedAt: '' }],
     })} onChanged={() => {}} />)
     expect(completed).toContain('class="project-panel-section project-collapsible-section"')
-    expect(completed).not.toContain('<details class="project-panel-section project-collapsible-section" open="">')
+    expect(completed).not.toMatch(/<details[^>]*project-collapsible-section[^>]*open=""/)
   })
 
   it('renders requirements whose optional collection fields are null', () => {

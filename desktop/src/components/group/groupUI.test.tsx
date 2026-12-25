@@ -42,6 +42,9 @@ describe('group rendered UI', () => {
     expect(html).not.toContain('group-revision-inline')
     expect(html).not.toMatch(/<details[^>]*class="group-(?:thinking|tools)"[^>]*open/)
     expect(html).not.toContain('alertdialog')
+    expect(html).toContain('class="group-timeline-bar"')
+    expect(html).toContain('搜索讨论内容…')
+    expect(html).toContain('Ctrl/⌘+F')
   })
   it('renders one moderator conclusion instead of repeating the summary card', () => {
     const member = { ...execution, status: 'succeeded', output: 'member answer' }

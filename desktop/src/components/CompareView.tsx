@@ -1,13 +1,27 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import type { Agent, ApprovalDecision, ApprovalEntry, ChatEvent } from '../types'
 import { compareStatusFromEnd, createCompareRun, type CompareRunState, type CompareRunStatus } from '../lib/compare'
 import { applyChatEvents } from '../lib/chatEvents'
 import { createEventBatcher } from '../lib/eventBatcher'
 import { hubClientForCurrentState, useAppStore } from '../store/useAppStore'
+import { translate } from '../lib/i18n'
 import { ActivityDetails } from './ActivityDetails'
 import { ApprovalDialog } from './ApprovalDialog'
 import { Icon } from './Icon'
+import { FeedbackState } from './FeedbackState'
 import { Markdown } from './Markdown'
+
+const COMPARE_SELECTION_KEY = 'zinta.desktop.compare.selectedAgents'
+
+function initialCompareSelection(): string[] {
+  try {
+    const raw = window.localStorage.getItem(COMPARE_SELECTION_KEY)
+    const parsed: unknown = raw ? JSON.parse(raw) : []
+    return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === 'string') : []
+  } catch {
+    return []
+  }
+}
 
 interface CompareViewProps {
   onQuickStart: () => void
@@ -42,9 +56,10 @@ function agentWorkdir(agent: Agent): string | null {
 }
 
 export function CompareView({ onQuickStart, onOpenSession, onOpenWorkspace }: CompareViewProps) {
+  const locale = useAppStore((state) => state.locale) ?? 'zh-CN'
   const agents = useAppStore((state) => state.agents)
   const onlineAgents = useMemo(() => agents.filter((agent) => agent.status === 'online'), [agents])
-  const [selectedIds, setSelectedIds] = useState<string[]>([])
+  const [selectedIds, setSelectedIds] = useState<string[]>(initialCompareSelection)
   const [prompt, setPrompt] = useState('')
   const [runs, setRuns] = useState<CompareRunState[]>([])
   const [error, setError] = useState<string | null>(null)
@@ -55,13 +70,24 @@ export function CompareView({ onQuickStart, onOpenSession, onOpenWorkspace }: Co
   useEffect(() => {
     if (initialized.current || onlineAgents.length < 2) return
     initialized.current = true
-    setSelectedIds(onlineAgents.slice(0, 2).map((agent) => agent.id))
+    setSelectedIds((current) => {
+      const valid = current.filter((id) => onlineAgents.some((agent) => agent.id === id))
+      return valid.length >= 2 ? valid : onlineAgents.slice(0, 2).map((agent) => agent.id)
+    })
   }, [onlineAgents])
 
   useEffect(() => {
     const onlineIds = new Set(onlineAgents.map((agent) => agent.id))
     setSelectedIds((current) => current.filter((id) => onlineIds.has(id)))
   }, [onlineAgents])
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(COMPARE_SELECTION_KEY, JSON.stringify(selectedIds))
+    } catch {
+      // Selection persistence is optional.
+    }
+  }, [selectedIds])
 
   const running = runs.some((run) => run.status === 'streaming')
   useEffect(() => {
@@ -209,14 +235,13 @@ export function CompareView({ onQuickStart, onOpenSession, onOpenWorkspace }: Co
 
   if (onlineAgents.length < 2) {
     return (
-      <div className="empty-state compare-empty">
-        <span className="empty-orb"><Icon name="compare" size={26} /></span>
-        <h2>至少需要两个在线 Agent</h2>
-        <p>快捷启动多个本机 Agent，或等待远程 Runner 上线，然后用同一提示并行对比它们的方案和修改。</p>
-        <button className="primary-button" type="button" onClick={onQuickStart}>
-          <Icon name="plus" size={16} />快捷启动 Agent
-        </button>
-      </div>
+      <FeedbackState
+        className="compare-empty"
+        icon="compare"
+        title={translate(locale, 'compare.needTwoAgents')}
+        description={translate(locale, 'compare.needTwoAgentsDesc')}
+        action={<button className="primary-button" type="button" onClick={onQuickStart}><Icon name="plus" size={16} />{translate(locale, 'topbar.quickStart')}</button>}
+      />
     )
   }
 
@@ -226,8 +251,8 @@ export function CompareView({ onQuickStart, onOpenSession, onOpenWorkspace }: Co
         <div className="compare-setup-head">
           <div>
             <span className="chat-toolbar-kicker">PARALLEL RUN</span>
-            <h2>同一提示，多路 Agent 并行</h2>
-            <p>每个 Agent 使用独立新会话；思考、工具输出和审批都留在各自卡片内。</p>
+            <h2>参与 Agent</h2>
+            <p>选择至少两个在线 Agent，它们会使用各自的新会话处理同一提示。</p>
           </div>
           <span className="tag"><Icon name="compare" size={12} /> {selectedIds.length} / {onlineAgents.length} 已选</span>
         </div>
@@ -283,7 +308,7 @@ export function CompareView({ onQuickStart, onOpenSession, onOpenWorkspace }: Co
       </section>
 
       {runs.length > 0 && (
-        <div className="compare-grid">
+        <div className="compare-grid" style={{ '--compare-columns': Math.min(Math.max(runs.length, 2), 4) } as CSSProperties}>
           {runs.map((run) => {
             const workdir = agentWorkdir(run.agent)
             const pendingApproval = run.message.status === 'streaming'
@@ -413,11 +438,13 @@ export function CompareView({ onQuickStart, onOpenSession, onOpenWorkspace }: Co
       )}
 
       {runs.length === 0 && (
-        <div className="compare-placeholder panel">
-          <span><Icon name="compare" size={25} /></span>
-          <strong>等待并行任务</strong>
-          <p>选择至少两个在线 Agent，输入同一个提示后开始。每个结果会独立流式显示，可分别停止。</p>
-        </div>
+        <FeedbackState
+          panel
+          className="compare-placeholder"
+          icon="compare"
+          title={translate(locale, 'compare.waitingTitle')}
+          description={translate(locale, 'compare.waitingDesc')}
+        />
       )}
     </div>
   )

@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import { featureDocs, getFeatureDoc, type FeatureDocId } from '../lib/featureDocs'
 import { Icon, type IconName } from './Icon'
 import { Markdown } from './Markdown'
+import { useDialogA11y } from '../lib/dialogA11y'
 
 const DOC_ICONS: Record<FeatureDocId, IconName> = {
   chat: 'chat',
@@ -23,17 +24,14 @@ export function DocsDialog({ page, onClose }: DocsDialogProps) {
   const active = useMemo(() => featureDocs.find((doc) => doc.id === activeId) ?? featureDocs[0], [activeId])
   const activeIndex = featureDocs.findIndex((doc) => doc.id === active.id)
 
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onClose()
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [onClose])
+  const dialogRef = useRef<HTMLElement>(null)
+  useDialogA11y(dialogRef, onClose)
 
   return (
     <div className="modal-backdrop docs-backdrop" role="presentation" onMouseDown={onClose}>
       <section
+        ref={dialogRef}
+        tabIndex={-1}
         className="docs-dialog"
         role="dialog"
         aria-modal="true"

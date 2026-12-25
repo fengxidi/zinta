@@ -161,6 +161,7 @@ export async function startTerminal(
   cwd: string,
   onOutput: (event: TerminalOutputEvent) => void,
   onExit: (event: TerminalExitEvent) => void,
+  size?: { cols: number; rows: number },
 ) {
   requireDesktop()
   const outputChannel = new Channel<{ id: string; data: string }>()
@@ -172,12 +173,17 @@ export async function startTerminal(
   }
   const exitChannel = new Channel<TerminalExitEvent>()
   exitChannel.onmessage = onExit
+  const args: Record<string, unknown> = {
+    cwd,
+    onOutput: outputChannel,
+    onExit: exitChannel,
+  }
+  if (size) {
+    args.cols = Math.max(1, Math.min(1000, Math.round(size.cols)))
+    args.rows = Math.max(1, Math.min(1000, Math.round(size.rows)))
+  }
   try {
-    return await invoke<import('../types').TerminalStartResult>('terminal_start', {
-      cwd,
-      onOutput: outputChannel,
-      onExit: exitChannel,
-    })
+    return await invoke<import('../types').TerminalStartResult>('terminal_start', args)
   } catch (error) {
     // Older dev binaries accept only cwd and emit terminal-output events.
     // Retrying keeps the frontend usable while the Rust side is being rebuilt.

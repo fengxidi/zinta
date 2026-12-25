@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { HubClient } from '../lib/api'
 import { Icon } from './Icon'
+import { FeedbackState, LoadingState } from './FeedbackState'
 import { translate } from '../lib/i18n'
 import { connectionScope, discussionActive, effectiveStageExecutions, executionActive, mergeDiscussionHistory, resolveDiscussionSelection, sameDiscussionSnapshot, statusLabel, type Discussion, type DiscussionExecution, type DiscussionInput, type GroupConversation } from '../lib/discussion'
 import { useAppStore } from '../store/useAppStore'
@@ -24,7 +25,8 @@ async function allPages<T>(load: (cursor: string) => Promise<Page<T>>) {
   return items
 }
 export function GroupChatView() {
-  const { mode, activeProfileId, profiles, localService, currentUser, serviceState } = useAppStore(useShallow((state) => ({
+  const { locale = 'zh-CN', mode, activeProfileId, profiles, localService, currentUser, serviceState } = useAppStore(useShallow((state) => ({
+    locale: state.locale,
     mode: state.mode,
     activeProfileId: state.activeProfileId,
     profiles: state.profiles,
@@ -48,7 +50,11 @@ export function GroupChatView() {
     return () => { active = false }
   }, [identity])
   // Synchronously hide the previous connection before asynchronous scope hashing completes.
-  if (!resolved || resolved.identity !== identity) return <div className="empty-state"><h2>群聊</h2><p>{error || (identity.ready ? '正在加载当前连接的群聊…' : '请先连接 Hub。')}</p></div>
+  if (!resolved || resolved.identity !== identity) return (
+    <div className="feedback-page-shell">
+      <FeedbackState panel icon="agents" title={translate(locale, 'groups.title')} description={error || (identity.ready ? translate(locale, 'common.connecting') : translate(locale, 'common.connectFirst'))} error={Boolean(error)} />
+    </div>
+  )
   return <GroupWorkspace key={resolved.scope} scope={resolved.scope} client={resolved.client} />
 }
 
@@ -159,13 +165,8 @@ function GroupWorkspace({ client, scope }: { client: HubClient; scope: string })
         {createButton}
       </header>
       {error && <p role="alert" className="group-warning group-list-error">{error}<button className="text-button" onClick={() => void load()}>重新加载</button></p>}
-      {!loaded && !error && <p className="group-picker-empty">{translate(locale, 'groups.loading')}</p>}
-      {loaded && !groups.length && <div className="group-list-empty">
-        <span className="group-empty-mark"><Icon name="agents" size={22} /></span>
-        <strong>{translate(locale, 'groups.emptyTitle')}</strong>
-        <p>{translate(locale, 'groups.emptyDesc')}</p>
-        {createButton}
-      </div>}
+      {!loaded && !error && <LoadingState compact label={translate(locale, 'groups.loading')} className="group-list-loading" />}
+      {loaded && !groups.length && <FeedbackState compact icon="agents" title={translate(locale, 'groups.emptyTitle')} description={translate(locale, 'groups.emptyDesc')} action={createButton} className="group-list-feedback" />}
       <div className="group-list-items">
         {groups.map(g => {
           const recent = latest[g.id]
@@ -202,12 +203,7 @@ function GroupWorkspace({ client, scope }: { client: HubClient; scope: string })
         const current = old[group.id]
         return !current || current.id === d.id || discussionActive(d.status) ? { ...old, [group.id]: d } : old
       })} onDeleted={() => deleteGroup(group.id)} />
-      : <div className="group-empty group-welcome">
-        <span className="group-empty-mark"><Icon name="agents" size={24} /></span>
-        <h2>有终点的多 Agent 讨论</h2>
-        <p>选择左侧群聊，或创建一个新群聊。成员独立分析、相互评议，由主持人整理共识、分歧与下一步。</p>
-        {!!groups.length && createButton}
-      </div>}
+      : <FeedbackState className="group-welcome" icon="agents" title={translate(locale, 'groups.welcomeTitle')} description={translate(locale, 'groups.welcomeDesc')} action={!!groups.length ? createButton : undefined} />}
     {dialog && <GroupDialog client={client} onClose={() => setDialog(false)} onSaved={g => { if (!alive.current) return; loadRevision.current += 1; setGroups(old => [g, ...old]); setNavigation(old => ({ ...old, groupId: g.id })); setDialog(false) }} />}
   </div>
 }
@@ -339,6 +335,23 @@ function DiscussionPane({ client, id, history, onSelect, archived, onChanged }: 
   const pending = useRef(false)
   useEffect(() => { alive.current = true; return () => { alive.current = false } }, [])
   useEffect(() => { if (discussion) onChanged(discussion) }, [discussion])
+  useEffect(() => {
+    if (history.length < 2) return
+    const onDiscussionShortcut = (event: KeyboardEvent) => {
+      if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+      const key = event.key.toLowerCase()
+      if (key !== 'j' && key !== 'k') return
+      const target = event.target as HTMLElement | null
+      if (target && (target.matches('input, textarea, select, [contenteditable="true"]') || target.closest('.terminal-host'))) return
+      event.preventDefault()
+      const current = history.findIndex((item) => item.id === id)
+      const step = key === 'j' ? 1 : -1
+      const next = current < 0 ? 0 : (current + step + history.length) % history.length
+      onSelect(history[next].id)
+    }
+    window.addEventListener('keydown', onDiscussionShortcut)
+    return () => window.removeEventListener('keydown', onDiscussionShortcut)
+  }, [history, id, onSelect])
   const run = async (operation: () => Promise<void>) => {
     if (pending.current) return
     pending.current = true; setBusy(true); setError('')
@@ -350,7 +363,7 @@ function DiscussionPane({ client, id, history, onSelect, archived, onChanged }: 
       <label className="group-discussion-select">
         <Icon name="chat" size={14} />
         <span>讨论</span>
-        <select aria-label="切换讨论记录" value={id} onChange={event => onSelect(event.target.value)}>
+        <select aria-label="切换讨论记录" value={id} onChange={event => onSelect(event.target.value)} aria-keyshortcuts="Alt+K Alt+J" title="Alt+K / Alt+J 切换讨论">
           {history.map(item => <option key={item.id} value={item.id}>{item.topic} · {statusLabel(item.status)}</option>)}
           {!history.some(item => item.id === id) && <option value={id}>{id}</option>}
         </select>
@@ -414,7 +427,7 @@ function DiscussionPane({ client, id, history, onSelect, archived, onChanged }: 
       <label className="group-discussion-select">
         <Icon name="chat" size={14} />
         <span>讨论</span>
-        <select aria-label="切换讨论记录" value={discussion.id} onChange={event => onSelect(event.target.value)}>
+        <select aria-label="切换讨论记录" value={discussion.id} onChange={event => onSelect(event.target.value)} aria-keyshortcuts="Alt+K Alt+J" title="Alt+K / Alt+J 切换讨论">
           {history.map(item => <option key={item.id} value={item.id}>{item.topic} · {statusLabel(item.status)}</option>)}
           {!history.some(item => item.id === discussion.id) && <option value={discussion.id}>{discussion.topic} · {statusLabel(discussion.status)}</option>}
         </select>

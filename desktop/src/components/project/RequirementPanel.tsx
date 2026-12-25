@@ -173,6 +173,7 @@ export function RequirementPanel({ client, group, requirement: req, onChanged }:
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [message, setMessage] = useState('')
+  const [messageSearch, setMessageSearch] = useState('')
   const [spec, setSpec] = useState(req.spec)
   const [criteria, setCriteria] = useState((req.acceptanceCriteria || []).join('\n'))
   const [planSummary, setPlanSummary] = useState(req.planSummary || '')
@@ -191,6 +192,15 @@ export function RequirementPanel({ client, group, requirement: req, onChanged }:
   const [analysisOpen, setAnalysisOpen] = useState(() => !analysisComplete)
   const [processOpen, setProcessOpen] = useState(() => !processComplete)
   const messages = req.messages || []
+  const filteredMessages = useMemo(() => {
+    const query = messageSearch.trim().toLowerCase()
+    if (!query) return messages
+    return messages.filter((item) => {
+      const sender = workerRole(item.fromRole)
+      const target = item.toAgentId || (item.toRole ? workerRole(item.toRole) : '')
+      return `${sender} ${item.fromAgentId || ''} ${target} ${item.content}`.toLowerCase().includes(query)
+    })
+  }, [messageSearch, messages])
   const deployments = req.deployments || []
   const specDirtyRef = useRef(false)
   const latestLeaderReply = useMemo(() => {
@@ -446,6 +456,9 @@ export function RequirementPanel({ client, group, requirement: req, onChanged }:
   const activeExecutions = tasks
     .filter(task => task.turnActive)
     .map(task => ({ task, exec: taskExecutionInfo(task) }))
+  const jumpToStage = (stage: string) => {
+    document.getElementById(`project-${req.id}-${stage}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  }
 
   return <section className="project-requirement-panel">
     <header className="project-requirement-header">
@@ -471,6 +484,17 @@ export function RequirementPanel({ client, group, requirement: req, onChanged }:
       {nonTerminal && <button className="danger-button compact" disabled={busy} onClick={() => setConfirmCancel(true)}>取消需求</button>}
     </header>
 
+    <nav className="project-stage-jumps" aria-label="需求阶段导航">
+      <button type="button" onClick={() => jumpToStage('analysis')}>需求确认</button>
+      {(solutionDocument || ['solution_planning', 'solution_pending'].includes(req.status)) && <button type="button" onClick={() => jumpToStage('solution')}>整体方案</button>}
+      {req.status === 'plan_pending' && <button type="button" onClick={() => jumpToStage('plan')}>任务计划</button>}
+      {tasks.length > 0 && req.status !== 'plan_pending' && <button type="button" onClick={() => jumpToStage('tasks')}>任务执行</button>}
+      {req.conflict && <button type="button" onClick={() => jumpToStage('decisions')}>冲突处理</button>}
+      {disagreementTask && <button type="button" onClick={() => jumpToStage('disagreement')}>审查分歧</button>}
+      {(deployments.length > 0 || req.status === 'verifying') && <button type="button" onClick={() => jumpToStage('verify')}>{req.status === 'verifying' ? '人工验证' : '部署记录'}</button>}
+      <button type="button" onClick={() => jumpToStage('messages')}>协作消息</button>
+    </nav>
+
     {!!activeExecutions.length && <div className="project-active-executions" aria-label="正在执行">
       <span className="project-active-executions-title">正在执行</span>
       {activeExecutions.map(({ task, exec }) => <span className="project-active-execution" key={task.id}>
@@ -482,10 +506,10 @@ export function RequirementPanel({ client, group, requirement: req, onChanged }:
     </div>}
 
     {error && <p role="alert" className="group-form-error">{error}</p>}
-    {req.blockReason && <div className="project-banner warning">{req.blockReason === 'review_disagreement' && disagreementTask ? <><strong>等待人工裁决：</strong>负责人选择了「{reviewDecisionLabel(disagreementTask.leaderDecision || '未完成')}」，独立审查选择了「{reviewDecisionLabel(disagreementTask.reviewerDecision || '未完成')}」。请在下方「审查分歧」中裁决。<a href="#review-disagreement">前往裁决</a></> : <><strong>需求阻塞：</strong>{blockReasonLabel(req.blockReason)}</>}</div>}
+    {req.blockReason && <div className="project-banner warning">{req.blockReason === 'review_disagreement' && disagreementTask ? <><strong>等待人工裁决：</strong>负责人选择了「{reviewDecisionLabel(disagreementTask.leaderDecision || '未完成')}」，独立审查选择了「{reviewDecisionLabel(disagreementTask.reviewerDecision || '未完成')}」。请在下方「审查分歧」中裁决。<button type="button" className="text-button" onClick={() => jumpToStage('disagreement')}>前往裁决</button></> : <><strong>需求阻塞：</strong>{blockReasonLabel(req.blockReason)}</>}</div>}
     {req.planError && req.status !== 'plan_pending' && <div className="project-banner warning">{req.planError}</div>}
 
-    <details className="project-panel-section project-collapsible-section" open={analysisOpen} onToggle={event => setAnalysisOpen(event.currentTarget.open)}>
+    <details id={`project-${req.id}-analysis`} className="project-panel-section project-collapsible-section" open={analysisOpen} onToggle={event => setAnalysisOpen(event.currentTarget.open)}>
       <summary>
         <div className="project-section-label"><span>需求确认</span><small>{req.spec ? '已确认需求' : '原始需求'}</small></div>
         <Icon name="chevron-down" size={15} className="project-collapsible-chevron" />
@@ -501,7 +525,7 @@ export function RequirementPanel({ client, group, requirement: req, onChanged }:
       </div>
     </details>
 
-    {['solution_planning', 'solution_pending'].includes(req.status) && <section className="project-panel-section project-solution-editor">
+    {['solution_planning', 'solution_pending'].includes(req.status) && <section id={`project-${req.id}-solution`} className="project-panel-section project-solution-editor">
       <div className="project-section-label"><span>整体方案文档</span><small>{req.leaderTurnId ? '负责人正在编写整体方案' : '人确认后才生成团队和任务计划'}</small></div>
       {req.solutionError && <div className="project-banner warning">{req.solutionError}</div>}
       <label>方案正文<textarea rows={12} value={solutionDocument} disabled={busy || !!req.leaderTurnId} onChange={event => setSolutionDocument(event.target.value)} placeholder="负责人将在这里给出整体方案；确认前可以修改。" /></label>
@@ -509,12 +533,12 @@ export function RequirementPanel({ client, group, requirement: req, onChanged }:
       <div className="project-action-row"><button className="primary-button compact" disabled={busy || !!req.leaderTurnId || !solutionDocument.trim()} onClick={() => void run(() => client.confirmProjectSolution(req.id, solutionDocument.trim()))}>{req.leaderTurnId ? '负责人编写中…' : '确认整体方案并生成计划'}</button></div>
     </section>}
 
-    {req.solutionDocument && !['solution_planning', 'solution_pending'].includes(req.status) && <section className="project-panel-section project-solution-readonly">
+    {req.solutionDocument && !['solution_planning', 'solution_pending'].includes(req.status) && <section id={`project-${req.id}-solution`} className="project-panel-section project-solution-readonly">
       <div className="project-section-label"><span>整体方案文档 · v{req.solutionVersion || 0}</span><small>已确认，供后续 Agent 共同遵循</small></div>
       <div className="project-solution-document">{req.solutionDocument}</div>
     </section>}
 
-    {req.status === 'plan_pending' && <section className="project-panel-section">
+    {req.status === 'plan_pending' && <section id={`project-${req.id}-plan`} className="project-panel-section">
       <div className="project-section-label"><span>团队与任务计划</span><small>负责人提案，确认后创建新 Agent 并开始执行</small></div>
       {req.planError && <div className="project-banner warning">计划解析失败：{req.planError}。可以手工编辑后确认，或重新解析负责人回复。<button className="secondary-button compact" type="button" disabled={busy} onClick={() => void run(() => client.retryProjectPlan(req.id))}>{busy ? '处理中…' : '重新解析计划'}</button></div>}
       <label>计划说明<textarea rows={2} value={planSummary} onChange={event => setPlanSummary(event.target.value)} placeholder="负责人对拆分方式的简要说明" /></label>
@@ -563,7 +587,7 @@ export function RequirementPanel({ client, group, requirement: req, onChanged }:
       }}>新增任务</button><button className="secondary-button compact" disabled={busy} onClick={() => void savePlan()}>保存计划</button><button className="primary-button compact" disabled={busy || !draftTasks.length} onClick={() => void confirmPlan()}>确认计划并开始</button></div>
     </section>}
 
-    {!!tasks.length && req.status !== 'plan_pending' && <details className="project-panel-section project-collapsible-section" open={processOpen} onToggle={event => setProcessOpen(event.currentTarget.open)}>
+    {!!tasks.length && req.status !== 'plan_pending' && <details id={`project-${req.id}-tasks`} className="project-panel-section project-collapsible-section" open={processOpen} onToggle={event => setProcessOpen(event.currentTarget.open)}>
       <summary>
         <div className="project-section-label"><span>任务执行</span><small>{tasks.filter(task => task.status === 'succeeded').length}/{tasks.length} 已完成{tasks.some(task => task.turnActive) ? ` · ${tasks.filter(task => task.turnActive).length} 个进行中` : ''}</small></div>
         <Icon name="chevron-down" size={15} className="project-collapsible-chevron" />
@@ -587,14 +611,14 @@ export function RequirementPanel({ client, group, requirement: req, onChanged }:
       </div>
     </details>}
 
-    {req.conflict && <section className="project-panel-section project-conflict-panel">
+    {req.conflict && <section id={`project-${req.id}-decisions`} className="project-panel-section project-conflict-panel">
       <div className="project-section-label"><span>合并冲突</span><small>请选择其他 Agent 修复</small></div>
       <p>仓库 <code>{req.conflict.repositoryId}</code> 合并 <code>{req.conflict.sourceBranches.join(', ')}</code> 到 <code>{req.conflict.targetBranch}</code> 时冲突。</p>
       {!!req.conflict.conflictFiles?.length && <p className="group-warning">冲突文件：{req.conflict.conflictFiles.join('、')}</p>}
       {req.conflict.fixTaskId ? <p>已指定修复任务：<code>{req.conflict.fixTaskId}</code></p> : <div className="project-action-row"><select value={fixer} onChange={event => setFixer(event.target.value)}><option value="">选择其他开发 Agent</option>{conflictFixers.map(member => <option key={member.agentId} value={member.agentId}>{member.name}</option>)}</select><button className="primary-button compact" disabled={busy || !fixer} onClick={() => void run(() => client.assignProjectConflictFixer(req.id, fixer))}>指定修复</button></div>}
     </section>}
 
-    {disagreementTask && <section id="review-disagreement" className="project-panel-section project-conflict-panel">
+    {disagreementTask && <section id={`project-${req.id}-disagreement`} className="project-panel-section project-conflict-panel">
       <div className="project-section-label"><span>审查分歧</span><small>负责人和独立审查意见不一致时由你裁决</small></div>
       <p>任务 <strong>{disagreementTask.id}</strong>：负责人 {reviewDecisionLabel(disagreementTask.leaderDecision || '未完成')}，独立审查 {reviewDecisionLabel(disagreementTask.reviewerDecision || '未完成')}。</p>
       {disagreementTask.leaderNotes && <blockquote>负责人：{disagreementTask.leaderNotes}</blockquote>}
@@ -603,7 +627,7 @@ export function RequirementPanel({ client, group, requirement: req, onChanged }:
       <div className="project-action-row"><button className="primary-button compact" disabled={busy} onClick={() => void run(() => client.resolveProjectDisagreement(req.id, disagreementTask.id, 'approve', disagreementNotes))}>通过</button><button className="secondary-button compact" disabled={busy} onClick={() => void run(() => client.resolveProjectDisagreement(req.id, disagreementTask.id, 'rework', disagreementNotes))}>要求返工</button></div>
     </section>}
 
-    {(!!deployments.length || req.status === 'verifying') && <section className="project-panel-section">
+    {(!!deployments.length || req.status === 'verifying') && <section id={`project-${req.id}-verify`} className="project-panel-section">
       <div className="project-section-label"><span>{req.status === 'verifying' && !deployments.length ? '人工验证' : '部署记录'}</span><small>{req.status === 'verifying' ? (business ? '请通过 Runner 查看任务输出目录中的交付物' : '请进行人工功能验证') : ''}</small></div>
       {!business && !!deployments.length && <div className="project-deployment-list">{deployments.map(deploy => <div key={deploy.id}><span className={`project-status-pill status-${deploy.status}`}>{deploy.status}</span><strong>{deploy.environmentName || deploy.environmentId}</strong><code>{deploy.repositoryId} · {deploy.branch} · {(deploy.commitSha || '').slice(0, 12)}</code>{deploy.url ? <a href={deploy.url} target="_blank" rel="noreferrer">打开验证环境</a> : <span>{deploy.error}</span>}</div>)}</div>}
       {business && req.status === 'verifying' && <div className="project-deployment-list">{tasks.map(task => <div key={task.id}><span className="project-status-pill status-ready">交付物</span><strong>{task.id}</strong><code>{task.outputDir || '未分配输出目录'}</code><span>{task.deliverablePaths?.length ? task.deliverablePaths.join('、') : '未发现输出文件'}</span></div>)}</div>}
@@ -611,11 +635,24 @@ export function RequirementPanel({ client, group, requirement: req, onChanged }:
       {req.status === 'verifying' && <div className="project-verify-box"><label>验证说明<textarea rows={2} value={verifyNotes} onChange={event => setVerifyNotes(event.target.value)} placeholder="记录实际功能验证结果" /></label><label>失败项（每行一条，驳回时填写）<textarea rows={2} value={failedItems} onChange={event => setFailedItems(event.target.value)} /></label><div className="project-action-row"><button className="primary-button compact" disabled={busy} onClick={() => void run(() => client.verifyProjectRequirement(req.id, true, verifyNotes, []))}>验收通过</button><button className="secondary-button compact" disabled={busy} onClick={() => void run(() => client.verifyProjectRequirement(req.id, false, verifyNotes, failedItems.split('\n').map(item => item.trim()).filter(Boolean)))}>驳回返工</button></div></div>}
     </section>}
 
-    <section className="project-panel-section">
-      <div className="project-section-label"><span>协作消息</span><small>全部消息持久化并归属当前需求</small></div>
+    <section id={`project-${req.id}-messages`} className="project-panel-section">
+      <div className="project-message-head">
+        <div className="project-section-label"><span>协作消息</span><small>全部消息持久化并归属当前需求</small></div>
+        <label className="project-message-search">
+          <Icon name="search" size={13} />
+          <input
+            value={messageSearch}
+            onChange={event => setMessageSearch(event.target.value)}
+            onKeyDown={event => { if (event.key === 'Escape') setMessageSearch('') }}
+            placeholder="搜索协作消息…"
+            aria-label="搜索协作消息"
+          />
+          {messageSearch && <button type="button" onClick={() => setMessageSearch('')} aria-label="清除消息搜索" title="清除消息搜索"><Icon name="close" size={12} /></button>}
+        </label>
+      </div>
       <div className="project-message-list">
-        {messages.map(item => <article className={`project-message from-${item.fromRole}`} key={item.id}><header><strong>{workerRole(item.fromRole)}{item.fromAgentId ? ` · ${agentLabel(item.fromAgentId)}` : ''}</strong><span>{item.toAgentId ? `→ ${agentLabel(item.toAgentId)}` : item.toRole ? `→ ${workerRole(item.toRole)}` : ''}</span><time>{item.createdAt ? new Date(item.createdAt).toLocaleTimeString('zh-CN') : ''}</time></header><p>{item.content}</p></article>)}
-        {!messages.length && <p className="project-muted">还没有消息。</p>}
+        {filteredMessages.map(item => <article className={`project-message from-${item.fromRole}`} key={item.id}><header><strong>{workerRole(item.fromRole)}{item.fromAgentId ? ` · ${agentLabel(item.fromAgentId)}` : ''}</strong><span>{item.toAgentId ? `→ ${agentLabel(item.toAgentId)}` : item.toRole ? `→ ${workerRole(item.toRole)}` : ''}</span><time>{item.createdAt ? new Date(item.createdAt).toLocaleTimeString('zh-CN') : ''}</time></header><p>{item.content}</p></article>)}
+        {!filteredMessages.length && <p className="project-muted">{messageSearch ? '没有匹配的协作消息。' : '还没有消息。'}</p>}
       </div>
       {['clarifying', 'spec_pending'].includes(req.status) && <div className="project-message-composer"><textarea rows={2} value={message} onChange={event => setMessage(event.target.value)} onKeyDown={event => {
         if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing) return

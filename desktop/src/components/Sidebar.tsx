@@ -9,14 +9,30 @@ interface SidebarProps {
   onConnectRemote: () => void
 }
 
-const navItems = [
-  { id: 'chat', labelKey: 'sidebar.nav.chat', icon: 'chat' },
-  { id: 'groups', labelKey: 'sidebar.nav.groups', icon: 'agents' },
-  { id: 'projects', labelKey: 'sidebar.nav.projects', icon: 'workspace' },
-  { id: 'compare', labelKey: 'sidebar.nav.compare', icon: 'compare' },
-  { id: 'workspace', labelKey: 'sidebar.nav.workspace', icon: 'workspace' },
-  { id: 'agents', labelKey: 'sidebar.nav.agents', icon: 'agents' },
-] as const satisfies ReadonlyArray<{ id: string; labelKey: I18nKey; icon: IconName }>
+const navGroups = [
+  {
+    id: 'work',
+    labelKey: 'sidebar.group.work',
+    items: [
+      { id: 'chat', labelKey: 'sidebar.nav.chat', icon: 'chat' },
+      { id: 'workspace', labelKey: 'sidebar.nav.workspace', icon: 'workspace' },
+      { id: 'projects', labelKey: 'sidebar.nav.projects', icon: 'workspace' },
+      { id: 'groups', labelKey: 'sidebar.nav.groups', icon: 'agents' },
+      { id: 'compare', labelKey: 'sidebar.nav.compare', icon: 'compare' },
+    ],
+  },
+  {
+    id: 'environment',
+    labelKey: 'sidebar.group.environment',
+    items: [
+      { id: 'agents', labelKey: 'sidebar.nav.agents', icon: 'agents' },
+    ],
+  },
+] as const satisfies ReadonlyArray<{
+  id: string
+  labelKey: I18nKey
+  items: ReadonlyArray<{ id: string; labelKey: I18nKey; icon: IconName }>
+}>
 
 export function Sidebar({ collapsed, onToggleCollapsed, onConnectRemote }: SidebarProps) {
   const {
@@ -99,23 +115,31 @@ export function Sidebar({ collapsed, onToggleCollapsed, onConnectRemote }: Sideb
         </div>
       </div>
 
-      <nav className="nav-list">
-        {navItems.map((item) => {
-          const label = translate(locale, item.labelKey)
-          return (
-            <button
-              key={item.id}
-              className={page === item.id ? 'active' : ''}
-              onClick={() => setPage(item.id)}
-              title={label}
-            >
-              <span className="nav-icon"><Icon name={item.icon} size={17} /></span>
-              {label}
-              {item.id === 'agents' && agents.length > 0 && <span className="nav-count">{agents.length}</span>}
-            </button>
-          )
-        })}
-      </nav>
+      <div className="nav-groups">
+        {navGroups.map((group) => (
+          <section className="nav-group" key={group.id} aria-label={translate(locale, group.labelKey)}>
+            <span className="nav-group-label">{translate(locale, group.labelKey)}</span>
+            <nav className="nav-list">
+              {group.items.map((item) => {
+                const label = translate(locale, item.labelKey)
+                return (
+                  <button
+                    key={item.id}
+                    className={page === item.id ? 'active' : ''}
+                    onClick={() => setPage(item.id)}
+                    title={label}
+                    aria-current={page === item.id ? 'page' : undefined}
+                  >
+                    <span className="nav-icon"><Icon name={item.icon} size={17} /></span>
+                    {label}
+                    {item.id === 'agents' && agents.length > 0 && <span className="nav-count">{agents.length}</span>}
+                  </button>
+                )
+              })}
+            </nav>
+          </section>
+        ))}
+      </div>
 
       <div className="sidebar-utility">
         <button
@@ -123,6 +147,7 @@ export function Sidebar({ collapsed, onToggleCollapsed, onConnectRemote }: Sideb
           type="button"
           onClick={() => setPage('settings')}
           title={translate(locale, 'sidebar.nav.settings')}
+          aria-current={page === 'settings' ? 'page' : undefined}
         >
           <span className="nav-icon"><Icon name="settings" size={17} /></span>
           <span>{translate(locale, 'sidebar.nav.settings')}</span>
@@ -145,6 +170,7 @@ export function Sidebar({ collapsed, onToggleCollapsed, onConnectRemote }: Sideb
         onClick={onToggleCollapsed}
         title={collapsed ? translate(locale, 'sidebar.expandTitle') : translate(locale, 'sidebar.collapseTitle')}
         aria-label={collapsed ? translate(locale, 'sidebar.expandTitle') : translate(locale, 'sidebar.collapseTitle')}
+        aria-keyshortcuts="Control+B Meta+B"
       >
         <Icon name="chevron-right" size={15} className={collapsed ? '' : 'rotate-180'} />
         <span>{collapsed ? translate(locale, 'sidebar.expand') : translate(locale, 'sidebar.collapse')}</span>

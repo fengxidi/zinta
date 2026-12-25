@@ -54,11 +54,11 @@ export function canShowChatSidePanel(viewportWidth: number): boolean {
 
 // Workspace panels ----------------------------------------------------------
 export const WORKSPACE_LEFT_MIN_EXPANDED_VIEWPORT_WIDTH = 1100
-export const WORKSPACE_LEFT_WIDE_WIDTH = 330
-export const WORKSPACE_LEFT_MEDIUM_WIDTH = 270
+export const WORKSPACE_LEFT_WIDE_WIDTH = 260
+export const WORKSPACE_LEFT_MEDIUM_WIDTH = 220
 export const WORKSPACE_LEFT_RAIL_WIDTH = 54
-export const WORKSPACE_CENTER_MIN_WIDTH = 520
-export const WORKSPACE_RIGHT_MIN_WIDTH = 360
+export const WORKSPACE_CENTER_MIN_WIDTH = 420
+export const WORKSPACE_RIGHT_MIN_WIDTH = 320
 
 export function workspaceGapWidth(viewportWidth: number): number {
   return viewportWidth <= 1180 ? 12 : 16

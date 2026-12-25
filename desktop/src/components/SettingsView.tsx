@@ -7,6 +7,7 @@ import { LOCALE_OPTIONS, localeOptionLabel, translate, type I18nKey, type Locale
 import type { Profile } from '../types'
 import { ConfirmDialog } from './ConfirmDialog'
 import { CustomThemeManager } from './CustomThemeManager'
+import { InlineError } from './FeedbackState'
 import { Icon, type IconName } from './Icon'
 import { KeysView } from './KeysView'
 
@@ -196,7 +197,7 @@ export function SettingsView({ onConnectRemote }: SettingsViewProps) {
               <option value="memory">不写 SQLite，仅本地会话</option>
             </select>
           </div>
-          {error && <div className="inline-error">{error}</div>}
+          {error && <InlineError message={error} retryLabel={translate(locale, 'feedback.retry')} onRetry={() => void restartLocal()} />}
           <div className="button-row">
             {mode === 'local' && (
               <>

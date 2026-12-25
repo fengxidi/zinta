@@ -11,56 +11,67 @@ const store = vi.hoisted(() => ({
   conversations: {} as Record<string, Record<string, unknown>>,
   loadOlderMessages: vi.fn(),
   native: {} as Record<string, unknown>,
+  agents: [] as Array<Record<string, unknown>>,
+  selectedAgentId: 'ag-1' as string | null,
+  agentStatus: 'online',
+  agentType: 'codex',
+  agentLastCheck: undefined as { at: string; ok: boolean; detail?: string } | undefined,
+  streaming: true,
+  activeTurnId: 'tn-1' as string | null,
 }))
 
 vi.mock('../store/useAppStore', () => {
-  const agent = {
+  const defaultAgent = () => ({
     id: 'ag-1',
     name: 'alpha',
     owner: 'alice',
-    type: 'codex',
+    type: store.agentType,
     description: '',
     visibility: 'public',
     conn: { mode: 'ws-connector', native: store.native },
     policy: {},
-    status: 'online',
+    status: store.agentStatus,
+    lastCheck: store.agentLastCheck,
     createdAt: '',
     updatedAt: '',
-  }
+  })
   return {
-    useAppStore: () => ({
-      agents: [agent],
-      selectedAgentId: agent.id,
-      sessions: store.sessions,
-      nativeSessions: store.nativeSessions,
-      nativeSessionsLoading: store.nativeSessionsLoading,
-      activeSessionId: store.activeSessionId,
-      messages: store.messages ?? [{
-        id: 'm-1',
-        role: 'assistant',
-        content: '',
-        status: 'streaming',
-        turnId: 'tn-1',
-        thinking: 'reasoning in progress',
-        toolCalls: [{ id: 'tool-1', name: 'read', detail: 'file.ts', status: 'running' }],
-      }],
-      streaming: true,
-      activeTurnId: 'tn-1',
-      conversations: store.conversations,
-      selectAgent: vi.fn(),
-      newSession: vi.fn(),
-      openSession: vi.fn(),
-      loadOlderMessages: store.loadOlderMessages,
-      openNativeSession: vi.fn(),
-      deleteSession: vi.fn(),
-      deleteNativeSession: vi.fn(),
-      sendMessage: vi.fn(),
-      cancelTurn: vi.fn(),
-      decideApproval: vi.fn(),
-      updateAgent: vi.fn(),
-      updateAgentModel: vi.fn(),
-      updateAgentThinking: vi.fn(),
-    }),
+    useAppStore: () => {
+      const agents = store.agents.length > 0 ? store.agents : [defaultAgent()]
+      return {
+        agents,
+        selectedAgentId: store.selectedAgentId,
+        sessions: store.sessions,
+        nativeSessions: store.nativeSessions,
+        nativeSessionsLoading: store.nativeSessionsLoading,
+        activeSessionId: store.activeSessionId,
+        messages: store.messages ?? [{
+          id: 'm-1',
+          role: 'assistant',
+          content: '',
+          status: 'streaming',
+          turnId: 'tn-1',
+          thinking: 'reasoning in progress',
+          toolCalls: [{ id: 'tool-1', name: 'read', detail: 'file.ts', status: 'running' }],
+        }],
+        streaming: store.streaming,
+        activeTurnId: store.activeTurnId,
+        conversations: store.conversations,
+        selectAgent: vi.fn(),
+        newSession: vi.fn(),
+        openSession: vi.fn(),
+        loadOlderMessages: store.loadOlderMessages,
+        openNativeSession: vi.fn(),
+        deleteSession: vi.fn(),
+        deleteNativeSession: vi.fn(),
+        sendMessage: vi.fn(),
+        cancelTurn: vi.fn(),
+        decideApproval: vi.fn(),
+        updateAgent: vi.fn(),
+        updateAgentModel: vi.fn(),
+        updateAgentThinking: vi.fn(),
+      }
+    },
   }
 })
 
@@ -83,6 +94,13 @@ describe('ChatView', () => {
     store.activeSessionId = null
     store.messages = null
     store.conversations = {}
+    store.agents = []
+    store.selectedAgentId = 'ag-1'
+    store.agentStatus = 'online'
+    store.agentType = 'codex'
+    store.agentLastCheck = undefined
+    store.streaming = true
+    store.activeTurnId = 'tn-1'
     for (const key of Object.keys(store.native)) delete store.native[key]
   })
 
@@ -180,6 +198,55 @@ describe('ChatView', () => {
     expect(html).toContain('class="composer-model-trigger-meta">· openwebui</span>')
     expect(html).toContain('class="composer-model-trigger-meta composer-model-trigger-thinking">· 高</span>')
     expect(html).toContain('title="模型：DeepSeek V4.1 Flash · openwebui · 推理强度：高"')
+  })
+
+  it('shows only the binary short name in the selected Agent trigger', () => {
+    store.native.binary = '/usr/local/bin/codex'
+    const html = renderToStaticMarkup(<ChatView onQuickStart={() => undefined} />)
+    expect(html).toContain('<code class="agent-binary-name">codex</code>')
+    expect(html).not.toContain('/usr/local/bin/codex')
+    expect(html).not.toContain('agent-readiness')
+
+    delete store.native.binary
+    const fallback = renderToStaticMarkup(<ChatView onQuickStart={() => undefined} />)
+    expect(fallback).toContain('<span class="agent-binary-fallback">默认 binary</span>')
+  })
+
+  it('shows a visible Agent chooser and keeps disabled Agents unselectable', () => {
+    store.selectedAgentId = null
+    store.agents = [
+      {
+        id: 'ag-online', name: 'alpha', owner: 'alice', type: 'codex', description: '',
+        visibility: 'public', conn: { mode: 'ws-connector', native: { binary: '/opt/tools/codex' } },
+        policy: {}, status: 'online', createdAt: '', updatedAt: '',
+      },
+      {
+        id: 'ag-disabled', name: 'retired', owner: 'alice', type: 'opencode', description: '',
+        visibility: 'public', conn: { mode: 'ws-connector', native: { binary: 'C:\\tools\\opencode.exe' } },
+        policy: {}, status: 'disabled', createdAt: '', updatedAt: '',
+      },
+    ]
+    const html = renderToStaticMarkup(<ChatView onQuickStart={() => undefined} />)
+    expect(html).toContain('class="agent-chooser"')
+    expect(html).toContain('<code class="agent-binary-name">codex</code>')
+    expect(html).toContain('<code class="agent-binary-name">opencode.exe</code>')
+    expect(html).not.toContain('/opt/tools/codex')
+    expect(html).toContain('aria-disabled="true"')
+    expect(html).toContain('>已停用</span>')
+  })
+
+  it('blocks sending for an offline Agent and explains why', () => {
+    store.streaming = false
+    store.activeTurnId = null
+    store.agentStatus = 'offline'
+    store.native.binary = '/usr/local/bin/codex'
+    const html = renderToStaticMarkup(<ChatView onQuickStart={() => undefined} />)
+    expect(html).toContain('class="composer-unavailable-note offline"')
+    expect(html).toContain('alpha 当前离线，暂时无法发送消息。')
+    expect(html).toContain('placeholder="当前 Agent 不可用"')
+    expect(html).toContain('aria-label="alpha 当前离线，暂时无法发送消息。"')
+    expect(html).toMatch(/<textarea[^>]*disabled=""/)
+    expect(html).toMatch(/<button class="composer-tool-button composer-attach-button"[^>]*disabled=""/)
   })
 
   it('shows the start-conversation state with editable quick prompts and no load-session button', () => {

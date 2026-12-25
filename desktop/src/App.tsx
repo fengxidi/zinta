@@ -6,6 +6,7 @@ import { applyThemeToDocument } from './lib/themes'
 import { applyLocaleToDocument, translate } from './lib/i18n'
 import { Sidebar } from './components/Sidebar'
 import { TopBar } from './components/TopBar'
+import { LoadingState } from './components/FeedbackState'
 
 const ChatView = lazy(() => import('./components/ChatView').then((module) => ({ default: module.ChatView })))
 const AgentsView = lazy(() => import('./components/AgentsView').then((module) => ({ default: module.AgentsView })))
@@ -16,6 +17,7 @@ const ProjectGroupsView = lazy(() => import('./components/ProjectGroupsView').th
 const CompareView = lazy(() => import('./components/CompareView').then((module) => ({ default: module.CompareView })))
 const QuickStartDialog = lazy(() => import('./components/QuickStartDialog').then((module) => ({ default: module.QuickStartDialog })))
 const ConnectionDialog = lazy(() => import('./components/ConnectionDialog').then((module) => ({ default: module.ConnectionDialog })))
+const CommandPalette = lazy(() => import('./components/CommandPalette').then((module) => ({ default: module.CommandPalette })))
 
 const SIDEBAR_COLLAPSED_KEY = 'zinta.desktop.sidebar.collapsed'
 
@@ -57,6 +59,7 @@ export function App() {
   const [quickWorkdir, setQuickWorkdir] = useState<string | null>(null)
   const [quickKeepPage, setQuickKeepPage] = useState(false)
   const [connectOpen, setConnectOpen] = useState(false)
+  const [commandOpen, setCommandOpen] = useState(false)
   const [workspaceMounted, setWorkspaceMounted] = useState(page === 'workspace')
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => window.localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === '1')
   const bootStarted = useRef(false)
@@ -95,6 +98,40 @@ export function App() {
   useEffect(() => {
     if (page === 'workspace') setWorkspaceMounted(true)
   }, [page])
+
+  useEffect(() => {
+    if (!booted) return
+    const onGlobalShortcut = (event: KeyboardEvent) => {
+      const modifier = event.metaKey || event.ctrlKey
+      const key = event.key.toLowerCase()
+      const target = event.target as HTMLElement | null
+      const editable = target instanceof HTMLElement && (
+        target.matches('input, textarea, select, [contenteditable="true"]')
+        || Boolean(target.closest('.terminal-host'))
+      )
+      if (modifier && !event.altKey && key === 'k') {
+        event.preventDefault()
+        setCommandOpen((open) => !open)
+        return
+      }
+      if (modifier && event.shiftKey && !event.altKey && key === 'p') {
+        event.preventDefault()
+        setCommandOpen((open) => !open)
+        return
+      }
+      if (modifier && !event.altKey && key === ',') {
+        event.preventDefault()
+        useAppStore.getState().setPage('settings')
+        return
+      }
+      if (modifier && !event.altKey && !event.shiftKey && key === 'b' && !editable) {
+        event.preventDefault()
+        setSidebarCollapsed((collapsed) => !collapsed)
+      }
+    }
+    window.addEventListener('keydown', onGlobalShortcut)
+    return () => window.removeEventListener('keydown', onGlobalShortcut)
+  }, [booted])
 
   useEffect(() => {
     if (!isDesktopRuntime()) return
@@ -138,8 +175,15 @@ export function App() {
     )
   }
 
+  const workbenchPage = page === 'chat'
+    || page === 'groups'
+    || page === 'projects'
+    || page === 'workspace'
+    || page === 'settings'
+
   return (
     <div className={`app-shell${sidebarCollapsed ? ' sidebar-collapsed' : ''}`}>
+      <a className="skip-link" href="#main-content">{translate(locale, 'app.skipToContent')}</a>
       <Sidebar
         collapsed={sidebarCollapsed}
         onToggleCollapsed={() => setSidebarCollapsed((value) => !value)}
@@ -149,6 +193,7 @@ export function App() {
         <TopBar
           onQuickStart={() => openQuickStart()}
           onConnectRemote={() => setConnectOpen(true)}
+          onOpenCommand={() => setCommandOpen(true)}
         />
         {(error || serviceState === 'error') && (
           <div className="error-banner">
@@ -160,8 +205,8 @@ export function App() {
             )}
           </div>
         )}
-        <main className={`page-content${page === 'projects' || page === 'groups' ? ' is-flush' : ''}`}>
-          <Suspense fallback={<div className="empty-state"><p>{translate(locale, 'app.loading')}</p></div>}>
+        <main id="main-content" className={`page-content${workbenchPage ? ' is-workbench' : ''}`}>
+          <Suspense fallback={<LoadingState label={translate(locale, 'app.loading')} rows={3} />}>
             {page === 'chat' && <ChatView onQuickStart={() => openQuickStart()} />}
             {page === 'groups' && <GroupChatView />}
             {page === 'projects' && <ProjectGroupsView />}
@@ -184,7 +229,7 @@ export function App() {
               className={`workspace-page-keepalive${page === 'workspace' ? '' : ' is-hidden'}`}
               aria-hidden={page !== 'workspace'}
             >
-              <Suspense fallback={page === 'workspace' ? <div className="empty-state"><p>{translate(locale, 'app.loading')}</p></div> : null}>
+              <Suspense fallback={page === 'workspace' ? <LoadingState label={translate(locale, 'app.loading')} rows={3} /> : null}>
                 <WorkspaceView
                   visible={page === 'workspace'}
                   onQuickStart={(workdir) => openQuickStart(workdir, { keepPage: true })}
@@ -210,6 +255,16 @@ export function App() {
       {connectOpen && (
         <Suspense fallback={null}>
           <ConnectionDialog onClose={() => setConnectOpen(false)} />
+        </Suspense>
+      )}
+      {commandOpen && (
+        <Suspense fallback={null}>
+          <CommandPalette
+            open={commandOpen}
+            onClose={() => setCommandOpen(false)}
+            onQuickStart={() => openQuickStart()}
+            onConnectRemote={() => setConnectOpen(true)}
+          />
         </Suspense>
       )}
 

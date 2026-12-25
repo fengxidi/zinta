@@ -1,22 +1,24 @@
-import { lazy, memo, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react'
+import { lazy, memo, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { useAppStore } from '../store/useAppStore'
 import { ActivityDetails } from './ActivityDetails'
 import { ApprovalDialog } from './ApprovalDialog'
 import { ConfirmDialog } from './ConfirmDialog'
 import { Icon, type IconName } from './Icon'
-import { translate } from '../lib/i18n'
+import { translate, type Locale } from '../lib/i18n'
 import { ModelPicker } from './ModelPicker'
+import { FeedbackState } from './FeedbackState'
 import { TurnChangeCard } from './TurnChangeCard'
 import { useAgentModels, withCurrentModel } from '../lib/agentModels'
 import { withCurrentThinking } from '../lib/thinkingModes'
 import { shouldSubmitOnComposerKey } from '../lib/composerKeys'
 import { formatDuration, toolSummary } from '../lib/chatTiming'
 import { agentMatchesWorkdir } from '../lib/workspace'
+import { agentBinaryShortName, agentReadiness, type AgentReadiness } from '../lib/agentReadiness'
 import { localFileUrl, pickAttachments } from '../lib/tauri'
 import { loadQuickPrompts, localizeQuickPrompt, saveQuickPrompts } from '../lib/quickPrompts'
 import { canShowChatSidePanel, clampChatSidePanelWidth, shouldShowChatSidePanel, useViewportHeight, useViewportWidth } from '../lib/layout'
-import type { ApprovalPolicy, ChatAttachment, GitDiffFile, LocalSessionInfo, Session, TurnChange } from '../types'
+import type { Agent, ApprovalPolicy, ChatAttachment, GitDiffFile, LocalSessionInfo, Session, TurnChange } from '../types'
 
 const Markdown = lazy(() => import('./Markdown').then((module) => ({ default: module.Markdown })))
 const TerminalPane = lazy(() => import('./TerminalPane').then((module) => ({ default: module.TerminalPane })))
@@ -68,6 +70,14 @@ function initialChatTerminalHeight(): number {
 }
 
 const CHAT_SIDE_PANEL_KEY = 'zinta.desktop.chat.sidePanelOpen'
+const CHAT_SIDE_TAB_KEY = 'zinta.desktop.chat.sideTab'
+type ChatSideTab = 'sessions' | 'files' | 'changes'
+
+function initialChatSideTab(): ChatSideTab {
+  if (typeof window === 'undefined') return 'sessions'
+  const saved = window.localStorage.getItem(CHAT_SIDE_TAB_KEY)
+  return saved === 'files' || saved === 'changes' ? saved : 'sessions'
+}
 
 function initialSidePanelOpen(): boolean {
   if (typeof window === 'undefined') return true
@@ -126,6 +136,206 @@ const UserMessageContent = memo(function UserMessageContent({ content, baseDir }
     </div>
   )
 })
+
+function AgentBinaryName({ agent, locale }: { agent: Agent; locale: Locale }) {
+  const name = agentBinaryShortName(agent)
+  return name
+    ? <code className="agent-binary-name">{name}</code>
+    : <span className="agent-binary-fallback">{translate(locale, 'chat.defaultBinary')}</span>
+}
+
+function agentReadinessLabel(readiness: AgentReadiness, locale: Locale): string {
+  switch (readiness) {
+    case 'offline': return translate(locale, 'chat.agentOffline')
+    case 'disabled': return translate(locale, 'chat.agentDisabled')
+    case 'binary-missing': return translate(locale, 'chat.agentBinaryMissing')
+    default: return ''
+  }
+}
+
+function agentUnavailableMessage(readiness: AgentReadiness, name: string, locale: Locale): string {
+  if (readiness === 'disabled') return translate(locale, 'chat.disabledCannotSend', { name })
+  if (readiness === 'binary-missing') return translate(locale, 'chat.binaryMissingCannotSend', { name })
+  return translate(locale, 'chat.offlineCannotSend', { name })
+}
+
+function AgentPicker({
+  agents,
+  selectedAgentId,
+  locale,
+  onSelect,
+}: {
+  agents: Agent[]
+  selectedAgentId: string | null
+  locale: Locale
+  onSelect: (id: string) => void
+}) {
+  const [open, setOpen] = useState(false)
+  const [query, setQuery] = useState('')
+  const rootRef = useRef<HTMLDivElement>(null)
+  const selected = agents.find((agent) => agent.id === selectedAgentId)
+  const selectedReadiness = selected ? agentReadiness(selected) : null
+  const pickerLabel = translate(locale, selected ? 'chat.switchAgent' : 'chat.selectAgent')
+  const filtered = useMemo(() => {
+    const needle = query.trim().toLowerCase()
+    if (!needle) return agents
+    return agents.filter((agent) => {
+      const configuredBinary = agent.conn?.native?.binary
+      const rawBinary = typeof configuredBinary === 'string' ? configuredBinary : ''
+      return `${agent.owner || ''}/${agent.name} ${agent.type} ${agent.description || ''} ${agentBinaryShortName(agent)} ${rawBinary}`
+        .toLowerCase()
+        .includes(needle)
+    })
+  }, [agents, query])
+
+  useEffect(() => {
+    if (!open) return
+    const close = (event: PointerEvent) => {
+      if (!rootRef.current?.contains(event.target as Node)) setOpen(false)
+    }
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setOpen(false)
+    }
+    document.addEventListener('pointerdown', close)
+    document.addEventListener('keydown', closeOnEscape)
+    return () => {
+      document.removeEventListener('pointerdown', close)
+      document.removeEventListener('keydown', closeOnEscape)
+    }
+  }, [open])
+
+  const choose = (id: string) => {
+    setOpen(false)
+    setQuery('')
+    onSelect(id)
+  }
+
+  return (
+    <div className="agent-picker" ref={rootRef}>
+      <button
+        type="button"
+        className={`agent-picker-trigger${open ? ' open' : ''}`}
+        onClick={() => { setOpen((value) => !value); setQuery('') }}
+        aria-label={pickerLabel}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        title={pickerLabel}
+      >
+        <span className="agent-picker-mark"><Icon name="agents" size={15} /></span>
+        <span className="agent-picker-current">
+          <strong>{selected ? `${selected.owner ? `${selected.owner}/` : ''}${selected.name}` : translate(locale, 'chat.selectAgent')}</strong>
+          {selected && selectedReadiness && (
+            <small className="agent-picker-meta">
+              <AgentBinaryName agent={selected} locale={locale} />
+              {selectedReadiness !== 'ready' && (
+                <span className={`agent-readiness ${selectedReadiness}`}>{agentReadinessLabel(selectedReadiness, locale)}</span>
+              )}
+            </small>
+          )}
+        </span>
+        <Icon name="chevron-down" size={14} className="agent-picker-chevron" />
+      </button>
+      {open && (
+        <div className="agent-picker-popover" role="listbox" aria-label={pickerLabel}>
+          {agents.length > 5 && (
+            <label className="agent-picker-search">
+              <Icon name="search" size={13} />
+              <input
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+                placeholder={translate(locale, 'chat.searchAgents')}
+                aria-label={translate(locale, 'chat.searchAgents')}
+                autoFocus
+              />
+            </label>
+          )}
+          <div className="agent-picker-list">
+            {filtered.map((agent) => {
+              const active = agent.id === selectedAgentId
+              const name = `${agent.owner ? `${agent.owner}/` : ''}${agent.name}`
+              const readiness = agentReadiness(agent)
+              const disabled = readiness === 'disabled'
+              return (
+                <button
+                  key={agent.id}
+                  type="button"
+                  role="option"
+                  aria-selected={active}
+                  aria-disabled={disabled || undefined}
+                  disabled={disabled}
+                  className={`agent-picker-option${active ? ' active' : ''}`}
+                  onClick={() => choose(agent.id)}
+                >
+                  <span className="agent-picker-option-copy">
+                    <strong>{name}</strong>
+                    <small className="agent-picker-meta">
+                      <AgentBinaryName agent={agent} locale={locale} />
+                      {readiness !== 'ready' && (
+                        <span className={`agent-readiness ${readiness}`}>{agentReadinessLabel(readiness, locale)}</span>
+                      )}
+                    </small>
+                  </span>
+                  {active && <Icon name="check" size={14} />}
+                </button>
+              )
+            })}
+            {!filtered.length && <div className="agent-picker-empty">{translate(locale, 'chat.noMatchingAgents')}</div>}
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}
+
+function AgentChooser({
+  agents,
+  locale,
+  onSelect,
+}: {
+  agents: Agent[]
+  locale: Locale
+  onSelect: (id: string) => void
+}) {
+  return (
+    <section className="agent-chooser" aria-label={translate(locale, 'chat.selectAgent')}>
+      <header className="agent-chooser-head">
+        <span className="agent-chooser-mark"><Icon name="agents" size={20} /></span>
+        <div>
+          <strong>{translate(locale, 'chat.selectAgent')}</strong>
+          <p>{translate(locale, 'chat.chooserDesc')}</p>
+        </div>
+      </header>
+      <div className="agent-chooser-grid">
+        {agents.map((agent) => {
+          const name = `${agent.owner ? `${agent.owner}/` : ''}${agent.name}`
+          const readiness = agentReadiness(agent)
+          const disabled = readiness === 'disabled'
+          return (
+            <button
+              key={agent.id}
+              type="button"
+              aria-disabled={disabled || undefined}
+              disabled={disabled}
+              className="agent-chooser-item"
+              onClick={() => onSelect(agent.id)}
+            >
+              <span className="agent-chooser-copy">
+                <strong>{name}</strong>
+                <small className="agent-picker-meta">
+                  <AgentBinaryName agent={agent} locale={locale} />
+                  {readiness !== 'ready' && (
+                    <span className={`agent-readiness ${readiness}`}>{agentReadinessLabel(readiness, locale)}</span>
+                  )}
+                </small>
+              </span>
+              <Icon name="chevron-right" size={15} />
+            </button>
+          )
+        })}
+      </div>
+    </section>
+  )
+}
 
 interface ChatViewProps {
   onQuickStart: () => void
@@ -241,7 +451,7 @@ export function ChatView({
   const [headerMenu, setHeaderMenu] = useState<'workspace' | null>(null)
   const [sidePanelOpen, setSidePanelOpen] = useState(initialSidePanelOpen)
   const [sidePanelWidth, setSidePanelWidth] = useState(initialChatSideWidth)
-  const [sideTab, setSideTab] = useState<'sessions' | 'files' | 'changes'>('sessions')
+  const [sideTab, setSideTab] = useState<ChatSideTab>(initialChatSideTab)
   const viewportWidth = useViewportWidth()
   const viewportHeight = useViewportHeight()
   const effectiveSidePanelWidth = clampChatSidePanelWidth(viewportWidth, sidePanelWidth)
@@ -263,6 +473,11 @@ export function ChatView({
     [agents, workspaceMode, workdir],
   )
   const selectedAgent = availableAgents.find((agent) => agent.id === selectedAgentId)
+  const selectedAgentReadiness = selectedAgent ? agentReadiness(selectedAgent) : null
+  const selectedAgentCanSend = selectedAgentReadiness === 'ready'
+  const selectedAgentUnavailableMessage = selectedAgent && selectedAgentReadiness && selectedAgentReadiness !== 'ready'
+    ? agentUnavailableMessage(selectedAgentReadiness, selectedAgent.name, locale)
+    : ''
   const hubSessions = useMemo(() => sessions.filter((session) => !session.nativeHistory), [sessions])
   const activeNativeSessionId = useMemo(
     () => sessions.find((session) => session.id === activeSessionId && session.nativeHistory)?.nativeSessionId,
@@ -453,6 +668,21 @@ export function ChatView({
     return () => window.removeEventListener('keydown', onTerminalShortcut, true)
   }, [deleteTarget, selectedAgentWorkdir])
 
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(CHAT_SIDE_TAB_KEY, sideTab)
+    } catch {
+      // Side-tab persistence is optional.
+    }
+  }, [sideTab])
+
+  const resizeTerminalWithKeyboard = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return
+    event.preventDefault()
+    const delta = event.key === 'ArrowUp' ? 32 : -32
+    setTerminalHeight((current) => clampChatTerminalHeight(current + delta, viewportHeight))
+  }
+
   const requestOlderMessages = (source: 'scroll' | 'button' = 'scroll') => {
     if (!hasOlderMessages || loadingOlderMessages || olderRequestRef.current) return
     const el = scrollRef.current
@@ -613,7 +843,7 @@ export function ChatView({
   }
 
   const addAttachments = async () => {
-    if (!selectedAgent || streaming) return
+    if (!selectedAgent || !selectedAgentCanSend || streaming) return
     setAttachmentError('')
     try {
       const picked = await pickAttachments()
@@ -631,7 +861,7 @@ export function ChatView({
   }
 
   const submit = async () => {
-    if ((!prompt.trim() && attachments.length === 0) || streaming) return
+    if (!selectedAgentCanSend || (!prompt.trim() && attachments.length === 0) || streaming) return
     const current = prompt
     const currentAttachments = attachments
     followOutputRef.current = true
@@ -746,12 +976,13 @@ export function ChatView({
 
   if (!workspaceMode && agents.length === 0) {
     return (
-      <div className="empty-state">
-        <div className="empty-orb">Z</div>
-        <h2>{translate(locale, 'chat.noAvailableTitle')}</h2>
-        <p>快捷启动一个本机 Agent，桌面端会自动完成注册、Runner reconcile，并打开对话。</p>
-        <button className="primary-button" onClick={onQuickStart}><Icon name="plus" size={16} />快捷启动本地 Agent</button>
-      </div>
+      <FeedbackState
+        className="chat-feedback-empty"
+        icon="agents"
+        title={translate(locale, 'chat.noAvailableTitle')}
+        description={translate(locale, 'chat.noAvailableDesc')}
+        action={<button className="primary-button" onClick={onQuickStart}><Icon name="plus" size={16} />{translate(locale, 'chat.noAvailableCta')}</button>}
+      />
     )
   }
 
@@ -841,35 +1072,12 @@ export function ChatView({
       <div className={`chat-main panel${workspaceMode ? ' workspace-chat-main' : ''}`}>
         {workspaceMode ? (
           <div className="workspace-chat-toolbar">
-            <div className="workspace-chat-agent">
-              <span className={`chat-agent-mark ${selectedAgent?.type || 'none'}`}>
-                <Icon name="agents" size={17} />
-              </span>
-              <label className="chat-agent-picker workspace-agent-picker">
-                <span className="chat-toolbar-kicker">{translate(locale, 'chat.currentAgent')}</span>
-                <select
-                  className="chat-agent-select"
-                  aria-label="切换 Agent"
-                  value={selectedAgentId ?? ''}
-                  onChange={(event) => {
-                    if (event.target.value) void selectAgent(event.target.value, { keepPage: true })
-                  }}
-                >
-                  <option value="">{translate(locale, 'chat.selectAgent')}</option>
-                  {availableAgents.map((agent) => (
-                    <option key={agent.id} value={agent.id}>
-                      {agent.owner ? `${agent.owner}/` : ''}{agent.name}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              {selectedAgent && (
-                <span className={`agent-status ${selectedAgent.status}`}>
-                  <span className={`status-dot ${selectedAgent.status === 'online' ? 'online' : selectedAgent.status === 'disabled' ? 'disabled' : ''}`} />
-                  {agentStatusLabel(selectedAgent.status)}
-                </span>
-              )}
-            </div>
+            <AgentPicker
+              agents={availableAgents}
+              selectedAgentId={selectedAgentId}
+              locale={locale}
+              onSelect={(id) => void selectAgent(id, { keepPage: true })}
+            />
             <div className="workspace-chat-controls">
               {changedFiles.length > 0 && (
                 <button
@@ -887,35 +1095,12 @@ export function ChatView({
           </div>
         ) : (
         <div className="chat-toolbar">
-          <div className="chat-agent-summary">
-            <span className={`chat-agent-mark ${selectedAgent?.type || 'none'}`}>
-              <Icon name="agents" size={17} />
-            </span>
-            <label className="chat-agent-picker">
-              <span className="chat-toolbar-kicker">{translate(locale, 'chat.currentAgent')}</span>
-              <select
-                className="chat-agent-select"
-                aria-label="切换 Agent"
-                value={selectedAgentId ?? ''}
-                onChange={(event) => {
-                  if (event.target.value) void selectAgent(event.target.value)
-                }}
-              >
-                <option value="">{translate(locale, 'chat.selectAgent')}</option>
-                {availableAgents.map((agent) => (
-                  <option key={agent.id} value={agent.id}>
-                    {agent.owner ? `${agent.owner}/` : ''}{agent.name}
-                  </option>
-                ))}
-              </select>
-            </label>
-            {selectedAgent && (
-              <span className={`agent-status ${selectedAgent.status}`}>
-                <span className={`status-dot ${selectedAgent.status === 'online' ? 'online' : selectedAgent.status === 'disabled' ? 'disabled' : ''}`} />
-                {agentStatusLabel(selectedAgent.status)}
-              </span>
-            )}
-          </div>
+          <AgentPicker
+            agents={availableAgents}
+            selectedAgentId={selectedAgentId}
+            locale={locale}
+            onSelect={(id) => void selectAgent(id)}
+          />
           <div className="chat-session-fallback">
             <label className="field-inline">
               <span>会话</span>
@@ -973,23 +1158,21 @@ export function ChatView({
             if (target instanceof Element && target.closest('summary')) followOutputRef.current = false
           }}
         >
-          {!selectedAgent && (
+          {!selectedAgent && availableAgents.length > 0 && (
+            <AgentChooser
+              agents={availableAgents}
+              locale={locale}
+              onSelect={(id) => void selectAgent(id, { keepPage: workspaceMode })}
+            />
+          )}
+          {!selectedAgent && availableAgents.length === 0 && (
             <div className="chat-empty">
-              {workspaceMode && availableAgents.length === 0 ? (
-                <>
-                  <span className="empty-agent-icon"><Icon name="agents" size={26} /></span>
-                  <strong>{translate(locale, 'chat.workspaceNoAgentTitle')}</strong>
-                  <span>工作区只显示工作目录为 <code>{workdir}</code> 的 Agent。请为这个 Worktree 启动一个 Agent。</span>
-                  <button className="primary-button" type="button" onClick={onQuickStart}>
-                    <Icon name="plus" size={16} />为当前工作区启动 Agent
-                  </button>
-                </>
-              ) : (
-                <>
-                  <strong>{translate(locale, 'chat.noAgentSelectedTitle')}</strong>
-                  <span>{translate(locale, 'chat.noAgentSelectedDesc')}</span>
-                </>
-              )}
+              <span className="empty-agent-icon"><Icon name="agents" size={26} /></span>
+              <strong>{translate(locale, 'chat.workspaceNoAgentTitle')}</strong>
+              <span>工作区只显示工作目录为 <code>{workdir}</code> 的 Agent。请为这个 Worktree 启动一个 Agent。</span>
+              <button className="primary-button" type="button" onClick={onQuickStart}>
+                <Icon name="plus" size={16} />为当前工作区启动 Agent
+              </button>
             </div>
           )}
           {selectedAgent && messages.length === 0 && (
@@ -1268,6 +1451,11 @@ export function ChatView({
 
         <div className="composer">
           <div className="composer-card">
+            {selectedAgent && selectedAgentUnavailableMessage && (
+              <div className={`composer-unavailable-note ${selectedAgentReadiness ?? ''}`} role="status">
+                {selectedAgentUnavailableMessage}
+              </div>
+            )}
             {attachments.length > 0 && (
               <div className="composer-attachments">
                 {attachments.map((attachment) => (
@@ -1305,9 +1493,15 @@ export function ChatView({
                 event.preventDefault()
                 void submit()
               }}
-              placeholder={selectedAgent ? translate(locale, 'chat.placeholderSelected', { name: selectedAgent.name }) : translate(locale, 'chat.placeholderEmpty')}
-              title="Enter 发送，Shift+Enter 换行"
-              disabled={!selectedAgent || streaming}
+              placeholder={!selectedAgent
+                ? translate(locale, 'chat.placeholderEmpty')
+                : !selectedAgentCanSend
+                  ? translate(locale, 'chat.placeholderUnavailable')
+                  : translate(locale, 'chat.placeholderSelected', { name: selectedAgent.name })}
+              title={!selectedAgentCanSend
+                ? (selectedAgentUnavailableMessage || translate(locale, 'chat.placeholderEmpty'))
+                : translate(locale, 'chat.composerHint')}
+              disabled={!selectedAgentCanSend || streaming}
               rows={1}
             />
             <div className="composer-actions" ref={composerActionsRef}>
@@ -1316,7 +1510,7 @@ export function ChatView({
                   className="composer-tool-button composer-attach-button"
                   type="button"
                   onClick={() => void addAttachments()}
-                  disabled={!selectedAgent || streaming}
+                  disabled={!selectedAgentCanSend || streaming}
                   title="添加图片或文件"
                   aria-label="添加图片或文件"
                 >
@@ -1397,9 +1591,9 @@ export function ChatView({
                     className="composer-send-button"
                     type="button"
                     onClick={() => void submit()}
-                    disabled={!selectedAgent || (!prompt.trim() && attachments.length === 0)}
-                    title={translate(locale, 'chat.send')}
-                    aria-label={translate(locale, 'chat.send')}
+                    disabled={!selectedAgentCanSend || (!prompt.trim() && attachments.length === 0)}
+                    title={selectedAgentUnavailableMessage || translate(locale, 'chat.send')}
+                    aria-label={selectedAgentUnavailableMessage || translate(locale, 'chat.send')}
                   >
                     <Icon name="arrow-up" size={18} />
                   </button>
@@ -1433,9 +1627,14 @@ export function ChatView({
             <div
               className="chat-terminal-grip"
               role="separator"
+              tabIndex={0}
               aria-orientation="horizontal"
               aria-label="调整终端高度"
+              aria-valuemin={MIN_CHAT_TERMINAL_HEIGHT}
+              aria-valuemax={Math.max(200, viewportHeight - 220)}
+              aria-valuenow={effectiveTerminalHeight}
               onPointerDown={startTerminalResize}
+              onKeyDown={resizeTerminalWithKeyboard}
             />
             <Suspense fallback={<div className="chat-work-empty">正在加载终端…</div>}>
               <TerminalPane
@@ -1621,12 +1820,6 @@ export function ChatView({
   )
 }
 
-
-function agentStatusLabel(status: string): string {
-  if (status === 'online') return '在线'
-  if (status === 'disabled') return '已停用'
-  return '离线'
-}
 
 function sessionStatusLabel(status: string): string {
   return status === 'active' ? '活跃' : status === 'closed' ? '已关闭' : status

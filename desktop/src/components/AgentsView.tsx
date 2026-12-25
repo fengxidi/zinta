@@ -5,6 +5,7 @@ import type { Agent } from '../types'
 import { EditAgentDialog } from './EditAgentDialog'
 import { ConfirmDialog } from './ConfirmDialog'
 import { Icon } from './Icon'
+import { FeedbackState } from './FeedbackState'
 import { translate } from '../lib/i18n'
 
 interface AgentsViewProps {
@@ -188,18 +189,20 @@ export function AgentsView({ onQuickStart }: AgentsViewProps) {
               {filtered.length === 0 && (
                 <tr>
                   <td colSpan={6} className="table-empty agents-empty-cell">
-                    <div className="agents-empty">
-                      <span className="agents-empty-icon"><Icon name="agents" size={22} /></span>
-                      <strong>{agents.length === 0 ? translate(locale, 'agents.emptyTitle') : translate(locale, 'agents.emptyFilteredTitle')}</strong>
-                      <span>{agents.length === 0 ? translate(locale, 'agents.emptyDesc') : translate(locale, 'agents.emptyFilteredDesc')}</span>
-                      {agents.length === 0 ? (
+                    <FeedbackState
+                      compact
+                      className="agents-feedback-state"
+                      icon="agents"
+                      title={agents.length === 0 ? translate(locale, 'agents.emptyTitle') : translate(locale, 'agents.emptyFilteredTitle')}
+                      description={agents.length === 0 ? translate(locale, 'agents.emptyDesc') : translate(locale, 'agents.emptyFilteredDesc')}
+                      action={agents.length === 0 ? (
                         <button className="primary-button compact" onClick={onQuickStart}>
-                          <Icon name="plus" size={13} />快捷启动 Agent
+                          <Icon name="plus" size={13} />{translate(locale, 'topbar.quickStart')}
                         </button>
                       ) : (
                         <button className="secondary-button compact" onClick={clearFilters}>{translate(locale, 'agents.clearFilters')}</button>
                       )}
-                    </div>
+                    />
                   </td>
                 </tr>
               )}

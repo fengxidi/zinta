@@ -1,3 +1,4 @@
+import { useId } from 'react'
 import type { ApprovalDecision, ApprovalEntry } from '../types'
 import { Icon } from './Icon'
 
@@ -25,6 +26,8 @@ function decisionLabel(decision?: ApprovalDecision): string {
 }
 
 export function ApprovalDialog({ approval, onDecision, onCancelTurn }: ApprovalDialogProps) {
+  const titleId = useId()
+  const descriptionId = useId()
   const busy = approval.status === 'submitting'
   const supportsNativeSession = approval.options?.some((option) => {
     const kind = option.kind?.toLowerCase() ?? ''
@@ -37,13 +40,13 @@ export function ApprovalDialog({ approval, onDecision, onCancelTurn }: ApprovalD
 
   return (
     <div className="message-approval" role="presentation">
-      <section className="approval-card" role="alertdialog" aria-label="Agent 请求审批">
+      <section className="approval-card" role="alertdialog" aria-labelledby={titleId} aria-describedby={descriptionId}>
         <header className="approval-header">
           <div className="approval-icon"><Icon name="shield" size={19} /></div>
           <div>
             <span className="approval-kicker">Agent 正在等待你的决定</span>
-            <h2>{approval.title || '请求执行敏感操作'}</h2>
-            <p>{approval.reason || 'Agent 已暂停执行，审批后才会继续当前操作。'}</p>
+            <h2 id={titleId}>{approval.title || '请求执行敏感操作'}</h2>
+            <p id={descriptionId}>{approval.reason || 'Agent 已暂停执行，审批后才会继续当前操作。'}</p>
           </div>
           <span className="approval-kind">{KIND_LABELS[approval.kind ?? ''] || '权限请求'}</span>
         </header>

@@ -1,5 +1,6 @@
-import { useEffect, type ReactNode } from 'react'
+import { useId, useRef, type ReactNode } from 'react'
 import { Icon } from './Icon'
+import { useDialogA11y } from '../lib/dialogA11y'
 
 interface ModalProps {
   title: string
@@ -10,27 +11,27 @@ interface ModalProps {
 }
 
 export function Modal({ title, subtitle, onClose, children, wide }: ModalProps) {
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onClose()
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [onClose])
+  const dialogRef = useRef<HTMLElement>(null)
+  const titleId = useId()
+  const descriptionId = useId()
+  useDialogA11y(dialogRef, onClose)
 
   return (
     <div className="modal-backdrop" role="presentation" onMouseDown={onClose}>
       <section
+        ref={dialogRef}
+        tabIndex={-1}
         className={`modal-card${wide ? ' modal-wide' : ''}`}
         role="dialog"
         aria-modal="true"
-        aria-label={title}
+        aria-labelledby={titleId}
+        aria-describedby={subtitle ? descriptionId : undefined}
         onMouseDown={(event) => event.stopPropagation()}
       >
         <header className="modal-header">
           <div>
-            <h2>{title}</h2>
-            {subtitle && <p>{subtitle}</p>}
+            <h2 id={titleId}>{title}</h2>
+            {subtitle && <p id={descriptionId}>{subtitle}</p>}
           </div>
           <button className="icon-button" onClick={onClose} aria-label="关闭">
             <Icon name="close" size={17} />

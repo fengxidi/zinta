@@ -21,7 +21,9 @@ import {
   WORKSPACE_RIGHT_MIN_WIDTH,
 } from '../lib/layout'
 import { ConfirmDialog } from './ConfirmDialog'
+import { FeedbackState, InlineError, LoadingState } from './FeedbackState'
 import { Icon } from './Icon'
+import { translate } from '../lib/i18n'
 import { Modal } from './Modal'
 import { ChatView } from './ChatView'
 import { WorkspaceInspector } from './workspace/WorkspaceInspector'
@@ -36,6 +38,7 @@ const workspaceDiffCache = new Map<string, GitDiffSnapshot>()
 const workspaceLoadedAt = new Map<string, number>()
 const WORKSPACE_CACHE_TTL_MS = 30_000
 const LEFT_PANEL_OPEN_KEY = 'zinta.desktop.workspace.left-open'
+const INSPECTOR_TAB_KEY = 'zinta.desktop.workspace.inspector-tab'
 const TURN_CHANGES_STORAGE_KEY = 'zinta.desktop.workspace.turn-changes'
 
 interface WorkspaceViewProps {
@@ -129,12 +132,15 @@ export function WorkspaceView({ onQuickStart, visible = true, requestPath, reque
   const [removeTarget, setRemoveTarget] = useState<GitWorktree | null>(null)
   const [mergeOpen, setMergeOpen] = useState(false)
   const [mergeResult, setMergeResult] = useState<GitMergeResult | null>(null)
-  const [inspectorTab, setInspectorTab] = useState<'changes' | 'files'>('changes')
+  const [inspectorTab, setInspectorTab] = useState<'changes' | 'files'>(() => window.localStorage.getItem(INSPECTOR_TAB_KEY) === 'files' ? 'files' : 'changes')
+  const [projectQuery, setProjectQuery] = useState('')
+  const [projectsCollapsed, setProjectsCollapsed] = useState(false)
   const [changeRequest, setChangeRequest] = useState<{ path: string | null; token: number } | null>(null)
   const [conversationChangedPaths, setConversationChangedPaths] = useState<Set<string>>(new Set())
   const [turnChanges, setTurnChanges] = useState<Record<string, TurnChange>>(loadTurnChanges)
   const [reviewBusy, setReviewBusy] = useState(false)
   const [deleteTarget, setDeleteTarget] = useState<SessionDeleteTarget | null>(null)
+  const locale = useAppStore((state) => state.locale) ?? 'zh-CN'
   const agents = useAppStore((state) => state.agents)
   const selectedAgentId = useAppStore((state) => state.selectedAgentId)
   const sessionsByAgent = useAppStore((state) => state.sessionsByAgent)
@@ -152,7 +158,7 @@ export function WorkspaceView({ onQuickStart, visible = true, requestPath, reque
   const [rightPanelOpen, setRightPanelOpen] = useState(() => window.localStorage.getItem(RIGHT_PANEL_OPEN_KEY) !== '0')
   const [rightPanelWidth, setRightPanelWidth] = useState(() => {
     const stored = Number(window.localStorage.getItem(RIGHT_PANEL_WIDTH_KEY))
-    const base = Number.isFinite(stored) && stored > 0 ? stored : 480
+    const base = Number.isFinite(stored) && stored > 0 ? stored : 400
     return Math.max(WORKSPACE_RIGHT_MIN_WIDTH, base)
   })
   const viewportWidth = useViewportWidth()
@@ -167,9 +173,16 @@ export function WorkspaceView({ onQuickStart, visible = true, requestPath, reque
   }, [turnChanges])
 
   useEffect(() => {
+    window.localStorage.setItem(INSPECTOR_TAB_KEY, inspectorTab)
+  }, [inspectorTab])
+
+  useEffect(() => {
     setActiveWorkspacePath(selectedPath || null)
   }, [selectedPath, setActiveWorkspacePath])
 
+  const filteredProjects = projectQuery.trim()
+    ? projects.filter((project) => `${project.repoName} ${project.repoPath}`.toLowerCase().includes(projectQuery.trim().toLowerCase()))
+    : projects
   const workspace = projects.find((item) => item.repoPath === activeRepoPath) ?? null
   const repoPath = activeRepoPath
   const selectedWorktree = workspace?.worktrees.find((item) => item.path === selectedPath) ?? null
@@ -466,6 +479,22 @@ export function WorkspaceView({ onQuickStart, visible = true, requestPath, reque
     }
   }
 
+  useEffect(() => {
+    if (!visible || projects.length === 0) return
+    const onProjectShortcut = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing || event.repeat) return
+      if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+      const target = event.target as HTMLElement | null
+      if (target && (target.matches('input, textarea, select, [contenteditable="true"]') || target.closest('.terminal-host'))) return
+      const index = Number(event.key) - 1
+      if (!Number.isInteger(index) || index < 0 || index >= projects.length || index > 8) return
+      event.preventDefault()
+      selectProject(projects[index])
+    }
+    window.addEventListener('keydown', onProjectShortcut)
+    return () => window.removeEventListener('keydown', onProjectShortcut)
+  }, [projects, selectProject, visible])
+
   const selectWorktree = (worktree: GitWorktree) => {
     setDiff(workspaceDiffCache.get(worktree.path) ?? null)
     setSelectedPath(worktree.path)
@@ -735,33 +764,51 @@ export function WorkspaceView({ onQuickStart, visible = true, requestPath, reque
     }
   }
 
-  if (!workspace && !loading) {
+  if (!workspace && loading) {
     return (
-      <div className="workspace-empty panel">
-        <span className="workspace-empty-icon"><Icon name="workspace" size={30} /></span>
-        <h2>把多个项目放进同一个工作区</h2>
-        <p>可以同时打开多个本地 Git 仓库；每个项目管理自己的 Worktree、Diff、项目目录和终端。</p>
-        {error && <div className="inline-error">{error}</div>}
-        <button className="primary-button" type="button" onClick={() => void chooseRepository()}>
-          <Icon name="workspace" size={16} />选择 Git 仓库
-        </button>
-        <small>Worktree 与终端只在本机运行，不会把路径或 Diff 发送到远程 Hub。</small>
+      <div className="workspace-view">
+        <LoadingState panel label={translate(locale, 'workspace.loading')} rows={4} className="workspace-loading-state" />
       </div>
+    )
+  }
+
+  if (!workspace) {
+    return (
+      <FeedbackState
+        panel
+        className="workspace-empty"
+        icon="workspace"
+        title={translate(locale, 'workspace.emptyTitle')}
+        description={translate(locale, 'workspace.emptyDesc')}
+        note={error || translate(locale, 'workspace.emptyNote')}
+        error={Boolean(error)}
+        action={<button className="primary-button" type="button" onClick={() => void chooseRepository()}><Icon name="workspace" size={16} />{translate(locale, 'workspace.selectRepo')}</button>}
+      />
     )
   }
 
   return (
     <div className="workspace-view">
-      {error && <div className="inline-error workspace-error">{error}</div>}
+      {error && <InlineError message={error} className="workspace-error" />}
 
       <div className="workspace-workbench">
         {leftPanelExpanded ? (
           <aside className="workspace-side panel">
-            <div className="panel-heading">
-              <div>
-                <h3>项目</h3>
-                <p>{projects.length} 个本地仓库</p>
-              </div>
+            <div className="panel-heading workspace-projects-head">
+              <button
+                className="workspace-projects-toggle"
+                type="button"
+                onClick={() => setProjectsCollapsed((collapsed) => !collapsed)}
+                aria-expanded={!projectsCollapsed}
+                aria-controls="workspace-project-list"
+                title={projectsCollapsed ? '展开项目列表' : '收起项目列表'}
+              >
+                <Icon name={projectsCollapsed ? 'chevron-right' : 'chevron-down'} size={13} />
+                <span>
+                  <strong>项目</strong>
+                  <small>{projectsCollapsed && workspace ? `${workspace.repoName} · ${projects.length} 个仓库` : `${projects.length} 个本地仓库`}</small>
+                </span>
+              </button>
               <div className="workspace-panel-actions">
                 <button
                   className="icon-button workspace-panel-collapse"
@@ -787,214 +834,236 @@ export function WorkspaceView({ onQuickStart, visible = true, requestPath, reque
                 </button>
               </div>
             </div>
-            <div className="workspace-project-list">
-              {projects.map((project) => {
-                const projectProcessing = agents.some((agent) => (
-                  streamingStateByAgent.has(agent.id)
-                  && project.worktrees.some((worktree) => agentMatchesWorkdir(agent, worktree.path))
-                ))
-                return (
-                <div
-                  key={project.repoPath}
-                  className={`workspace-project-item${project.repoPath === activeRepoPath ? ' active' : ''}`}
-                >
-                  <button
-                    className="workspace-project-button"
-                    type="button"
-                    onClick={() => selectProject(project)}
-                    title={project.repoPath}
-                  >
-                    <span className="workspace-project-mark"><Icon name="workspace" size={15} /></span>
-                    <span className="workspace-project-copy">
-                      <strong>{project.repoName}</strong>
-                      <code>{project.repoPath}</code>
-                    </span>
-                    {projectProcessing && (
-                      <span className="workspace-project-processing" title="有任务正在处理">
-                        <span className="processing-spinner" />
-                      </span>
-                    )}
-                    <small title={`${project.worktrees.length} 个 Worktree`}>{project.worktrees.length}</small>
-                  </button>
-                  <div className="workspace-project-actions">
-                    <button
-                      className="workspace-project-start"
-                      type="button"
-                      onClick={() => startProjectAgent(project)}
-                      title={`为 ${project.repoName} 启动 Agent`}
-                      aria-label={`为 ${project.repoName} 启动 Agent`}
+            <div className="workspace-side-scroll">
+              <section className="workspace-projects-section" aria-label="项目列表" hidden={projectsCollapsed}>
+                {projects.length > 3 && (
+                  <label className="workspace-project-search">
+                    <Icon name="search" size={13} />
+                    <input
+                      value={projectQuery}
+                      onChange={(event) => setProjectQuery(event.target.value)}
+                      placeholder="筛选仓库…"
+                      aria-label="筛选仓库"
+                    />
+                  </label>
+                )}
+                <div className="workspace-project-list" id="workspace-project-list">
+                  {filteredProjects.map((project) => {
+                    const shortcutIndex = projects.findIndex((item) => item.repoPath === project.repoPath)
+                    const projectProcessing = agents.some((agent) => (
+                      streamingStateByAgent.has(agent.id)
+                      && project.worktrees.some((worktree) => agentMatchesWorkdir(agent, worktree.path))
+                    ))
+                    return (
+                    <div
+                      key={project.repoPath}
+                      className={`workspace-project-item${project.repoPath === activeRepoPath ? ' active' : ''}`}
                     >
-                      <Icon name="plus" size={14} />
-                    </button>
-                    <button
-                      className="workspace-project-remove"
-                      type="button"
-                      onClick={() => removeProject(project)}
-                      title="从列表移除（不删除磁盘文件）"
-                      aria-label={`从列表移除 ${project.repoName}`}
-                    >
-                      <Icon name="close" size={12} />
-                    </button>
-                  </div>
-                </div>
-                )
-              })}
-              {projects.length === 0 && <div className="workspace-project-empty">还没有打开的项目</div>}
-            </div>
-            <div className="panel-heading workspace-worktrees-heading">
-              <div>
-                <h3>Worktrees</h3>
-                <p>{workspace ? `${workspace.repoName} · ${workspace.worktrees.length} 个` : '选择一个项目'}</p>
-              </div>
-              <button className="mini-button" type="button" onClick={openCreate} disabled={!workspace}>
-                <Icon name="plus" size={13} />新建
-              </button>
-            </div>
-            <div className="worktree-list">
-              {workspace?.worktrees.map((worktree) => {
-                const active = worktree.path === selectedPath
-                const worktreeAgents = agents.filter((agent) => agentMatchesWorkdir(agent, worktree.path))
-                const ownsSessions = worktreeAgents.length > 0
-                const selectedAgentInWorktree = Boolean(selectedAgentId && worktreeAgents.some((agent) => agent.id === selectedAgentId))
-                const worktreeProcessing = worktreeAgents.some((agent) => streamingStateByAgent.has(agent.id))
-                const worktreeHubSessions = worktreeAgents.flatMap((agent) => (
-                  (sessionsByAgent[agent.id] ?? [])
-                    .filter((session) => !session.nativeHistory)
-                    .map((session) => ({ agent, session }))
-                ))
-                const worktreeNativeSessions = worktreeAgents.flatMap((agent) => (
-                  (nativeSessionsByAgent[agent.id] ?? []).map((session) => ({ agent, session }))
-                ))
-                const openSessionFor = (agentId: string, open: () => Promise<void>) => {
-                  if (!active) selectWorktree(worktree)
-                  if (agentId === selectedAgentId) void open()
-                  else void selectAgent(agentId, { keepPage: true }).then(open)
-                }
-                return (
-                  <div key={worktree.path} className={`workspace-worktree-group${active ? ' active' : ''}`}>
-                    <div className="workspace-worktree-head">
                       <button
+                        className="workspace-project-button"
                         type="button"
-                        className="worktree-item"
-                        onClick={() => selectWorktree(worktree)}
+                        onClick={() => selectProject(project)}
+                        title={`${project.repoPath}${shortcutIndex >= 0 && shortcutIndex < 9 ? ` · Alt+${shortcutIndex + 1}` : ''}`}
+                        aria-current={project.repoPath === activeRepoPath ? 'page' : undefined}
+                        aria-keyshortcuts={shortcutIndex >= 0 && shortcutIndex < 9 ? `Alt+${shortcutIndex + 1}` : undefined}
                       >
-                        <span className={`status-dot ${worktree.dirty ? '' : 'online'}`} />
-                        <span className="worktree-copy">
-                          <span className="worktree-title">
-                            <strong>{displayBranch(worktree)}</strong>
-                            {worktree.isMain && <em>主</em>}
-                            {worktree.isCurrent && <em>当前</em>}
-                            {worktreeProcessing && <em className="worktree-processing"><span className="processing-spinner" />处理中</em>}
-                          </span>
-                          <small className={worktree.dirty ? 'dirty' : 'clean'}>
-                            {changeSummary(worktree)} <b>{shortHead(worktree.head)}</b>
-                          </small>
-                          <code title={worktree.path}>{worktree.path}</code>
+                        <span className="workspace-project-mark"><Icon name="workspace" size={15} /></span>
+                        <span className="workspace-project-copy">
+                          <strong>{project.repoName}</strong>
+                          <code>{project.repoPath}</code>
                         </span>
+                        {projectProcessing && (
+                          <span className="workspace-project-processing" title="有任务正在处理">
+                            <span className="processing-spinner" />
+                          </span>
+                        )}
+                        <small title={`${project.worktrees.length} 个 Worktree`}>{project.worktrees.length}</small>
                       </button>
-                      {!worktree.isMain && mainWorktree && (
+                      <div className="workspace-project-actions">
                         <button
-                          className="worktree-merge"
+                          className="workspace-project-start"
                           type="button"
-                          onClick={() => {
-                            if (!active) selectWorktree(worktree)
-                            setMergeOpen(true)
-                          }}
-                          title="合并到主 Worktree"
-                          aria-label={`合并 ${displayBranch(worktree)} 到主 Worktree`}
-                        >
-                          <Icon name="merge" size={14} />
-                        </button>
-                      )}
-                      {ownsSessions && (
-                        <button
-                          className={`worktree-new-chat${selectedAgentInWorktree && !activeSessionId ? ' active' : ''}`}
-                          type="button"
-                          onClick={() => {
-                            if (!active) selectWorktree(worktree)
-                            const target = worktreeAgents.find((agent) => agent.id === selectedAgentId) ?? worktreeAgents[0]
-                            if (!target) return
-                            if (target.id === selectedAgentId) newSession()
-                            else void selectAgent(target.id, { keepPage: true }).then(() => newSession())
-                          }}
-                          disabled={!ownsSessions}
-                          title="新建对话"
-                          aria-label={`在 ${displayBranch(worktree)} 新建对话`}
+                          onClick={() => startProjectAgent(project)}
+                          title={`为 ${project.repoName} 启动 Agent`}
+                          aria-label={`为 ${project.repoName} 启动 Agent`}
                         >
                           <Icon name="plus" size={14} />
                         </button>
-                      )}
-                    </div>
-                    {ownsSessions && (
-                      <div className="worktree-sessions" aria-label="当前分支会话">
-                        {worktreeHubSessions.map(({ agent, session }) => {
-                          const processing = streamingStateByAgent.get(agent.id)?.sessionId === session.id
-                          const sessionActive = selectedAgentId === agent.id && activeSessionId === session.id
-                          const title = session.title || '未命名会话'
-                          return (
-                          <div key={`hub-${agent.id}-${session.id}`} className="worktree-session-row">
-                            <button
-                              type="button"
-                              className={`worktree-session${sessionActive ? ' active' : ''}${processing ? ' processing' : ''}`}
-                              onClick={() => openSessionFor(agent.id, () => openSession(session.id))}
-                              title={worktreeAgents.length > 1 ? `${agent.name} · ${title}` : title}
-                            >
-                              <span className="worktree-session-dot" />
-                              <span className="worktree-session-title">{title}</span>
-                              {processing && <span className="worktree-session-processing"><span className="processing-spinner" />处理中</span>}
-                            </button>
-                            <button
-                              type="button"
-                              className="worktree-session-delete"
-                              onClick={() => setDeleteTarget({ kind: 'hub', session })}
-                              disabled={processing}
-                              title={processing ? '请先停止当前回复' : '删除会话'}
-                              aria-label={`删除会话 ${title}`}
-                            >
-                              <Icon name="trash" size={12} />
-                            </button>
-                          </div>
-                          )
-                        })}
-                        {worktreeNativeSessions.map(({ agent, session }) => {
-                          const processing = streamingStateByAgent.get(agent.id)?.nativeSessionId === session.id
-                          const sessionActive = selectedAgentId === agent.id && (sessionsByAgent[agent.id] ?? []).some((item) => (
-                            item.id === activeSessionId && item.nativeHistory && item.nativeSessionId === session.id
-                          ))
-                          const title = session.title || session.id
-                          return (
-                          <div key={`native-${agent.id}-${session.id}`} className="worktree-session-row">
-                            <button
-                              type="button"
-                              className={`worktree-session${sessionActive ? ' active' : ''}${processing ? ' processing' : ''}`}
-                              onClick={() => openSessionFor(agent.id, () => openNativeSession(session))}
-                              title={worktreeAgents.length > 1 ? `${agent.name} · ${title}` : title}
-                            >
-                              <span className="worktree-session-dot native" />
-                              <span className="worktree-session-title">{title}</span>
-                              {processing && <span className="worktree-session-processing"><span className="processing-spinner" />处理中</span>}
-                            </button>
-                            {session.deletable !== false && (
-                              <button
-                                type="button"
-                                className="worktree-session-delete"
-                                onClick={() => setDeleteTarget({ kind: 'native', session })}
-                                disabled={processing}
-                                title={processing ? '请先停止当前回复' : '删除本地会话'}
-                                aria-label={`删除会话 ${title}`}
-                              >
-                                <Icon name="trash" size={12} />
-                              </button>
-                            )}
-                          </div>
-                          )
-                        })}
+                        <button
+                          className="workspace-project-remove"
+                          type="button"
+                          onClick={() => removeProject(project)}
+                          title="从列表移除（不删除磁盘文件）"
+                          aria-label={`从列表移除 ${project.repoName}`}
+                        >
+                          <Icon name="close" size={12} />
+                        </button>
                       </div>
-                    )}
+                    </div>
+                    )
+                  })}
+                  {projects.length === 0 && <div className="workspace-project-empty">还没有打开的项目</div>}
+                  {projects.length > 0 && filteredProjects.length === 0 && <div className="workspace-project-empty">没有匹配的仓库</div>}
+                </div>
+              </section>
+              <section className="workspace-worktrees-section" aria-label="Worktrees">
+                <div className="panel-heading workspace-worktrees-heading">
+                  <div>
+                    <h3>Worktrees</h3>
+                    <p>{workspace ? `${workspace.repoName} · ${workspace.worktrees.length} 个` : '选择一个项目'}</p>
                   </div>
-                )
-              })}
-              {!workspace && <div className="workspace-project-empty">选择项目查看 Worktree</div>}
+                  <button className="mini-button" type="button" onClick={openCreate} disabled={!workspace}>
+                    <Icon name="plus" size={13} />新建
+                  </button>
+                </div>
+                <div className="worktree-list">
+                  {workspace?.worktrees.map((worktree) => {
+                    const active = worktree.path === selectedPath
+                    const worktreeAgents = agents.filter((agent) => agentMatchesWorkdir(agent, worktree.path))
+                    const ownsSessions = worktreeAgents.length > 0
+                    const selectedAgentInWorktree = Boolean(selectedAgentId && worktreeAgents.some((agent) => agent.id === selectedAgentId))
+                    const worktreeProcessing = worktreeAgents.some((agent) => streamingStateByAgent.has(agent.id))
+                    const worktreeHubSessions = worktreeAgents.flatMap((agent) => (
+                      (sessionsByAgent[agent.id] ?? [])
+                        .filter((session) => !session.nativeHistory)
+                        .map((session) => ({ agent, session }))
+                    ))
+                    const worktreeNativeSessions = worktreeAgents.flatMap((agent) => (
+                      (nativeSessionsByAgent[agent.id] ?? []).map((session) => ({ agent, session }))
+                    ))
+                    const openSessionFor = (agentId: string, open: () => Promise<void>) => {
+                      if (!active) selectWorktree(worktree)
+                      if (agentId === selectedAgentId) void open()
+                      else void selectAgent(agentId, { keepPage: true }).then(open)
+                    }
+                    return (
+                      <div key={worktree.path} className={`workspace-worktree-group${active ? ' active' : ''}`}>
+                        <div className="workspace-worktree-head">
+                          <button
+                            type="button"
+                            className="worktree-item"
+                            onClick={() => selectWorktree(worktree)}
+                            aria-current={active ? 'page' : undefined}
+                          >
+                            <span className={`status-dot ${worktree.dirty ? '' : 'online'}`} />
+                            <span className="worktree-copy">
+                              <span className="worktree-title">
+                                <strong>{displayBranch(worktree)}</strong>
+                                {worktree.isMain && <em>主</em>}
+                                {worktree.isCurrent && <em>当前</em>}
+                                {worktreeProcessing && <em className="worktree-processing"><span className="processing-spinner" />处理中</em>}
+                              </span>
+                              <small className={worktree.dirty ? 'dirty' : 'clean'}>
+                                {changeSummary(worktree)} <b>{shortHead(worktree.head)}</b>
+                              </small>
+                              <code title={worktree.path}>{worktree.path}</code>
+                            </span>
+                          </button>
+                          {!worktree.isMain && mainWorktree && (
+                            <button
+                              className="worktree-merge"
+                              type="button"
+                              onClick={() => {
+                                if (!active) selectWorktree(worktree)
+                                setMergeOpen(true)
+                              }}
+                              title="合并到主 Worktree"
+                              aria-label={`合并 ${displayBranch(worktree)} 到主 Worktree`}
+                            >
+                              <Icon name="merge" size={14} />
+                            </button>
+                          )}
+                          {ownsSessions && (
+                            <button
+                              className={`worktree-new-chat${selectedAgentInWorktree && !activeSessionId ? ' active' : ''}`}
+                              type="button"
+                              onClick={() => {
+                                if (!active) selectWorktree(worktree)
+                                const target = worktreeAgents.find((agent) => agent.id === selectedAgentId) ?? worktreeAgents[0]
+                                if (!target) return
+                                if (target.id === selectedAgentId) newSession()
+                                else void selectAgent(target.id, { keepPage: true }).then(() => newSession())
+                              }}
+                              disabled={!ownsSessions}
+                              title="新建对话"
+                              aria-label={`在 ${displayBranch(worktree)} 新建对话`}
+                            >
+                              <Icon name="plus" size={14} />
+                            </button>
+                          )}
+                        </div>
+                        {ownsSessions && (
+                          <div className="worktree-sessions" aria-label="当前分支会话">
+                            {worktreeHubSessions.map(({ agent, session }) => {
+                              const processing = streamingStateByAgent.get(agent.id)?.sessionId === session.id
+                              const sessionActive = selectedAgentId === agent.id && activeSessionId === session.id
+                              const title = session.title || '未命名会话'
+                              return (
+                              <div key={`hub-${agent.id}-${session.id}`} className="worktree-session-row">
+                                <button
+                                  type="button"
+                                  className={`worktree-session${sessionActive ? ' active' : ''}${processing ? ' processing' : ''}`}
+                                  onClick={() => openSessionFor(agent.id, () => openSession(session.id))}
+                                  title={worktreeAgents.length > 1 ? `${agent.name} · ${title}` : title}
+                                >
+                                  <span className="worktree-session-dot" />
+                                  <span className="worktree-session-title">{title}</span>
+                                  {processing && <span className="worktree-session-processing"><span className="processing-spinner" />处理中</span>}
+                                </button>
+                                <button
+                                  type="button"
+                                  className="worktree-session-delete"
+                                  onClick={() => setDeleteTarget({ kind: 'hub', session })}
+                                  disabled={processing}
+                                  title={processing ? '请先停止当前回复' : '删除会话'}
+                                  aria-label={`删除会话 ${title}`}
+                                >
+                                  <Icon name="trash" size={12} />
+                                </button>
+                              </div>
+                              )
+                            })}
+                            {worktreeNativeSessions.map(({ agent, session }) => {
+                              const processing = streamingStateByAgent.get(agent.id)?.nativeSessionId === session.id
+                              const sessionActive = selectedAgentId === agent.id && (sessionsByAgent[agent.id] ?? []).some((item) => (
+                                item.id === activeSessionId && item.nativeHistory && item.nativeSessionId === session.id
+                              ))
+                              const title = session.title || session.id
+                              return (
+                              <div key={`native-${agent.id}-${session.id}`} className="worktree-session-row">
+                                <button
+                                  type="button"
+                                  className={`worktree-session${sessionActive ? ' active' : ''}${processing ? ' processing' : ''}`}
+                                  onClick={() => openSessionFor(agent.id, () => openNativeSession(session))}
+                                  title={worktreeAgents.length > 1 ? `${agent.name} · ${title}` : title}
+                                >
+                                  <span className="worktree-session-dot native" />
+                                  <span className="worktree-session-title">{title}</span>
+                                  {processing && <span className="worktree-session-processing"><span className="processing-spinner" />处理中</span>}
+                                </button>
+                                {session.deletable !== false && (
+                                  <button
+                                    type="button"
+                                    className="worktree-session-delete"
+                                    onClick={() => setDeleteTarget({ kind: 'native', session })}
+                                    disabled={processing}
+                                    title={processing ? '请先停止当前回复' : '删除本地会话'}
+                                    aria-label={`删除会话 ${title}`}
+                                  >
+                                    <Icon name="trash" size={12} />
+                                  </button>
+                                )}
+                              </div>
+                              )
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    )
+                  })}
+                  {!workspace && <div className="workspace-project-empty">选择项目查看 Worktree</div>}
+                </div>
+              </section>
             </div>
           </aside>
         ) : (
@@ -1071,7 +1140,7 @@ export function WorkspaceView({ onQuickStart, visible = true, requestPath, reque
               )}
             </>
           ) : (
-            <div className="workspace-placeholder panel">选择一个 Worktree 开始对话。</div>
+            <FeedbackState panel compact icon="workspace" title={translate(locale, 'workspace.selectWorktree')} className="workspace-placeholder" />
           )}
         </section>
 
@@ -1133,7 +1202,7 @@ export function WorkspaceView({ onQuickStart, visible = true, requestPath, reque
                 {branchSuggestions.map((branch) => <option key={branch} value={branch} />)}
               </datalist>
             </label>
-            {createError && <div className="inline-error">{createError}</div>}
+            {createError && <InlineError message={createError} />}
             <div className="modal-actions">
               <button className="secondary-button" type="button" onClick={() => setCreateOpen(false)} disabled={createBusy}>取消</button>
               <button className="primary-button" type="button" onClick={() => void submitCreate()} disabled={createBusy}>

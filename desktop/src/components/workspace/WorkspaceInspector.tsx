@@ -96,6 +96,9 @@ export function WorkspaceInspector({
   onClosePanel,
 }: WorkspaceInspectorProps) {
   const [tab, setTab] = useState<InspectorTab>(initialTab ?? 'changes')
+  const [compactExplorerOpen, setCompactExplorerOpen] = useState(true)
+  const [changeSearch, setChangeSearch] = useState('')
+  const [projectSearch, setProjectSearch] = useState('')
   const [selectedDiffPath, setSelectedDiffPath] = useState<string | null>(null)
   const [collapsedDirs, setCollapsedDirs] = useState<Set<string>>(new Set())
   const [fileDiff, setFileDiff] = useState<GitFileDiff | null>(null)
@@ -128,13 +131,17 @@ export function WorkspaceInspector({
   const effectiveExplorerWidth = compactLayout ? explorerWidth : clampExplorerWidth(explorerWidth, containerWidth)
 
   const files = useMemo(() => diff?.files ?? [], [diff])
+  const filteredFiles = useMemo(() => {
+    const query = changeSearch.trim().toLowerCase()
+    return query ? files.filter((file) => file.path.toLowerCase().includes(query)) : files
+  }, [changeSearch, files])
   const selectedFile = selectedDiffPath ? files.find((file) => file.path === selectedDiffPath) ?? null : null
   const selectedIndex = selectedFile ? files.findIndex((file) => file.path === selectedFile.path) : -1
   const viewingAll = selectedDiffPath === ''
 
   const changeTree = useMemo(
-    () => buildFileTree(files.map((file) => ({ path: file.path, data: file }))),
-    [files],
+    () => buildFileTree(filteredFiles.map((file) => ({ path: file.path, data: file }))),
+    [filteredFiles],
   )
   const totalAdditions = useMemo(() => files.reduce((sum, file) => sum + file.additions, 0), [files])
   const totalDeletions = useMemo(() => files.reduce((sum, file) => sum + file.deletions, 0), [files])
@@ -296,6 +303,11 @@ export function WorkspaceInspector({
     }
   }, [tab, worktree.path, projectRevision, projectLoadedFor])
 
+  const switchTab = (next: InspectorTab) => {
+    setTab(next)
+    setCompactExplorerOpen(true)
+  }
+
   const toggleChangeDirectory = (path: string) => {
     setCollapsedDirs((current) => {
       const next = new Set(current)
@@ -336,6 +348,7 @@ export function WorkspaceInspector({
     const request = projectFileRequest.current + 1
     projectFileRequest.current = request
     setSelectedProjectPath(entry.path)
+    if (compactLayout) setCompactExplorerOpen(false)
     setProjectFileLoading(true)
     setProjectFileError(null)
     void readProjectFile(worktree.path, entry.path)
@@ -361,11 +374,13 @@ export function WorkspaceInspector({
   }
 
   const navigateFile = (delta: number) => {
-    if (files.length === 0) return
-    const nextIndex = selectedIndex < 0
-      ? (delta > 0 ? 0 : files.length - 1)
-      : (selectedIndex + delta + files.length) % files.length
-    setSelectedDiffPath(files[nextIndex].path)
+    const navigable = changeSearch.trim() ? filteredFiles : files
+    if (navigable.length === 0) return
+    const currentIndex = selectedFile ? navigable.findIndex((file) => file.path === selectedFile.path) : -1
+    const nextIndex = currentIndex < 0
+      ? (delta > 0 ? 0 : navigable.length - 1)
+      : (currentIndex + delta + navigable.length) % navigable.length
+    setSelectedDiffPath(navigable[nextIndex].path)
   }
 
   const openDiffForProjectFile = () => {
@@ -373,6 +388,15 @@ export function WorkspaceInspector({
     if (!changed) return
     setSelectedDiffPath(changed.path)
     setTab('changes')
+    if (compactLayout) setCompactExplorerOpen(false)
+  }
+
+  const projectQuery = projectSearch.trim().toLowerCase()
+  const matchesProjectQuery = (entry: ProjectEntry): boolean => {
+    if (!projectQuery) return true
+    if (entry.path.toLowerCase().includes(projectQuery) || entry.name.toLowerCase().includes(projectQuery)) return true
+    if (entry.kind !== 'directory') return false
+    return Boolean(projectChildren[entry.path]?.some(matchesProjectQuery))
   }
 
   const renderChangeNodes = (nodes: FileTreeNode<GitDiffFile>[], depth = 0) => nodes.map((node) => {
@@ -384,6 +408,7 @@ export function WorkspaceInspector({
             className="workspace-tree-row is-directory"
             type="button"
             style={{ paddingLeft: 10 + depth * 16 }}
+            aria-expanded={!collapsed}
             onClick={() => toggleChangeDirectory(node.path)}
           >
             <Icon name="chevron-right" size={13} className={collapsed ? '' : 'is-open'} />
@@ -403,7 +428,8 @@ export function WorkspaceInspector({
         type="button"
         key={node.path}
         style={{ paddingLeft: 10 + depth * 16 }}
-        onClick={() => setSelectedDiffPath(file.path)}
+        aria-current={selectedDiffPath === file.path ? 'true' : undefined}
+        onClick={() => { setSelectedDiffPath(file.path); if (compactLayout) setCompactExplorerOpen(false) }}
         title={`${diffFileLabel(file)} · ${fileStateLabel(file)}`}
       >
         <span className={`workspace-tree-status status-${statusCode(file)}`}>{statusGlyph(file)}</span>
@@ -415,16 +441,18 @@ export function WorkspaceInspector({
 
   const renderProjectEntries = (entries: ProjectEntry[], depth = 0) => entries.map((entry) => {
     if (entry.kind === 'directory') {
-      const expanded = projectExpanded.has(entry.path)
+      const expanded = Boolean(projectQuery) || projectExpanded.has(entry.path)
       const changed = changedDirectories.has(entry.path)
       const loading = projectLoadingDirs.has(entry.path)
       const children = projectChildren[entry.path]
+      const visibleChildren = projectQuery && children ? children.filter(matchesProjectQuery) : children
       return (
         <Fragment key={entry.path}>
           <button
             className="workspace-tree-row is-directory"
             type="button"
             style={{ paddingLeft: 10 + depth * 16 }}
+            aria-expanded={expanded}
             onClick={() => toggleProjectDirectory(entry)}
           >
             <Icon name="chevron-right" size={13} className={expanded ? 'is-open' : ''} />
@@ -435,10 +463,10 @@ export function WorkspaceInspector({
           {expanded && loading && (
             <div className="workspace-tree-loading" style={{ paddingLeft: 42 + depth * 16 }}>正在读取…</div>
           )}
-          {expanded && !loading && children && children.length === 0 && (
+          {expanded && !loading && visibleChildren && visibleChildren.length === 0 && !projectQuery && (
             <div className="workspace-tree-loading" style={{ paddingLeft: 42 + depth * 16 }}>空目录</div>
           )}
-          {expanded && !loading && children && renderProjectEntries(children, depth + 1)}
+          {expanded && !loading && visibleChildren && renderProjectEntries(visibleChildren, depth + 1)}
           {expanded && children && projectTruncated[entry.path] && (
             <div className="workspace-tree-loading" style={{ paddingLeft: 42 + depth * 16 }}>仅显示前 500 项</div>
           )}
@@ -454,6 +482,7 @@ export function WorkspaceInspector({
         type="button"
         key={entry.path}
         style={{ paddingLeft: 10 + depth * 16 }}
+        aria-current={selected ? 'true' : undefined}
         onClick={() => selectProjectFile(entry)}
         title={`${entry.path}${entry.size !== undefined ? ` · ${formatBytes(entry.size)}` : ''}`}
       >
@@ -499,7 +528,7 @@ export function WorkspaceInspector({
             <button
               className={`workspace-inspector-tab${tab === 'changes' ? ' active' : ''}`}
               type="button"
-              onClick={() => setTab('changes')}
+              onClick={() => switchTab('changes')}
             >
               <Icon name="workspace" size={14} />
               项目变更
@@ -508,7 +537,7 @@ export function WorkspaceInspector({
             <button
               className={`workspace-inspector-tab${tab === 'files' ? ' active' : ''}`}
               type="button"
-              onClick={() => setTab('files')}
+              onClick={() => switchTab('files')}
             >
               <Icon name="folder" size={14} />
               项目目录
@@ -523,6 +552,18 @@ export function WorkspaceInspector({
           </span>
           {worktree.ahead !== undefined && <span className="workspace-git-sync">↑{worktree.ahead}</span>}
           {worktree.behind !== undefined && <span className="workspace-git-sync">↓{worktree.behind}</span>}
+          {compactLayout && (
+            <button
+              className={`icon-button compact-icon workspace-tree-toggle${compactExplorerOpen ? ' active' : ''}`}
+              type="button"
+              onClick={() => setCompactExplorerOpen((open) => !open)}
+              title={compactExplorerOpen ? '隐藏文件树' : '显示文件树'}
+              aria-label={compactExplorerOpen ? '隐藏文件树' : '显示文件树'}
+              aria-pressed={compactExplorerOpen}
+            >
+              <Icon name="panel" size={14} />
+            </button>
+          )}
           <button
             className="icon-button compact-icon"
             type="button"
@@ -557,7 +598,7 @@ export function WorkspaceInspector({
           </div>
         ) : (
           <div
-            className="workspace-inspector-grid"
+            className={`workspace-inspector-grid${compactLayout && !compactExplorerOpen ? ' compact-explorer-collapsed' : ''}`}
             style={{ '--explorer-width': `${effectiveExplorerWidth}px` } as CSSProperties}
           >
             <aside className="workspace-explorer">
@@ -568,6 +609,20 @@ export function WorkspaceInspector({
                   <i>−{totalDeletions}</i>
                 </div>
               </div>
+              <label className="workspace-tree-search">
+                <Icon name="search" size={13} />
+                <input
+                  value={changeSearch}
+                  onChange={(event) => setChangeSearch(event.target.value)}
+                  placeholder="筛选变更文件…"
+                  aria-label="筛选变更文件"
+                />
+                {changeSearch && (
+                  <button type="button" onClick={() => setChangeSearch('')} aria-label="清除筛选" title="清除筛选">
+                    <Icon name="close" size={12} />
+                  </button>
+                )}
+              </label>
               <div className="workspace-change-scopes">
                 {conflictedCount > 0 && <span className="is-conflict">冲突 {conflictedCount}</span>}
                 <span className="is-staged">已暂存 {stagedCount}</span>
@@ -584,7 +639,9 @@ export function WorkspaceInspector({
                   <span className="workspace-tree-name">全部变更</span>
                   <small>{files.length}</small>
                 </button>
-                {renderChangeNodes(changeTree)}
+                {changeSearch && filteredFiles.length === 0
+                  ? <div className="workspace-tree-loading">没有匹配的变更文件</div>
+                  : renderChangeNodes(changeTree)}
               </div>
             </aside>
             <div
@@ -621,7 +678,7 @@ export function WorkspaceInspector({
         )
       ) : (
         <div
-          className="workspace-inspector-grid is-files"
+          className={`workspace-inspector-grid is-files${compactLayout && !compactExplorerOpen ? ' compact-explorer-collapsed' : ''}`}
           style={{ '--explorer-width': `${effectiveExplorerWidth}px` } as CSSProperties}
         >
           <aside className="workspace-explorer">
@@ -629,6 +686,20 @@ export function WorkspaceInspector({
               <span>PROJECT</span>
               <small title={worktree.path}>{worktree.path}</small>
             </div>
+            <label className="workspace-tree-search">
+              <Icon name="search" size={13} />
+              <input
+                value={projectSearch}
+                onChange={(event) => setProjectSearch(event.target.value)}
+                placeholder="筛选项目文件…"
+                aria-label="筛选项目文件"
+              />
+              {projectSearch && (
+                <button type="button" onClick={() => setProjectSearch('')} aria-label="清除筛选" title="清除筛选">
+                  <Icon name="close" size={12} />
+                </button>
+              )}
+            </label>
             {projectError && <div className="inline-error workspace-tree-error">{projectError}</div>}
             <div className="workspace-tree">
               {projectLoading ? (
@@ -636,7 +707,10 @@ export function WorkspaceInspector({
               ) : projectRoot ? (
                 <>
                   {projectRoot.entries.length === 0 && <div className="workspace-tree-loading">目录为空</div>}
-                  {renderProjectEntries(projectRoot.entries)}
+                  {projectQuery && projectRoot.entries.length > 0 && !projectRoot.entries.some(matchesProjectQuery) && (
+                    <div className="workspace-tree-loading">没有匹配的项目文件</div>
+                  )}
+                  {renderProjectEntries(projectQuery ? projectRoot.entries.filter(matchesProjectQuery) : projectRoot.entries)}
                   {projectRoot.truncated && (
                     <div className="workspace-tree-loading">仅显示前 500 项</div>
                   )}
